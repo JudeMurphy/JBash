@@ -3,18 +3,20 @@
 </h1>
 
 <p align="center">
-  <a href="#quick-start">Get started</a> ·
-  <a href="#keep-an-agent-shell-open">Agent sessions</a> ·
-  <a href="#fuse-read-only-pipelines">Fuse pipelines</a> ·
-  <a href="#listing-files">List files</a> ·
-  <a href="#checking-paths-in-a-loop">Check paths</a> ·
-  <a href="#search-one-file-for-several-terms">Search a file</a> ·
+  <a href="#quick-start">Install</a> ·
+  <a href="#fuse-read-only-pipelines">Pipelines</a> ·
   <a href="#agent-skill">Agent skill</a> ·
-  <a href="#m4-benchmarks">Benchmarks</a> ·
-  <a href="#verify">Verify</a>
+  <a href="#m4-benchmarks">Benchmarks</a>
 </p>
 
-**JBash is a Rust shell for Intel and Apple Silicon Macs.** Use Bash-style scripts to [list source files](#listing-files), [format paths in pairs](#batching-paths) or [search a log for many terms](#search-one-file-for-several-terms). Run it in [JTerm](#use-jbash-in-jterm) or give each [coding agent](#agent-skill) its own shell process.
+**A Rust shell for Intel and Apple Silicon Macs.** [Keep one shell open](#keep-an-agent-shell-open) per coding agent, preserve state across commands, and run supported read-only pipelines in the shell process.
+
+![18.65× vs GNU Bash. 16 files  ·  30 sessions  ·  JBash --fuse. macOS Bash 17.37× for counts and 2.34× for the agent script. GNU Bash 18.65× for counts and 2.81× for the agent script. Zsh 17.68× for counts and 2.34× for the agent script. Dash 16.20× for counts and 1.94× for the agent script. Ksh 17.11× for counts and 2.09× for the agent script. Bars show the count loop. Each ratio divides the shell’s time by JBash time.](docs/images/compare.svg)
+
+With [`--fuse`](#fuse-read-only-pipelines), JBash posted the **lowest median time in [all 16 pipeline tests](#pipeline-fusion-at-1-to-30-sessions)** against five shells. The closest result was 1.02× against Dash. Dash led every [persistent file check](#persistent-agent-throughput).
+
+<details>
+<summary><strong>Compare scripts, globbing and repeated searches</strong></summary>
 
 | M4 MacBook Air | JBash median | Relative speed |
 | --- | ---: | --- |
@@ -24,7 +26,11 @@
 | [Count matches across 16 files, 30 sessions, `--fuse`](#pipeline-fusion-at-1-to-30-sessions) | **15.40 ms** | 17.37× macOS Bash · 18.65× GNU Bash · 16.20× Dash |
 | [Run the agent script, 30 sessions, `--fuse`](#pipeline-fusion-at-1-to-30-sessions) | **24.94 ms** | 2.34× macOS Bash · 2.81× GNU Bash · 1.94× Dash |
 
-Times include startup. We shuffled the shells each round for the glob, log and agent tests. The array comparison uses separate runs on the same Mac. [Pipeline fusion](#fuse-read-only-pipelines) is opt-in. For a single agent script it reduced median time from 7.37 ms to 5.05 ms.
+The opening chart uses [nine shuffled batches](bench/results/fusion.csv) of 30 sessions per shell. Median times include startup. The count loop ran `grep -F 'fn ' "$f" | wc -l` for each of 16 files. The agent script checked a file, searched for a symbol, extracted source, listed a directory and counted lines. Bars show the count loop. Both columns compare each shell’s median with JBash running the same script.
+
+The glob, search and agent tests shuffled the order of the shells each round. The array comparison uses separate runs on the same M4. [See the build details and commands](#how-to-reproduce).
+
+</details>
 
 **Experimental.** Try it alongside Bash. Check [tested features](#what-runs-today) and [known differences](docs/compatibility.md) before relying on it for a script.
 
@@ -185,9 +191,9 @@ The universal JBash binary ran natively on a 10-core M4 MacBook Air with 24 GiB 
 
 Times are medians in milliseconds, including process startup. Each speedup divides the named shell’s time by JBash’s time for the same task. Below 1× means the named shell finished first.
 
-![JBash on Apple M4. The mixed file test took 5.24 ms against 6.31 ms for macOS Bash. For 128 searches across 32,768 log lines, the ratios were macOS Bash 69.11×, GNU Bash 89.56×, Zsh 97.99×, Dash 98.13×, Ksh 24.77×. Listing 4,096 visible files with a shell glob took JBash 5.26 ms and GNU Bash 193.89 ms, a 36.87× speedup. At 30 sessions the 16-file count loop took 15.40 ms with --fuse, 17.37× faster than macOS Bash, 18.65× faster than GNU Bash and 16.20× faster than Dash.](docs/images/shells.svg)
-
 ### Persistent agent throughput
+
+![JBash at 100 agents. 11.99× vs fresh JBash. JBash session 25,534 per second, macOS Bash session 25,433 per second, Dash session 58,013 per second, Fresh JBash 2,129 per second.](docs/images/scale.svg)
 
 Each agent checked four project files and printed their basenames 16 times, waiting for each response. The table gives completed requests per second, including shell startup and teardown. Persistent JBash uses JSON frames with separate output, status and diagnostics. Persistent macOS Bash and Dash stream the same script through `-s` with fixed, known output lengths. Dash led at every concurrency level.
 
@@ -207,9 +213,14 @@ The [100-agent stress test](docs/session.md#stream-integrity-and-memory) checked
 
 ### Pipeline fusion at 1 to 30 sessions
 
+![1 session. First 20 paths 1.02× vs Dash. File counts 6.73× vs Dash. Filter by count 6.90× vs Dash. Agent script 1.20× vs Dash. 8 sessions. First 20 paths 1.51× vs Dash. File counts 11.64× vs Dash. Filter by count 10.87× vs Dash. Agent script 1.63× vs Dash. 16 sessions. First 20 paths 1.37× vs Dash. File counts 14.15× vs Dash. Filter by count 12.93× vs Dash. Agent script 1.87× vs Dash. 30 sessions. First 20 paths 1.63× vs Dash. File counts 16.20× vs Dash. Filter by count 13.99× vs Dash. Agent script 1.94× vs Dash. The closest result was 1.02× against Dash, within possible timing noise.](docs/images/detail.svg)
+
 [Raw timings](bench/results/fusion.csv) · [Task definitions](bench/cases.rs) · [Opt-in and limits](#fuse-read-only-pipelines)
 
 The same universal binary ran with and without `--fuse`. Each batch also included the previous JBash binary and all five competing shells. The table reports the fused run. Relative speeds compare median process time at the same concurrency. **Best rival** uses the lowest median among the five other shells. The CPU column is median user plus system time returned by `wait4`. Peak memory is maximum per-process RSS, excluding the rest of the process tree.
+
+<details>
+<summary><strong>Inspect all 16 medians, p95 latencies, CPU times and memory measurements</strong></summary>
 
 | Task | Sessions | Median ms | p95 ms | CPU ms | MiB | Scripts/s | vs default | vs macOS Bash | vs best rival |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -229,6 +240,8 @@ The same universal binary ran with and without `--fuse`. Each batch also include
 | Count per file | 30 | 15.40 | 17.77 | 4.18 | 4.06 | 1673.8 | 13.21× | 17.37× | Dash 16.20× |
 | Select by count | 30 | 20.55 | 22.42 | 5.37 | 5.11 | 1349.0 | 10.42× | 15.66× | Dash 13.99× |
 | Agent script | 30 | 24.94 | 33.53 | 6.64 | 4.38 | 1072.8 | 1.89× | 2.34× | Dash 1.94× |
+
+</details>
 
 At 30 sessions, the fused count loop completed **1,674 scripts/s**. Dash completed **117/s**. The mixed agent script reached **1,073 scripts/s** in JBash with fusion and **573/s** in Dash. The one-session file listing was close, with only a 2% median latency difference between JBash with fusion and Dash. Across all 16 comparisons, median times for default JBash ranged from 2.1% lower to 3.2% higher than the control. Small differences can reflect scheduling noise.
 
@@ -261,6 +274,8 @@ runner=target/release/examples/bench
 The remaining sections show ordinary JBash runs without fusion, measured separately on the same Mac with [the original benchmark build](https://github.com/JudeMurphy/JBash/tree/78409646cb021a5b5eac8cc8dcf08adb2e9b8150). See the [new controls](bench/results/fusion.csv) for the default and opt-in modes measured together.
 
 For 128 searches across 32,768 log lines, JBash took **8.04 ms**. Ksh, the fastest competitor, took **199.11 ms**. Printing one literal took 0.92 ms in Dash and 1.62 ms in JBash. The chart shows all five competitors. The single-session and parallel tables use the fastest competitor for each workload and session count.
+
+![JBash on Apple M4. The mixed file test took 5.24 ms against 6.31 ms for macOS Bash. For 128 searches across 32,768 log lines, the ratios were macOS Bash 69.11×, GNU Bash 89.56×, Zsh 97.99×, Dash 98.13×, Ksh 24.77×. Listing 4,096 visible files with a shell glob took JBash 5.26 ms and GNU Bash 193.89 ms, a 36.87× speedup. At 30 sessions the 16-file count loop took 15.40 ms with --fuse, 17.37× faster than macOS Bash, 18.65× faster than GNU Bash and 16.20× faster than Dash.](docs/images/shells.svg)
 
 <details>
 <summary>31 single-session workloads</summary>

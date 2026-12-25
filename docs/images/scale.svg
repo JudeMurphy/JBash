@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="464" viewBox="0 0 900 464" role="img" aria-labelledby="title desc">
+<title id="title">Check four project files</title>
+<desc id="desc">JBash at 100 agents. 11.99× vs fresh JBash. JBash session 25,534 per second, macOS Bash session 25,433 per second, Dash session 58,013 per second, Fresh JBash 2,129 per second.</desc>
+<defs>
+  <clipPath id="bounds"><rect width="900" height="464" rx="22"/></clipPath>
+  <linearGradient id="meter"><stop stop-color="#ff941d"/><stop offset="1" stop-color="#ffc063"/></linearGradient>
+  <linearGradient id="edge" x2="1" y2="1"><stop stop-color="#ffe4b0"/><stop offset=".62" stop-color="#ffc063"/><stop offset="1" stop-color="#ff941d"/></linearGradient>
+  <radialGradient id="halo"><stop stop-color="#dc5a00" stop-opacity=".43"/><stop offset="1" stop-color="#dc5a00" stop-opacity="0"/></radialGradient>
+  <linearGradient id="signal"><stop stop-color="#dc5a00" stop-opacity="0"/><stop offset=".32" stop-color="#ff941d"/><stop offset=".61" stop-color="#ffc063"/><stop offset=".8" stop-color="#ffe4b0"/><stop offset="1" stop-color="#ff941d"/></linearGradient>
+  <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.2" fill="#ffc063" opacity=".23"/></pattern>
+</defs>
+<g clip-path="url(#bounds)" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" style="font-variant-numeric:tabular-nums">
+<rect width="900" height="464" fill="#080e1b"/>
+<ellipse cx="264" cy="380" rx="500" ry="185" fill="url(#halo)" opacity=".4"/>
+<text x="33" y="44" font-size="18" font-weight="650" text-anchor="start" fill="#ffc063" letter-spacing="1.5" font-family="SFMono-Regular, Menlo, Consolas, monospace">JBASH   /   APPLE M4</text>
+<text x="32" y="95" font-size="33" font-weight="660" text-anchor="start" fill="#f8faff" letter-spacing="-0.8">Check four project files</text>
+<text x="866" y="91" font-size="23" font-weight="660" text-anchor="end" fill="#ffc063" letter-spacing="-0.25">11.99× vs fresh JBash</text>
+<path d="M32 119L868 119" fill="none" stroke="#293349" stroke-width="1" opacity="1"/>
+<text x="34" y="157" font-size="20" font-weight="550" text-anchor="start" fill="#c6d5ed">Requests / second</text>
+<text x="569" y="157" font-size="20" font-weight="550" text-anchor="start" fill="#c6d5ed">At 100 agents</text>
+<text x="70" y="384" font-size="18" font-weight="510" text-anchor="end" fill="#a1b2cf">0</text>
+<path d="M83 378L529 378" fill="none" stroke="#485874" stroke-width="1" opacity="1"/>
+<text x="70" y="324" font-size="18" font-weight="510" text-anchor="end" fill="#a1b2cf">20k</text>
+<path d="M83 318L529 318" fill="none" stroke="#273449" stroke-width="1" opacity="1"/>
+<text x="70" y="264" font-size="18" font-weight="510" text-anchor="end" fill="#a1b2cf">40k</text>
+<path d="M83 258L529 258" fill="none" stroke="#273449" stroke-width="1" opacity="1"/>
+<text x="70" y="204" font-size="18" font-weight="510" text-anchor="end" fill="#a1b2cf">60k</text>
+<path d="M83 198L529 198" fill="none" stroke="#273449" stroke-width="1" opacity="1"/>
+<text x="127.6" y="408" font-size="20" font-weight="570" text-anchor="middle" fill="#d7e3f7">1</text>
+<rect x="97.1" y="364.69" width="13" height="13.31" fill="url(#meter)" rx="3" opacity="1"/>
+<rect x="113.1" y="361.58" width="13" height="16.42" fill="#7ab7f9" rx="3" opacity="1"/>
+<rect x="129.1" y="343.27" width="13" height="34.73" fill="#d1d9eb" rx="3" opacity="1"/>
+<rect x="145.1" y="376.79" width="13" height="1.21" fill="#e290ba" rx="0.40409999999999996" opacity="1"/>
+<text x="216.8" y="408" font-size="20" font-weight="570" text-anchor="middle" fill="#d7e3f7">8</text>
+<rect x="186.3" y="312.1" width="13" height="65.9" fill="url(#meter)" rx="3" opacity="1"/>
+<rect x="202.3" y="313.25" width="13" height="64.76" fill="#7ab7f9" rx="3" opacity="1"/>
+<rect x="218.3" y="243.17" width="13" height="134.83" fill="#d1d9eb" rx="3" opacity="1"/>
+<rect x="234.3" y="371.78" width="13" height="6.22" fill="#e290ba" rx="2.072" opacity="1"/>
+<text x="306" y="408" font-size="20" font-weight="570" text-anchor="middle" fill="#d7e3f7">16</text>
+<rect x="275.5" y="314.63" width="13" height="63.37" fill="url(#meter)" rx="3" opacity="1"/>
+<rect x="291.5" y="308.73" width="13" height="69.27" fill="#7ab7f9" rx="3" opacity="1"/>
+<rect x="307.5" y="219.47" width="13" height="158.53" fill="#d1d9eb" rx="3" opacity="1"/>
+<rect x="323.5" y="371.3" width="13" height="6.7" fill="#e290ba" rx="2.2341" opacity="1"/>
+<text x="395.2" y="408" font-size="20" font-weight="570" text-anchor="middle" fill="#d7e3f7">30</text>
+<rect x="364.7" y="299.59" width="13" height="78.41" fill="url(#meter)" rx="3" opacity="1"/>
+<rect x="380.7" y="302.17" width="13" height="75.83" fill="#7ab7f9" rx="3" opacity="1"/>
+<rect x="396.7" y="200.98" width="13" height="177.02" fill="#d1d9eb" rx="3" opacity="1"/>
+<rect x="412.7" y="371.28" width="13" height="6.72" fill="#e290ba" rx="2.2396999999999996" opacity="1"/>
+<text x="484.40000000000003" y="408" font-size="20" font-weight="570" text-anchor="middle" fill="#d7e3f7">100</text>
+<rect x="453.9" y="301.4" width="13" height="76.6" fill="url(#meter)" rx="3" opacity="1"/>
+<rect x="469.9" y="301.7" width="13" height="76.3" fill="#7ab7f9" rx="3" opacity="1"/>
+<rect x="485.9" y="203.96" width="13" height="174.04" fill="#d1d9eb" rx="3" opacity="1"/>
+<rect x="501.9" y="371.61" width="13" height="6.39" fill="#e290ba" rx="2.1291999999999995" opacity="1"/>
+<text x="305" y="442" font-size="19" font-weight="490" text-anchor="middle" fill="#acbfda">Concurrent agents</text>
+<rect x="569" y="186" width="14" height="14" fill="#ffc063" rx="3" opacity="1"/>
+<text x="596" y="200" font-size="20" font-weight="580" text-anchor="start" fill="#dce4f6">JBash session</text>
+<text x="596" y="232" font-size="30" font-weight="680" text-anchor="start" fill="#ffc063" letter-spacing="-0.5">25,534</text>
+<rect x="569" y="254" width="14" height="14" fill="#7ab7f9" rx="3" opacity="1"/>
+<text x="596" y="268" font-size="20" font-weight="580" text-anchor="start" fill="#dce4f6">macOS Bash session</text>
+<text x="596" y="300" font-size="30" font-weight="680" text-anchor="start" fill="#7ab7f9" letter-spacing="-0.5">25,433</text>
+<rect x="569" y="322" width="14" height="14" fill="#d1d9eb" rx="3" opacity="1"/>
+<text x="596" y="336" font-size="20" font-weight="580" text-anchor="start" fill="#dce4f6">Dash session</text>
+<text x="596" y="368" font-size="30" font-weight="680" text-anchor="start" fill="#d1d9eb" letter-spacing="-0.5">58,013</text>
+<rect x="569" y="390" width="14" height="14" fill="#e290ba" rx="3" opacity="1"/>
+<text x="596" y="404" font-size="20" font-weight="580" text-anchor="start" fill="#dce4f6">Fresh JBash</text>
+<text x="596" y="436" font-size="30" font-weight="680" text-anchor="start" fill="#e290ba" letter-spacing="-0.5">2,129</text>
+</g>
+</svg>

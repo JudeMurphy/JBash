@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="688" viewBox="0 0 900 688" role="img" aria-labelledby="title desc">
+<title id="title">JBash on the M4 MacBook Air</title>
+<desc id="desc">18.65× vs GNU Bash. 16 files  ·  30 sessions  ·  JBash --fuse. macOS Bash 17.37× for counts and 2.34× for the agent script. GNU Bash 18.65× for counts and 2.81× for the agent script. Zsh 17.68× for counts and 2.34× for the agent script. Dash 16.20× for counts and 1.94× for the agent script. Ksh 17.11× for counts and 2.09× for the agent script. Bars show the count loop. Each ratio divides the shell’s time by JBash time.</desc>
+<defs>
+  <clipPath id="bounds"><rect width="900" height="688" rx="22"/></clipPath>
+  <linearGradient id="meter"><stop stop-color="#ff941d"/><stop offset="1" stop-color="#ffc063"/></linearGradient>
+  <linearGradient id="edge" x2="1" y2="1"><stop stop-color="#ffe4b0"/><stop offset=".62" stop-color="#ffc063"/><stop offset="1" stop-color="#ff941d"/></linearGradient>
+  <radialGradient id="halo"><stop stop-color="#dc5a00" stop-opacity=".43"/><stop offset="1" stop-color="#dc5a00" stop-opacity="0"/></radialGradient>
+  <linearGradient id="signal"><stop stop-color="#dc5a00" stop-opacity="0"/><stop offset=".32" stop-color="#ff941d"/><stop offset=".61" stop-color="#ffc063"/><stop offset=".8" stop-color="#ffe4b0"/><stop offset="1" stop-color="#ff941d"/></linearGradient>
+  <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1.2" fill="#ffc063" opacity=".23"/></pattern>
+</defs>
+<g clip-path="url(#bounds)" font-family="-apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif" style="font-variant-numeric:tabular-nums">
+<rect width="900" height="688" fill="#080e1b"/>
+<rect x="0" y="0" width="900" height="245" fill="#050914" rx="0" opacity="1"/>
+<rect x="434" y="0" width="466" height="245" fill="url(#dots)" rx="0" opacity="1"/>
+<ellipse cx="755" cy="121" rx="345" ry="230" fill="url(#halo)"/>
+<g>
+<path d="M478 198C553 235 567 80 662 133 780 223 757 58 954 -28" fill="none" stroke="url(#signal)" stroke-width="6" opacity="0.08"/>
+<path d="M478 198C553 235 567 80 662 133 780 223 757 58 954 -28" fill="none" stroke="url(#signal)" stroke-width="2" opacity="0.96"/>
+<path d="M478 196C553 236.18 567 75.38 662 132.16 780 223.91 757 64.36 954 -23.89" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.95"/>
+<path d="M478 194C553 237.37 567 70.78 662 131.32 780 224.8 757 70.7 954 -19.79" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.94"/>
+<path d="M478 192C553 238.55 567 66.23 662 130.47 780 225.64 757 76.99 954 -15.68" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.91"/>
+<path d="M478 190C553 239.74 567 61.75 662 129.63 780 226.42 757 83.22 954 -11.58" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.88"/>
+<path d="M478 188C553 240.92 567 57.35 662 128.79 780 227.1 757 89.34 954 -7.47" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.83"/>
+<path d="M478 186C553 242.11 567 53.07 662 127.95 780 227.67 757 95.36 954 -3.37" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.78"/>
+<path d="M478 184C553 243.29 567 48.91 662 127.11 780 228.11 757 101.23 954 0.74" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.72"/>
+<path d="M478 182C553 244.47 567 44.91 662 126.26 780 228.39 757 106.95 954 4.84" fill="none" stroke="url(#signal)" stroke-width="6" opacity="0.08"/>
+<path d="M478 182C553 244.47 567 44.91 662 126.26 780 228.39 757 106.95 954 4.84" fill="none" stroke="url(#signal)" stroke-width="2" opacity="0.66"/>
+<path d="M478 180C553 245.66 567 41.07 662 125.42 780 228.51 757 112.5 954 8.95" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.59"/>
+<path d="M478 178C553 246.84 567 37.41 662 124.58 780 228.43 757 117.85 954 13.05" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.53"/>
+<path d="M478 176C553 248.03 567 33.96 662 123.74 780 228.14 757 122.99 954 17.16" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.46"/>
+<path d="M478 174C553 249.21 567 30.72 662 122.89 780 227.64 757 127.9 954 21.26" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.4"/>
+<path d="M478 172C553 250.39 567 27.72 662 122.05 780 226.9 757 132.57 954 25.37" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.34"/>
+<path d="M478 170C553 251.58 567 24.95 662 121.21 780 225.92 757 136.99 954 29.47" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.29"/>
+<path d="M478 168C553 252.76 567 22.43 662 120.37 780 224.67 757 141.15 954 33.58" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.24"/>
+<path d="M478 166C553 253.95 567 20.17 662 119.53 780 223.17 757 145.03 954 37.68" fill="none" stroke="url(#signal)" stroke-width="6" opacity="0.08"/>
+<path d="M478 166C553 253.95 567 20.17 662 119.53 780 223.17 757 145.03 954 37.68" fill="none" stroke="url(#signal)" stroke-width="2" opacity="0.21"/>
+<path d="M478 164C553 255.13 567 18.18 662 118.68 780 221.39 757 148.64 954 41.79" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.18"/>
+<path d="M478 162C553 256.32 567 16.45 662 117.84 780 219.33 757 151.96 954 45.89" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.17"/>
+<path d="M478 160C553 257.5 567 15 662 117 780 217 757 155 954 50" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.16"/>
+<path d="M478 158C553 258.68 567 13.82 662 116.16 780 214.39 757 157.75 954 54.11" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.17"/>
+<path d="M478 156C553 259.87 567 12.91 662 115.32 780 211.49 757 160.22 954 58.21" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.18"/>
+<path d="M478 154C553 261.05 567 12.28 662 114.47 780 208.32 757 162.4 954 62.32" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.21"/>
+<path d="M478 152C553 262.24 567 11.9 662 113.63 780 204.88 757 164.3 954 66.42" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.24"/>
+<path d="M478 150C553 263.42 567 11.79 662 112.79 780 201.18 757 165.94 954 70.53" fill="none" stroke="url(#signal)" stroke-width="6" opacity="0.08"/>
+<path d="M478 150C553 263.42 567 11.79 662 112.79 780 201.18 757 165.94 954 70.53" fill="none" stroke="url(#signal)" stroke-width="2" opacity="0.29"/>
+<path d="M478 148C553 264.61 567 11.93 662 111.95 780 197.22 757 167.31 954 74.63" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.34"/>
+<path d="M478 146C553 265.79 567 12.3 662 111.11 780 193.01 757 168.42 954 78.74" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.4"/>
+<path d="M478 144C553 266.97 567 12.91 662 110.26 780 188.57 757 169.3 954 82.84" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.46"/>
+<path d="M478 142C553 268.16 567 13.73 662 109.42 780 183.9 757 169.95 954 86.95" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.53"/>
+<path d="M478 140C553 269.34 567 14.75 662 108.58 780 179.03 757 170.39 954 91.05" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.59"/>
+<path d="M478 138C553 270.53 567 15.96 662 107.74 780 173.97 757 170.64 954 95.16" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.66"/>
+<path d="M478 136C553 271.71 567 17.33 662 106.89 780 168.74 757 170.71 954 99.26" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.72"/>
+<path d="M478 134C553 272.89 567 18.86 662 106.05 780 163.36 757 170.62 954 103.37" fill="none" stroke="url(#signal)" stroke-width="6" opacity="0.08"/>
+<path d="M478 134C553 272.89 567 18.86 662 106.05 780 163.36 757 170.62 954 103.37" fill="none" stroke="url(#signal)" stroke-width="2" opacity="0.78"/>
+<path d="M478 132C553 274.08 567 20.51 662 105.21 780 157.84 757 170.4 954 107.47" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.83"/>
+<path d="M478 130C553 275.26 567 22.28 662 104.37 780 152.21 757 170.06 954 111.58" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.88"/>
+<path d="M478 128C553 276.45 567 24.13 662 103.53 780 146.49 757 169.63 954 115.68" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.91"/>
+<path d="M478 126C553 277.63 567 26.05 662 102.68 780 140.7 757 169.12 954 119.79" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.94"/>
+<path d="M478 124C553 278.82 567 28.01 662 101.84 780 134.86 757 168.57 954 123.89" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.95"/>
+<path d="M478 122C553 280 567 30 662 101 780 129 757 168 954 128" fill="none" stroke="url(#signal)" stroke-width="1.35" opacity="0.96"/>
+</g>
+<rect x="35" y="34" width="18" height="4" fill="#ffc063" rx="2" opacity="1"/>
+<rect x="35" y="42" width="18" height="4" fill="#ffc063" rx="2" opacity="0.55"/>
+<text x="66" y="46" font-size="18" font-weight="650" text-anchor="start" fill="#ffc063" letter-spacing="1.5" font-family="SFMono-Regular, Menlo, Consolas, monospace">JBASH   /   APPLE M4</text>
+<text x="31" y="139" font-size="94" font-weight="730" text-anchor="start" fill="url(#edge)" letter-spacing="-4">18.65×</text>
+<text x="37" y="184" font-size="35" font-weight="650" text-anchor="start" fill="#f8faff" letter-spacing="-0.8">vs GNU Bash</text>
+<text x="38" y="220" font-size="22" font-weight="500" text-anchor="start" fill="#cad5e7">16 files  ·  30 sessions  ·  JBash --fuse</text>
+<path d="M0 245L900 245" fill="none" stroke="#35405a" stroke-width="1" opacity="1"/>
+<text x="36" y="295" font-size="32" font-weight="700" text-anchor="start" fill="#f8faff" letter-spacing="-0.6">Median time ratios with --fuse</text>
+<text x="37" y="338" font-size="20" font-weight="550" text-anchor="start" fill="#adbfd9">Shell</text>
+<text x="656" y="338" font-size="20" font-weight="550" text-anchor="end" fill="#adbfd9">16 file counts</text>
+<text x="863" y="338" font-size="20" font-weight="550" text-anchor="end" fill="#adbfd9">Agent script</text>
+<path d="M36 353L864 353" fill="none" stroke="#293349" stroke-width="1" opacity="1"/>
+<text x="36" y="389" font-size="24" font-weight="610" text-anchor="start" fill="#f4f7ff" letter-spacing="-0.25">macOS Bash</text>
+<rect x="242" y="373" width="241" height="14" fill="#1d2940" rx="4" opacity="1"/>
+<rect x="242" y="373" width="224.54" height="14" fill="url(#meter)" rx="4" opacity="1"/>
+<text x="656" y="389" font-size="23" font-weight="560" text-anchor="end" fill="#e1e9f5">17.37×</text>
+<text x="863" y="389" font-size="28" font-weight="680" text-anchor="end" fill="#ffc063" letter-spacing="-0.4">2.34×</text>
+<path d="M36 407L864 407" fill="none" stroke="#1e2a3e" stroke-width="1" opacity="1"/>
+<text x="36" y="443" font-size="24" font-weight="610" text-anchor="start" fill="#f4f7ff" letter-spacing="-0.25">GNU Bash</text>
+<rect x="242" y="427" width="241" height="14" fill="#1d2940" rx="4" opacity="1"/>
+<rect x="242" y="427" width="241" height="14" fill="url(#meter)" rx="4" opacity="1"/>
+<text x="656" y="443" font-size="23" font-weight="560" text-anchor="end" fill="#e1e9f5">18.65×</text>
+<text x="863" y="443" font-size="28" font-weight="680" text-anchor="end" fill="#ffc063" letter-spacing="-0.4">2.81×</text>
+<path d="M36 461L864 461" fill="none" stroke="#1e2a3e" stroke-width="1" opacity="1"/>
+<text x="36" y="497" font-size="24" font-weight="610" text-anchor="start" fill="#f4f7ff" letter-spacing="-0.25">Zsh</text>
+<rect x="242" y="481" width="241" height="14" fill="#1d2940" rx="4" opacity="1"/>
+<rect x="242" y="481" width="228.5" height="14" fill="url(#meter)" rx="4" opacity="1"/>
+<text x="656" y="497" font-size="23" font-weight="560" text-anchor="end" fill="#e1e9f5">17.68×</text>
+<text x="863" y="497" font-size="28" font-weight="680" text-anchor="end" fill="#ffc063" letter-spacing="-0.4">2.34×</text>
+<path d="M36 515L864 515" fill="none" stroke="#1e2a3e" stroke-width="1" opacity="1"/>
+<text x="36" y="551" font-size="24" font-weight="610" text-anchor="start" fill="#f4f7ff" letter-spacing="-0.25">Dash</text>
+<rect x="242" y="535" width="241" height="14" fill="#1d2940" rx="4" opacity="1"/>
+<rect x="242" y="535" width="209.38" height="14" fill="url(#meter)" rx="4" opacity="1"/>
+<text x="656" y="551" font-size="23" font-weight="560" text-anchor="end" fill="#e1e9f5">16.20×</text>
+<text x="863" y="551" font-size="28" font-weight="680" text-anchor="end" fill="#ffc063" letter-spacing="-0.4">1.94×</text>
+<path d="M36 569L864 569" fill="none" stroke="#1e2a3e" stroke-width="1" opacity="1"/>
+<text x="36" y="605" font-size="24" font-weight="610" text-anchor="start" fill="#f4f7ff" letter-spacing="-0.25">Ksh</text>
+<rect x="242" y="589" width="241" height="14" fill="#1d2940" rx="4" opacity="1"/>
+<rect x="242" y="589" width="221.22" height="14" fill="url(#meter)" rx="4" opacity="1"/>
+<text x="656" y="605" font-size="23" font-weight="560" text-anchor="end" fill="#e1e9f5">17.11×</text>
+<text x="863" y="605" font-size="28" font-weight="680" text-anchor="end" fill="#ffc063" letter-spacing="-0.4">2.09×</text>
+<path d="M36 623L864 623" fill="none" stroke="#1e2a3e" stroke-width="1" opacity="1"/>
+<text x="36" y="660" font-size="20" font-weight="460" text-anchor="start" fill="#bbcade" letter-spacing="-0.1">Bars show the count loop. Each ratio divides the shell’s time by JBash time.</text>
+</g>
+</svg>
