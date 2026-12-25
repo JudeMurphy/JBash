@@ -2,7 +2,60 @@
 
 On December 24, 2026 the test host was an Apple M4 with 10 logical cores, 24 GiB RAM and macOS 26.6.2 (25G83). Rust 1.100.0 targeted `aarch64-apple-darwin` with `target-cpu=apple-m4`. The system shells were Bash 3.2.57, Zsh 5.9, Dash as shipped in 25G83, and Ksh 93u+ 2012-08-01. GNU Bash 5.3.20 was a private, checksum-verified [Homebrew Tahoe bottle](https://formulae.brew.sh/formula/bash) linked to Homebrew readline, gettext and ncurses. Library loading and signing differences are part of the startup results.
 
-## What was faster
+## Expansion follow-up
+
+**Extracting a 64 KiB payload took 4.38 ms in JBash, 1,635.30 ms in macOS Bash and 1,673.49 ms in GNU Bash 5.3.20.** On this input the median speedup was 374× and 382× respectively, or 146× against the initial JBash release. With a 1 KiB payload macOS Bash finished first. The 100× target depends on the operation and input size.
+
+Single-session wall time in milliseconds over 21 interleaved rounds. Columns show medians except for the marked p95. The [file cases](../bench/results/expansion.csv) and [largest rewrite](../bench/results/manifest-large.csv) include CPU time, peak RSS and all p95 values.
+
+| Operation | JBash | JBash p95 | Initial JBash | macOS Bash | GNU Bash 5.3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Extract 1 KiB from a data URI | 2.89 | 3.25 | 3.14 | 2.76 | 4.83 |
+| Extract 64 KiB from a data URI | 4.38 | 5.11 | 638.94 | 1,635.30 | 1,673.49 |
+| Rewrite 64 paths | 2.73 | 3.16 | 2.82 | 13.21 | 4.36 |
+| Rewrite 320 paths | 3.17 | 4.07 | 3.27 | 952.82 | 5.22 |
+| Rewrite 32,768 paths | 4.70 | 5.39 | 5.31 | — | 1,091.51 |
+| Read and print 1,376,256 bytes | 3.99 | 4.16 | 4.10 | 28.87 | 26.86 |
+
+Most of the advantage on the rewrite cases already existed. The new code cut the 32,768-path median by 11.5%. File reads now skip an intermediate pipe for a sole stdin redirect. On the read control median CPU time fell from 2.99 to 2.61 ms while peak RSS rose from 11.95 to 12.66 MiB. On the 64 KiB extraction JBash used 5.77 MiB peak RSS versus 2.69 MiB in macOS Bash.
+
+Darwin `sample` at 1 ms put all 821 active samples in a regex search under `remove_largest_matching_prefix` while extracting a 64 KiB field repeatedly in the initial release. The interpreter was trying progressively shorter prefixes. For a single star and a plain delimiter, one directional search now finds the cut point. A second profile showed regex replacement work for plain text. Literal substitutions now use Rust string operations. The existing AArch64 classifier checks long unquoted literals. No new assembly was needed.
+
+Each timed command launches a shell, reads a file with `$(<file)`, expands the variable and prints the result. The URI cases use `"${uri##*,}"` to extract a Base64 payload after the last comma. The reports use `"${paths//src/lib}"` to rewrite synthetic test paths. The read control prints the large report unchanged. Before timing, the harness independently constructs the exact expected bytes, including the final newline. Trials include startup and redirect output to the null device. The macOS Bash column omits the largest rewrite to bound runtime.
+
+### Standard workloads
+
+The [standard suite rerun](../bench/results/m4-followup.csv) covered 88,935 timed launches across 11 cases, four session counts and seven builds. Each cell had 21 batches. The short path-expansion case fell from 3.42 to 2.96 ms. macOS Bash took 2.01 ms. A warm `printf ready` took 2.43 ms versus 1.65 ms in macOS Bash. The builtin loop took 3.16 ms versus 1.98 ms. None of the 11 standard cases reached a 100× speedup.
+
+Synthetic agent throughput in completed sequences per second follows the same method as the initial run. At 30 sessions JBash was 17% ahead of macOS Bash and 1.6% below the original JBash build in the same run. Small changes could reflect scheduling or thermal variation. These measurements show no general agent throughput improvement from the patch.
+
+| Sessions | JBash | Initial JBash | macOS Bash | GNU Bash 5.3 | Zsh | Dash | Ksh |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 136.60 | 136.81 | 129.57 | 98.03 | 132.71 | 168.01 | 157.25 |
+| 8 | 571.64 | 572.42 | 495.54 | 412.02 | 501.98 | 590.91 | 551.44 |
+| 16 | 585.31 | 584.67 | 490.76 | 414.46 | 495.94 | 585.46 | 548.72 |
+| 30 | 554.54 | 563.43 | 472.57 | 397.12 | 478.13 | 564.97 | 523.09 |
+
+### Repeat the comparison
+
+Use the same compiler and host for both release builds. The `compare` rows in these runs refer to the [initial JBash commit](https://github.com/JudeMurphy/JBash/commit/d136d0956efeca1eba5c14376f83fd1ac29dd620). To run without that control, omit `compare` and `--compare "$initial"`. Set `GNU_BASH` to a trusted GNU Bash 5.3 executable.
+
+```sh
+cargo build --locked --release
+base=$(mktemp -d "$PWD/target/initial.XXXXXXXX")
+git archive d136d0956efeca1eba5c14376f83fd1ac29dd620 | tar -x -C "$base"
+(cd "$base" && cargo build --locked --release)
+initial="$base/target/release/jbash"
+/usr/bin/python3 bench/run.py --bash "$GNU_BASH" --sessions 1 --repeats 21 \
+  --shells jbash mac-bash gnu-bash compare --compare "$initial" \
+  --cases uri-small uri manifest-small manifest read-large
+/usr/bin/python3 bench/run.py --bash "$GNU_BASH" --sessions 1 --repeats 21 \
+  --shells jbash gnu-bash compare --compare "$initial" --cases manifest-large
+/usr/bin/python3 bench/run.py --bash "$GNU_BASH" --sessions 1 8 16 30 --repeats 21 --cold 21 \
+  --shells jbash mac-bash gnu-bash zsh dash ksh compare --compare "$initial"
+```
+
+## Initial release
 
 With 30 sessions, JBash completed 590 synthetic agent sequences per second, ahead of macOS Bash at 504 and GNU Bash at 421. Dash completed 598. At one session JBash paid more for general startup, builtins and expansions than macOS Bash. The narrow no-op result cannot predict script performance.
 

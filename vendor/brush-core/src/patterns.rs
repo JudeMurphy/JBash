@@ -121,6 +121,33 @@ impl From<String> for Pattern {
 }
 
 impl Pattern {
+    pub(crate) fn literal_text(&self) -> Option<&str> {
+        if self.case_insensitive {
+            return None;
+        }
+        match self.pieces.as_slice() {
+            [PatternPiece::Literal(s)] if !s.is_empty() => Some(s),
+            [PatternPiece::Pattern(s)] if crate::literal::literal(s.as_bytes()) => Some(s),
+            _ => None,
+        }
+    }
+
+    // A single unquoted star next to plain text reduces to one delimiter search.
+    fn star_delimiter(&self, leading_star: bool) -> Option<&str> {
+        let [PatternPiece::Pattern(s)] = self.pieces.as_slice() else {
+            return None;
+        };
+        if self.case_insensitive || !self.multiline {
+            return None;
+        }
+        let delimiter = if leading_star {
+            s.strip_prefix('*')?
+        } else {
+            s.strip_suffix('*')?
+        };
+        crate::literal::literal(delimiter.as_bytes()).then_some(delimiter)
+    }
+
     /// Enables (or disables) extended globbing support for this pattern.
     ///
     /// # Arguments
@@ -489,6 +516,9 @@ pub(crate) fn remove_largest_matching_prefix<'a>(
     pattern: Option<&Pattern>,
 ) -> Result<&'a str, error::Error> {
     if let Some(pattern) = pattern {
+        if let Some(delimiter) = pattern.star_delimiter(true) {
+            return Ok(s.rsplit_once(delimiter).map_or(s, |(_, rest)| rest));
+        }
         let re = pattern.to_regex(true, true)?;
         let indices = s.char_indices().rev();
         let mut last_idx = s.len();
@@ -520,6 +550,9 @@ pub(crate) fn remove_smallest_matching_prefix<'a>(
     pattern: Option<&Pattern>,
 ) -> Result<&'a str, error::Error> {
     if let Some(pattern) = pattern {
+        if let Some(delimiter) = pattern.star_delimiter(true) {
+            return Ok(s.split_once(delimiter).map_or(s, |(_, rest)| rest));
+        }
         let re = pattern.to_regex(true, true)?;
 
         // The smallest match may be the empty string (e.g., for `*`).
@@ -555,6 +588,9 @@ pub(crate) fn remove_largest_matching_suffix<'a>(
     pattern: Option<&Pattern>,
 ) -> Result<&'a str, error::Error> {
     if let Some(pattern) = pattern {
+        if let Some(delimiter) = pattern.star_delimiter(false) {
+            return Ok(s.split_once(delimiter).map_or(s, |(rest, _)| rest));
+        }
         let re = pattern.to_regex(true, true)?;
         #[allow(
             clippy::string_slice,
@@ -581,6 +617,9 @@ pub(crate) fn remove_smallest_matching_suffix<'a>(
     pattern: Option<&Pattern>,
 ) -> Result<&'a str, error::Error> {
     if let Some(pattern) = pattern {
+        if let Some(delimiter) = pattern.star_delimiter(false) {
+            return Ok(s.rsplit_once(delimiter).map_or(s, |(rest, _)| rest));
+        }
         let re = pattern.to_regex(true, true)?;
 
         // The smallest match may be the empty string (e.g., for `*`).

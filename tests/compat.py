@@ -48,6 +48,17 @@ def cases():
         'arguments': 'printf "[%s]" "$0" "$#" "$@" "$*"',
         'split': 'IFS=:; v="a:b c"; printf "<%s>" $v "$v"',
         'parameters': 'v=abcdef; printf "%s " "${v:1:3}" "${v#abc}" "${v%ef}" "${#v}" "${v/b/!}"',
+        'trim-path': 'v=src/a/test.rs; printf "[%s]" "${v#*/}" "${v##*/}" "${v%/*}" "${v%%/*}"',
+        'trim-overlap': 'v=aaa; printf "[%s]" "${v#*aa}" "${v##*aa}" "${v%aa*}" "${v%%aa*}"',
+        'trim-edges': 'for v in "" , a, ,b c a,b,c; do printf "[%s]" "${v#*,}" "${v##*,}" "${v%,*}" "${v%%,*}"; done',
+        'trim-multiline': r'''v=$'é:\nβ:😀'; printf "[%s]" "${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}"''',
+        'trim-pattern': r'''v='*x1.x2'; printf "[%s]" "${v##\*x}" "${v##*[0-9].}" "${v#*}" "${v%?2}"''',
+        'replace-literal': r'''v=aaaaa; r='$1'; printf "[%s]" "${v/aa/$r}" "${v//aa/$r}" "${v//aa/}" "${v//xyz/z}"''',
+        'replace-array': 'a=(src "src src" "" ab); n=src; r="new dir"; printf "[%s]" "${a[@]//$n/$r}"',
+        'replace-quoted': r'''v='a*b*c'; printf "[%s]" "${v//"*"/x}" "${v//\*/y}" "${v//[ab]/.}"''',
+        'replace-crlf': r'''v=$'a\r\nb\r\n'; printf "[%s]" "${v//$'\r'/}"''',
+        'replace-anchors': 'v=abcabc; printf "[%s]" "${v/#abc/x}" "${v/%abc/y}" "${v//a?c/z}"',
+        'replace-nocase': 'shopt -s nocasematch; v=srcSRC; printf "[%s]" "${v//src/lib}"',
         'default': 'unset x; echo "${x:-unset}" "${x:=set}" "${x:+yes}" "$x"',
         'indirect': 'a=word; b=a; echo "${!b}"',
         'brace': 'printf "%s," {a,b}{01..03}',
@@ -62,6 +73,11 @@ def cases():
         'case': 'case hello in x) exit 8;; h*) echo match;; esac',
         'subshell': 'x=old; (x=new; echo "$x"; exit 8); echo "$?:$x"',
         'substitution': r'''a=$(printf 'a\n\n'); echo "$a:$(echo "$(printf b)")"''',
+        'read-sub': r'''f='a b'; printf '  a\nb \n\n' > "$f"; v=$(<"$f"); printf '[%s][%s]' "$?" "$v"''',
+        'read-nested': r'''printf value > f; v=$(<"$(printf f)"); echo "$?:$v"; echo "$(<f; printf other)"''',
+        'read-empty': ': > f; v=$(<f); echo "$?:[$v]"',
+        'read-missing': '{ v=$(<missing); echo "$?:[$v]"; } 2>/dev/null',
+        'read-errexit': 'set -e; { v=$(<missing); echo bad; } 2>/dev/null',
         'process-sub': 'cat <(printf hello)',
         'pipe': 'printf "hello" | tr a-z A-Z | cat',
         'pipe-status': 'false | true; echo "$? ${PIPESTATUS[*]}"',
@@ -110,6 +126,8 @@ def cases():
     }
     for label, code in commands.items():
         yield label, ['-c', code, 'test', 'a b', '', 'c'], '', {}, {}
+    yield 'read-large', ['-c', 'v=$(<report); printf "%s" "$v"'], '', {'report': 'src/é\r\n' * 32768}, {}
+    yield 'pipe-large', ['-c', 'v=$(cat <report); printf "%s" "$v"'], '', {'report': 'a' * 262144}, {}
     yield 'stdin', ['-s', '--', 'one two'], 'echo "$1"\nif true; then\n echo yes\nfi\nexit 5\n', {}, {}
     yield 'script', ['test.sh', 'one two'], '', {'test.sh': '#!/bin/bash\necho "$0:$1"\nexit 9\n'}, {}
     yield 'posix', ['--posix','-c', 'f(){ echo "$1"; }; f hi'], '', {}, {}
@@ -130,7 +148,8 @@ def generated(count):
     for i in range(count):
         value = ''.join(rng.choices('ab $*?{}"()<>!;|#~:\\-\t\n', k=rng.randrange(75)))
         expression = rng.choice(['"$v"', '"${v:-no}"', '"${#v}"', '"${v//a/z}"', '"${v%?}"', '$v'])
-        yield f'quoted-{i}', ['-c', f"""v='{value}'; printf '<%s>\\n' {expression}"""], '', {}, {}
+        trims = '"${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}" "${v//ab/xy}"'
+        yield f'quoted-{i}', ['-c', f"""v='{value}'; printf '<%s>\\n' {expression}; printf '[%s]' {trims}"""], '', {}, {}
 
 
 def check(oracle, case):

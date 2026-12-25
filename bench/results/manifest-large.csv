@@ -1,0 +1,4 @@
+shell,case,sessions,batches,samples,median_ms,p95_ms,median_cpu_ms,p95_cpu_ms,median_rss_mib,p95_rss_mib,peak_rss_mib,sessions_per_sec
+jbash,manifest-large,1,21,21,4.7008,5.3913,3.329,3.728,12.6875,12.7031,12.7188,212.73
+gnu-bash,manifest-large,1,21,21,1091.5095,1111.895,1089.994,1103.574,16.1875,16.1875,16.2031,0.92
+compare,manifest-large,1,21,21,5.309,5.6251,3.975,4.157,12.4844,12.5,12.5,188.36

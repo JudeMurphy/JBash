@@ -2,7 +2,9 @@
 
 JBash is an experimental, native ARM64 shell for M4 Macs. It runs commands, script files, piped input and interactive sessions. Its Rust interpreter embeds a patched [Brush](https://github.com/reubeno/brush) core, the Brush parser and builtins, and the VT editor. GNU Bash is used only in the test and benchmark harnesses.
 
-This first milestone is for evaluating trusted scripts. Read the [compatibility matrix](docs/compatibility.md) before using it for real work. [Measurements](docs/performance.md) cover a specific M4 machine and synthetic workloads.
+This development build is for evaluating trusted scripts. Read the [compatibility matrix](docs/compatibility.md) before using it for real work.
+
+On one M4, JBash extracted a 64 KiB payload from a data URI in 4.38 ms versus 1,635 ms in macOS Bash. With a 1 KiB payload macOS Bash was faster. At 30 concurrent sessions JBash completed 555 synthetic agent command sequences per second versus 473 for macOS Bash. See the [benchmarks, controls and limitations](docs/performance.md) for where the speedups apply.
 
 ## Build and try
 

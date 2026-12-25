@@ -105,6 +105,7 @@ class System(unittest.TestCase):
         for ((i=0; i<150; i++)); do
           printf x > f
           cat < f | cat > g
+          test "$( <g )" = x
           exec 8>>h
           printf y >&8
           exec 8>&-

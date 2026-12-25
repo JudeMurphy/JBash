@@ -1936,6 +1936,21 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 let expanded_replacement =
                     self.expand_own_word_to_str(&replacement, context).await?;
 
+                if matches!(
+                    match_kind,
+                    SubstringMatchKind::Anywhere | SubstringMatchKind::FirstOccurrence
+                ) && let Some(needle) = expanded_pattern.literal_text()
+                {
+                    return transform_expansion(expanded_parameter, async |s| {
+                        Ok(if matches!(match_kind, SubstringMatchKind::Anywhere) {
+                            s.replace(needle, &expanded_replacement)
+                        } else {
+                            s.replacen(needle, &expanded_replacement, 1)
+                        })
+                    })
+                    .await;
+                }
+
                 let regex = expanded_pattern.to_regex(
                     matches!(match_kind, brush_parser::word::SubstringMatchKind::Prefix),
                     matches!(match_kind, brush_parser::word::SubstringMatchKind::Suffix),

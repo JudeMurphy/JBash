@@ -840,7 +840,7 @@ pub(crate) async fn invoke_shell_function(
 
 pub(crate) async fn invoke_command_in_subshell_and_get_output(
     shell: &mut Shell<impl extensions::ShellExtensions>,
-    params: &ExecutionParameters,
+    parent_params: &ExecutionParameters,
     s: String,
 ) -> Result<String, error::Error> {
     // Instantiate a subshell to run the command in.
@@ -853,8 +853,40 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     }
 
     // Get our own set of parameters we can customize and use.
-    let mut params = params.clone();
+    let mut params = parent_params.clone();
     params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+
+    let parse_result = subshell.parse_string(s);
+    if let Ok(program) = &parse_result
+        && let Some(redir) = try_unwrap_bare_input_redir_program(program)
+    {
+        // $(<file) needs no output pipe. Opening or reading a FIFO can still block.
+        let redir = redir.clone();
+        let read = shell
+            .task_spawner()
+            .spawn_blocking(async move {
+                interp::setup_redirect(&mut subshell, &mut params, &redir).await?;
+                std::io::read_to_string(params.stdin(&subshell)).map_err(error::Error::from)
+            })
+            .await;
+        return match read.await? {
+            Ok(output) => {
+                shell.set_last_exit_status(0);
+                Ok(output)
+            }
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::RedirectionFailure(..) | ErrorKind::InvalidRedirection
+                ) =>
+            {
+                let _ = shell.display_error(&mut parent_params.stderr(shell), &err);
+                shell.set_last_exit_status(1);
+                Ok(String::new())
+            }
+            Err(err) => Err(err),
+        };
+    }
 
     // Set up pipe so we can read the output.
     let (reader, writer) = sys::pipes::pipe()?;
@@ -867,7 +899,11 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     // that thread must stay free to deliver readiness to the reader below.
     let cmd_join_handle = shell
         .task_spawner()
-        .spawn_blocking(run_substitution_command(subshell, params, s))
+        .spawn_blocking(async move {
+            subshell
+                .run_parsed_result(parse_result, &crate::SourceInfo::from("main"), &params)
+                .await
+        })
         .await;
 
     let output_str = async_reader.read_to_string().await?;
@@ -883,34 +919,6 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     // shell to run the substitution.
 
     Ok(output_str)
-}
-
-async fn run_substitution_command(
-    mut shell: Shell<impl extensions::ShellExtensions>,
-    mut params: ExecutionParameters,
-    command: String,
-) -> Result<ExecutionResult, error::Error> {
-    // Parse the string into a whole shell program.
-    let parse_result = shell.parse_string(command);
-
-    // Check for a command that is only an input redirection ("< file").
-    // If detected, emulate `cat file` to stdout and return immediately.
-    // If we failed to parse, then we'll fall below and handle it there.
-    if let Ok(program) = &parse_result {
-        if let Some(redir) = try_unwrap_bare_input_redir_program(program) {
-            interp::setup_redirect(&mut shell, &mut params, redir).await?;
-            std::io::copy(&mut params.stdin(&shell), &mut params.stdout(&shell))?;
-            return Ok(ExecutionResult::new(0));
-        }
-    }
-
-    // TODO(source-info): review this
-    let source_info = crate::SourceInfo::from("main");
-
-    // Handle the parse result using default shell behavior.
-    shell
-        .run_parsed_result(parse_result, &source_info, &params)
-        .await
 }
 
 // Detects a subshell command that consists solely of a single input redirection

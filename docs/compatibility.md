@@ -2,7 +2,11 @@
 
 The acceptance suite uses a separate GNU Bash 5.3.20 process as an oracle. Each side receives the same program, arguments, input bytes and fixture contents in a new private directory. `HOME`, `PWD` and `TMPDIR` refer to that directory. The harness requires exact exit status, stdout, stderr, and relative file names, modes and contents. It performs no diagnostic normalization. The generated cases vary quoted data and a controlled set of expansions. The parser fuzzer never executes its input.
 
-**83 fixed cases and 1,024 generated cases matched** in the default release. The scalar release matched the same fixed cases and 256 generated cases. Both passed three Rust tests and seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+**101 fixed cases and 1,024 generated cases matched** in each of the M4 and scalar releases. Both passed three Rust tests and seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+
+The expansion follow-up adds 18 fixed cases. They cover overlapping delimiters, empty and multiline fields, quoted stars, anchors, arrays, case-insensitive replacement, CRLF, nested file names and large file and pipe reads. A missing file in `v=$(<missing)` now sets status 1 and clears the value. Both continuation and `set -e` are tested with diagnostics redirected. Diagnostic text still differs. Every generated input now also exercises all four colon trims and a two-character replacement.
+
+Two separate probes confirmed existing differences from GNU Bash 5.3. With `v=abc`, `"${v//b/[&]}"` yields `a[&]c` in JBash and `a[b]c` in Bash. The `patsub_replacement` option has no effect here. Reading a directory with `v=$(<.)` aborts the JBash command with an error on this Mac. GNU Bash returned an empty value and status zero.
 
 ## Evidence and limitations
 

@@ -2,6 +2,14 @@
 
 The first checkpoint is a native M4 executable with exact regression tests, a PTY exercise, and measured workload baselines. It remains experimental. See the [case matrix](compatibility.md) and [measurement record](performance.md). No default shell, system executable or existing Bash installation was changed.
 
+## Expansion follow-up
+
+Preserve three more patches when updating Brush. In `patterns.rs` a plain delimiter next to a single wildcard uses a forward or reverse search. In `expansion.rs` unanchored, case-sensitive literal replacements use Rust string operations after word expansion. In `commands.rs` a parsed, standalone stdin file redirect reads directly in a blocking task with cloned shell state. Other command substitutions still drain a pipe concurrently. Failed file opens return a substitution status so the outer command can handle the error.
+
+Both scanner configurations passed the [expanded regression suite](compatibility.md). The benchmark name `compare` in the follow-up CSVs refers to the original release built from `d136d09`. Keep the small fixtures alongside the large ones when rechecking [performance](performance.md).
+
+A clean offline rebuild of the follow-up produced the same ARM64 executable as the measured build, SHA-256 `a2f1c25a288bddce9bd05feb1aab2722c231943d0c25a37aa867ea0ed0429a63`. The rebuild passed 357 exact comparisons and all seven system tests on the same Mac. The main release and scalar build each passed 1,125 exact comparisons.
+
 ## Source map
 
 1. [CLI](../src/cli.rs) and [entry point](../src/main.rs) handle arguments, credential-ID checks, startup selection, a guarded status-only path, parse-only execution, a current-thread Tokio runtime and terminal input. Blocking tasks can use worker threads. [Wait](../src/wait.rs) handles PID and job lookup and next-completion waits.
@@ -15,4 +23,4 @@ The first checkpoint is a native M4 executable with exact regression tests, a PT
 2. Add oracle cases for incremental parsing, aliases, option changes, errors, startup ordering, invalid encodings and nested expansion. Recheck signal handling around foreground commands, ignored inherited signals and shell-only termination.
 3. Profile ordinary startup and expansions against macOS Bash and Dash. Keep warm no-op results separate. Repeat on a controlled cold host and use longer session runs to assess memory and descriptors over time.
 
-A separate offline release build from the staged source tree produced a byte-identical binary on this Mac. Both SHA-256 digests were `b8a2e65a9c59f078c295f8e3d920c2ea44e9f556492d9b7f390a580dfa42cefb`. The clean build also passed the 339-case comparison and seven system tests. This verifies repeatability on one host with a populated Cargo cache.
+For the initial commit `d136d09`, a separate offline release build from the staged source tree produced a byte-identical binary on this Mac. Both SHA-256 digests were `b8a2e65a9c59f078c295f8e3d920c2ea44e9f556492d9b7f390a580dfa42cefb`. The clean build also passed the 339-case comparison and seven system tests. This verifies repeatability on one host with a populated Cargo cache.

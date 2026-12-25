@@ -1,5 +1,6 @@
 """Darwin shell benchmark. All inputs are fixed and run in an isolated directory."""
 import argparse
+from base64 import b64encode
 import csv
 import math
 import os
@@ -38,6 +39,13 @@ CASES = {
         sed -n '1,8p' src/main.rs && find src -name '*.rs' | sort && wc -l src/main.rs"""],
 }
 STANDARD = list(CASES)
+URIS = {'uri-small': 3, 'uri': 192}
+MANIFESTS = {'manifest-small': 64, 'manifest': 320, 'manifest-large': 32768}
+for name in URIS:
+    CASES[name] = ['-c', r'''uri=$(<"$1"); printf '%s\n' "${uri##*,}"''', 'test', name]
+for name in MANIFESTS:
+    CASES[name] = ['-c', r'''paths=$(<"$1"); printf '%s\n' "${paths//src/lib}"''', 'test', name]
+CASES['read-large'] = ['-c', r'''data=$(<report); printf '%s\n' "$data"''']
 CASES['first-launch'] = ['-c', ':']
 CASES['long-words'] = ['-c', 'for x in ' + 'x '*256 + '; do : ' + ('a'*4096+' ')*4 + '; done']
 RECORD = struct.Struct('!QQddQi')
@@ -97,6 +105,18 @@ def measure(args, home):
     tasks = []
     ids = {}
     expected = {}
+    for case in args.cases:
+        if case in URIS:
+            payload = b64encode(bytes(range(256)) * URIS[case])
+            Path(case).write_bytes(b'data:application/octet-stream;base64,' + payload)
+            expected[case] = payload + b'\n'
+        elif case in MANIFESTS or case == 'read-large':
+            lines = MANIFESTS.get(case, MANIFESTS['manifest-large'])
+            data = b''.join(f'src/project{i:05d}/tests/model_test.rs: OK\r\n'.encode()
+                            for i in range(lines))
+            read = case == 'read-large'
+            Path('report' if read else case).write_bytes(data)
+            expected[case] = data if read else data.replace(b'src', b'lib')
     for name in args.shells:
         path = SHELLS[name]
         for case in args.cases:
@@ -183,6 +203,11 @@ if __name__ == '__main__':
         SHELLS['compare'] = args.compare.resolve()
     if 'compare' in args.shells and not args.compare:
         parser.error('specify --compare PATH')
+    if set(args.cases) & (URIS.keys() | MANIFESTS.keys() | {'read-large'}):
+        if set(args.shells).difference(['jbash', 'gnu-bash', 'mac-bash', 'compare']):
+            parser.error('file expansion cases require Bash-compatible shells')
+        if 'manifest-large' in args.cases and 'mac-bash' in args.shells:
+            parser.error('use manifest or manifest-small with mac-bash to bound runtime')
     with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
         os.chdir(tmp)
         measure(args, Path(tmp))
