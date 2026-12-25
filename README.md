@@ -5,18 +5,19 @@
 <p align="center">
   <a href="#quick-start">Get started</a> ·
   <a href="#listing-files">List files</a> ·
+  <a href="#search-one-file-for-several-terms">Search a file</a> ·
   <a href="#agent-skill">Agent skill</a> ·
   <a href="#m4-benchmarks">Benchmarks</a> ·
   <a href="#verify">Verify</a>
 </p>
 
-**JBash is a Rust shell for Intel and Apple Silicon Macs.** Expand file patterns, pass paths to commands in batches and search logs from Bash-style scripts. Run it in [JTerm](#use-jbash-in-jterm) or give each [coding agent](#agent-skill) its own shell process.
+**JBash is a Rust shell for Intel and Apple Silicon Macs.** Use Bash-style scripts to [list source files](#listing-files), [format paths in pairs](#batching-paths) or [search a log for many terms](#search-one-file-for-several-terms). Run it in [JTerm](#use-jbash-in-jterm) or give each [coding agent](#agent-skill) its own shell process.
 
 | M4 MacBook Air | JBash median | Relative speed |
 | --- | ---: | --- |
 | [List 4,096 files with a glob](#listing-files) | **5.17 ms** | 38.43× GNU Bash · 1.34× macOS Bash · 0.61× Dash |
-| [Batch 8,192 paths in pairs](#batching-paths) | **17.21 ms** | 178.13× GNU Bash |
-| [128 queries on 32,768 log lines](#single-session) | **6.49 ms** | 109.44× GNU Bash · 30.52× Ksh |
+| [Format 4,096 pairs of paths](#batching-paths) | **17.21 ms** | 178.13× GNU Bash |
+| [128 literal queries on 32,768 log lines](#single-session) | **6.49 ms** | 109.44× GNU Bash · 30.52× Ksh |
 | [Run the agent script, 30 sessions](#parallel-sessions) | **41.49 ms** | 1.52× GNU Bash · 1.06× Dash |
 
 Times include startup. The glob test ran the shells in shuffled order. The other rows use separate runs on the same Mac. At [one session](#single-session), Dash ran the agent script in 5.79 ms and JBash took 6.59 ms.
@@ -51,6 +52,22 @@ printf '%s\n' 'echo "$1"' | target/release/jbash -s -- hello
 ```
 
 Run a trusted script with `target/release/jbash path/to/script.sh arg1 arg2`. Use `-n` to check syntax without executing the script. Scripts launched directly still use the interpreter named in their shebang. You can also [link JBash into `~/.local/bin`](#optional-user-installation).
+
+### Search one file for several terms
+
+Load a small text file once and check each literal with `case`. Run this from the JBash checkout.
+
+```sh
+target/release/jbash -c '
+  text=$(/bin/cat "$1") || exit 1
+  shift
+  for term in "$@"; do
+    case "$text" in *"$term"*) printf "%s\n" "$term" ;; esac
+  done
+' search src/main.rs "fn main(" "fn usage(" "fn run("
+```
+
+The result lists `fn main(` and `fn run(` in query order. Quoting `"$term"` keeps pattern characters literal. The [log benchmark](#single-session) uses this loop with 64 hits and 64 misses. For matching lines, binary data or files too large to hold in a shell variable, use a streaming search such as `grep -F`.
 
 ### Try an interactive session
 
@@ -209,7 +226,7 @@ The [single-session tests](bench/results/globs.csv) use the same five competitor
 
 ### Batching paths
 
-Try the benchmark’s loop with four arguments. Quoting the slice keeps each path intact, including spaces.
+The 8,192-argument benchmark slices an array two entries at a time and prints 4,096 colon-separated pairs. It measures argument handling and formatting. The shell never opens the named files.
 
 ```sh
 target/release/jbash -c '
@@ -220,7 +237,14 @@ target/release/jbash -c '
 ' pairs "src/my file.rs" "out/my file.rs" src/lib.rs out/lib.rs
 ```
 
-JBash copies only the requested items. The other benchmarks slice positional arguments, process 16 files at a time or join each pair with `IFS=:`.
+The quoted slice copies only the requested items and preserves spaces. The example prints two lines.
+
+```text
+src/my file.rs:out/my file.rs
+src/lib.rs:out/lib.rs
+```
+
+The other benchmarks slice positional arguments, format 16 paths at a time or join each pair with `IFS=:`.
 
 | Workload | JBash ms | GNU Bash ms | vs GNU Bash |
 | --- | ---: | ---: | ---: |
@@ -366,7 +390,7 @@ target/release/examples/bench \
   --cases batch-16384 trim-4096 records-16384 concat-8192 >target/large.csv
 ```
 
-For [paired JBash measurements](bench/results/argv-controls.csv), build [515f664](https://github.com/JudeMurphy/JBash/tree/515f664998d0db04f1fed34a8b920cfdd34d3d45) in a separate checkout with `./scripts/release.sh`. Set `CONTROL` to that checkout’s absolute path to `target/universal/jbash`. In the commands above, use `--compare "$CONTROL" --shells jbash compare` in place of each shell list. Keep the rival names after `compare` for `counts.csv` and `globs.csv`.
+For [paired JBash measurements](bench/results/argv-controls.csv), build [515f664](https://github.com/JudeMurphy/JBash/tree/515f664998d0db04f1fed34a8b920cfdd34d3d45) in a separate checkout with `./scripts/release.sh`. Set `CONTROL` to that checkout’s absolute path to `target/universal/jbash`. In the commands above, use `--compare "$CONTROL" --shells jbash compare` in place of each shell list. Keep the rival names after `compare` only for `counts.csv` and single-session `globs.csv`. To reproduce the combined CSV, collect the `jbash` and `compare` rows from all outputs under one header.
 
 </details>
 
