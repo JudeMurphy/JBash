@@ -9,9 +9,15 @@
   <a href="#verify">Verify</a>
 </p>
 
-**JBash is a Rust shell for Intel and Apple Silicon Macs.** Run Bash-style scripts, use JBash interactively in [JTerm](#use-jbash-in-jterm) or give each coding agent its own shell session.
+**JBash is a Rust shell for Intel and Apple Silicon Macs.** Run Bash-style scripts, [open an interactive shell in JTerm](#use-jbash-in-jterm) or give each [coding agent](#agent-skill) its own session.
 
-On an M4 MacBook Air, JBash [processed 8,192 paths in pairs](#batching-paths) in **19.08 ms**, **160.68× as fast as GNU Bash** on that task. [Compare six shells](#single-session) or [browse all 67 matched workloads](#m4-benchmarks).
+| M4 MacBook Air | JBash median | Relative speed |
+| --- | ---: | --- |
+| [Batch 8,192 paths in pairs](#batching-paths) | **19.08 ms** | 160.68× GNU Bash |
+| [128 queries on 32,768 log lines](#single-session) | **6.91 ms** | 102.70× GNU Bash · 28.64× Ksh |
+| [Run the agent script, 30 sessions](#parallel-sessions) | **43.24 ms** | 1.46× GNU Bash · 1.02× Dash |
+
+Times include startup. The batching test ran the shells in shuffled order. The other rows use separate runs on the same Mac. At [one session](#single-session), Dash ran the agent script in 5.79 ms and JBash took 7.01 ms.
 
 **Experimental.** Try it alongside Bash. Check [tested features](#what-runs-today) and [known differences](docs/compatibility.md) before relying on it for a script.
 
@@ -150,7 +156,9 @@ For 128 searches across 32,768 log lines, JBash took **6.91 ms**. Ksh, the faste
 
 ### Parallel sessions
 
-Each session runs a fresh process. The first three numeric columns show median time per JBash process. Each ratio uses the same number of concurrent sessions for both shells.
+Each session runs a fresh process. The [agent script](bench/cases.rs) searches and reads a generated source file, lists Rust paths, sorts them and counts lines. The benchmark measures shell commands without a live agent. See the [per-shell results](bench/results/parallel.csv).
+
+The first three numeric columns show median time per JBash process. Each ratio uses the same number of concurrent sessions for both shells.
 
 | Task | 8 sessions (ms) | 16 (ms) | 30 (ms) | vs rival at 8 | 16 | 30 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -165,7 +173,18 @@ Each session runs a fresh process. The first three numeric columns show median t
 
 ### Batching paths
 
-The script takes the next two paths with `"${files[@]:i:2}"` and prints a line for each pair. JBash copies only the requested items. The variations slice positional arguments, process 16 files at a time or join each pair with `IFS=:`.
+Try the benchmark’s loop with four arguments. Quoting the slice keeps each path intact, including spaces.
+
+```sh
+target/release/jbash -c '
+  files=("$@")
+  for ((i=0; i<${#files[@]}; i+=2)); do
+    printf "%s:%s\n" "${files[@]:i:2}"
+  done
+' pairs "src/my file.rs" "out/my file.rs" src/lib.rs out/lib.rs
+```
+
+JBash copies only the requested items. The other benchmarks slice positional arguments, process 16 files at a time or join each pair with `IFS=:`.
 
 | Workload | JBash ms | GNU Bash ms | vs GNU Bash |
 | --- | ---: | ---: | ---: |
