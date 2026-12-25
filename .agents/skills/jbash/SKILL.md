@@ -1,78 +1,74 @@
 ---
 name: jbash
-description: Prefer an installed JBash on Intel or Apple Silicon Macs for compatible shell commands, scripts, loops, pipelines, builds and tests. Use for explicit JBash requests. Preserve required interpreters.
+description: Use JBash for Bash-style scripts, path loops, conditionals, redirection, pipeline status and opt-in pipeline fusion on macOS when the project uses JBash or the user requests it. Preserve explicit interpreters.
 ---
 
 # JBash
 
-Use JBash when the task needs shell behavior or the project selects it as the command runner. Keep the existing sandbox, working directory, environment and approval flow.
+## Select the runner
 
-| Task | Choose |
-| --- | --- |
-| Branch on status, iterate over paths, redirect output or use `pipefail` | JBash for compatible Bash-style automation. |
-| Inspect known files, walk physical directories or combine simple reads | JUtils when adopted. Use the approved `jutils_read` tool for repeated independent reads within one project and permission boundary. Invoke JUtils inside JBash when the surrounding logic needs a shell. |
-| Open or inspect a visible Mac terminal | JTerm when requested. Use the command runner for exact stdout, stderr and exit status. For a required JTerm entry point without a terminal use `jterm-exec` with an absolute executable path. |
-| A shebang, explicit interpreter or project command specifies a shell | Run executable scripts directly or use the specified interpreter. |
+Use JBash when the work needs shell behavior. For an executable and arguments alone, prefer direct execution when the project allows it. For independent file reads, use JUtils or an approved `jutils_read` tool when available. Use JTerm for a requested visible terminal.
 
-## Run a command
+Honor the project's trusted shell path and any explicit interpreter or shebang. Otherwise check `command -v jbash` or `"$HOME/.local/bin/jbash"`. In the JBash checkout, builds may be under `target/universal/` or `target/release/`. Substitute the selected path for `jbash` throughout. Check that executable’s `--help` before using optional flags. Two builds with the same version can support different options.
 
-Use the trusted path specified by the user or project. Otherwise check `command -v jbash` and `"$HOME/.local/bin/jbash"`. For the current JBash checkout use its trusted `target/release/jbash` or `target/universal/jbash`. Check `jbash --version` for the product version. `$BASH_VERSION` is emulated.
+Use the runner's shell setting when available or `-c` under a fixed shell. Retain the working directory, environment, sandbox and command approvals. If JBash is unavailable, use the project's normal runner for routine work. Report the gap for a JBash-specific request. Leave the login shell, startup files and agent settings alone.
 
-Select the resolved path as the runner's shell if supported. With a fixed runner use `-c`. Keep code literal, pass data separately and quote expansions. The word after the command sets `$0`. Arguments start at `$1`.
+## Batch related work in one shell
+
+Pass data as arguments and quote expansions. With `-c`, the first word after the script sets `$0`. With `-s --`, the first argument is `$1`. Use a quoted heredoc delimiter to keep the outer shell from expanding the script.
 
 ```sh
-jbash -c 'printf "%s\n" "${1##*/}"' check "src/my file.rs"
-```
+jbash -c 'printf "%s\n" "${1##*/}"' inspect "src/my file.rs"
 
-For multiline logic, quote the heredoc delimiter. With `-s --`, the first argument is already `$1`.
-
-```sh
-jbash -s -- "src/my file.rs" README.md <<'SCRIPT'
+jbash -s -- src/main.rs src/printf.rs README.md <<'SCRIPT'
 for path in "$@"; do
-    case "$path" in
-        *.rs) printf '%s\n' "$path" ;;
-    esac
+    if [[ -f "$path" && "$path" == *.rs ]]; then
+        printf '%s\n' "$path"
+    fi
 done
 SCRIPT
 ```
 
-Use a single `printf '%s\n' "$@"` for a nonempty list or `printf '%s\0' "$@"` for NUL-delimited output. For text already in a shell variable, use `[[ $text == *"$needle"* ]]` to find a literal substring. Quoting the needle keeps any glob characters in the data literal. Stream large files through a search tool.
+For a nonempty list, one `printf '%s\0' "$@"` sends NUL-delimited paths to a compatible consumer. For known depths, quote the directory and leave the glob outside the quotes, as in `"$root"/pkg-*/src/*.rs`. Use `shopt -s nullglob` in a fresh shell when a miss should yield no paths. Globs normally skip dotfiles and can include directories. A `-f` check follows symlinks.
 
-Use `pipefail` when an upstream failure must reach the caller. For example, this count can print zero with status 1 for no matches or status 2 for a missing input.
-
-```sh
-jbash -o pipefail -c 'grep -F ERROR "$1" | wc -l' check "./build.log"
-```
-
-Read the runner's exit status and stderr. If the script itself needs to report the status, immediately save `rc=$?`, log to stderr, then `exit "$rc"` so logging cannot mask the failure.
-
-## Fuse approved reads
-
-Use `--fuse` only on an opted-in macOS runner when each read may run in the shell itself. Check `jbash --help` for support. Require captured stdout and C byte semantics. Preserve individual program launches when required for sandboxing, auditing or approval. Do not enable this option globally.
+To test several literal terms in one small text file, read once and print hits in argument order.
 
 ```sh
-LC_ALL=C jbash --fuse -c 'find src -name "*.rs" | sort | head -20'
-LC_ALL=C jbash --fuse -o pipefail -c 'grep -F ERROR "$1" | wc -l' check ./build.log
+jbash -c '
+  text=$(/bin/cat "$1") || exit 1
+  shift
+  for term in "$@"; do
+    if [[ $text == *"$term"* ]]; then
+      printf "%s\n" "$term"
+    fi
+  done
+' search src/main.rs 'fn main(' 'fn run('
 ```
 
-The same option works for repeated reads in a loop or command substitution. A grep miss still returns 1 with `pipefail`. Unsupported commands run normally and can have side effects. Only pass a trusted, approved script. See [the exact limits](https://github.com/JudeMurphy/JBash#fuse-read-only-pipelines).
+Command substitution strips trailing newlines. Use streaming search for large files, binary data, exact bytes or matching lines. Use native `rg --files` when discovery must respect ignore rules.
 
-## Enumerate files
+## Fuse approved read-only pipelines
 
-1. For a known directory depth, use a JBash glob such as `"$root"/pkg-*/src/*.rs`. Quote the variable and leave the wildcard outside the quotes. In a fresh script, `shopt -s nullglob` makes an unmatched pattern yield zero paths. The default keeps the literal pattern. Globs skip leading dots by default and can include directories or dangling links. Use `[ -f "$path" ]` for regular files, including symlinks to regular files.
-2. For a physical walk when the project has adopted JUtils, use `LC_ALL=C jutils find DIR -name '*.rs' -type f`. Replace `DIR` with the requested root. This includes hidden and ignored files without following symlinks. Use `-print0` with a NUL-aware reader for arbitrary names.
-3. For discovery that respects ignore rules, use native `rg --files -g '*.rs' DIR`. Keep any explicit project search requirements.
+Use `--fuse` only if the selected binary advertises it, the runner opts in and every stage may run inside the shell. Require captured nonterminal stdout and exported `LC_ALL=C` or `POSIX` when byte semantics fit. Omit the flag when separate launches are required for approvals, sandboxing or auditing.
 
-## Work with strings and arrays
+```sh
+LC_ALL=C jbash --fuse -c 'find src -name "*.rs" -type f | sort | head -20'
+LC_ALL=C jbash --fuse -o pipefail -c '
+  grep -F ERROR "$1" | wc -l
+  rc=$? stages=("${PIPESTATUS[@]}")
+  printf "grep=%s wc=%s\n" "${stages[0]}" "${stages[1]}" >&2
+  exit "$rc"
+' inspect ./build.log
+```
 
-- For fixed-width ASCII data already in a variable, `"${data:offset:width}"` reads a field. JBash counts bytes for `${#data}`. Use GNU Bash when a script depends on locale-aware character counts.
-- For a string that starts with a marked block, `"${text#BEGIN*END}"` strips through the first matching `END`. Use `##` for the last match. A missing match leaves the string unchanged.
-- For a declared array, `${#files[@]}` counts stored elements, including empty values. For sparse arrays, iterate over `"${!files[@]}"` to get the actual indices. Use `$#` for the number of positional arguments. Choose GNU Bash for counts through namerefs or scripts that rely on `set -u` rejecting undeclared arrays.
-- To pass a batch of paths as separate arguments, quote `"${files[@]:i:n}"` for an indexed array or `"${@:i:n}"` for positional arguments. Dense arrays start at 0 and positional arguments at 1. In a sparse array the offset is a key, so stepping by the batch size can repeat entries.
+Supported candidates include `find -name` into `sort` with optional `head`, `find` or `cat` into `wc -l`, and literal `grep` into `head` or `wc -l`. Use simple words and double-quoted scalar operands. Physical walks include hidden and ignored paths. Use `-print0` with a NUL-aware consumer for arbitrary names. A newline count can overcount paths containing newlines.
 
-## Know the limits
+JBash checks that the commands resolve to supported macOS tools at runtime, including inside loops. Unsupported pipelines run normally, including their side effects. File reads above 8 MiB, custom commands, traps, tracing and in-pipeline redirections can prevent fusion. See [exact limits](https://github.com/JudeMurphy/JBash#fuse-read-only-pipelines).
 
-- Use `jbash -n script.sh` for syntax only and `jbash script.sh arg` for a trusted JBash script. A syntax check cannot establish runtime compatibility.
-- Noninteractive startup can execute `BASH_ENV`. For an isolated test without that hook, use `env -u BASH_ENV jbash …`. Keep requested startup behavior intact. An interactive `jbash -i` may read `~/.bashrc` and save history.
-- JBash requires UTF-8 arguments and environment values. Choose the required interpreter for exact GNU Bash behavior, persistent jobs or advanced job control. See the [compatibility matrix](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md). JBash has no automatic Bash fallback.
-- If unavailable, use the project's usual runner for routine work. Report the limitation for a JBash-specific task. After a failure, check for partial effects before retrying. Leave startup files and the login shell unchanged unless setup was requested.
+Save `$?` and `PIPESTATUS` in one assignment immediately after a pipeline. With `pipefail`, a grep miss can print a zero count and return 1. A missing input can also print zero while grep returns 2. Keep stderr and the exit status. With `errexit`, place expected failures in a conditional so execution can reach the status check. Check for partial effects before any retry.
+
+## Compatibility checks
+
+- Use `jbash -n script.sh` for syntax and `jbash script.sh arg` for an approved JBash script. Noninteractive shells can execute `BASH_ENV`. Use `env -u BASH_ENV` only for an intentionally isolated run.
+- For dense batches, use `"${files[@]:i:n}"` starting at index 0 or `"${@:i:n}"` starting at 1. Iterate over `"${!files[@]}"` for sparse indices.
+- JBash requires UTF-8 arguments and environment values. String length counts bytes. Use the required interpreter for locale-sensitive character counts, exact GNU Bash behavior, persistent jobs or advanced job control. There is no automatic Bash fallback. See [compatibility](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md).
