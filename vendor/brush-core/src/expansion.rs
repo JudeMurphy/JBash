@@ -607,6 +607,39 @@ pub(crate) async fn basic_expand_regex(
 
 // Only read ordinary strings. Defer unset variables, arrays, namerefs and
 // dynamic lookups to Brush before evaluating anything with side effects.
+fn string_parameter<'a>(
+    shell: &'a Shell<impl extensions::ShellExtensions>,
+    name: &str,
+) -> Option<&'a str> {
+    if let [n @ b'1'..=b'9'] = name.as_bytes() {
+        return shell
+            .current_shell_args()
+            .get(usize::from(*n - b'1'))
+            .map(String::as_str);
+    }
+    if !env::valid_variable_name(name) {
+        return None;
+    }
+    let (_, var) = shell.env().get(name)?;
+    match var.value() {
+        ShellValue::String(s) if !var.is_treated_as_nameref() => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+pub(crate) fn quoted_parameter<'a>(
+    shell: &'a Shell<impl extensions::ShellExtensions>,
+    word: &str,
+) -> Option<&'a str> {
+    let name = word.strip_prefix("\"$")?.strip_suffix('"')?;
+    let name = if let Some(rest) = name.strip_prefix('{') {
+        rest.strip_suffix('}')?
+    } else {
+        name
+    };
+    string_parameter(shell, name)
+}
+
 fn simple_word(
     shell: &Shell<impl extensions::ShellExtensions>,
     word: &str,
@@ -620,23 +653,16 @@ fn simple_word(
         return None;
     }
     let body = quoted.unwrap_or(word);
-    let get = |name: &str| {
-        if let [n @ b'1'..=b'9'] = name.as_bytes() {
-            return shell
-                .current_shell_args()
-                .get(usize::from(*n - b'1'))
-                .map(String::as_str);
+    let get = |name: &str| string_parameter(shell, name);
+    if quoted.is_some() && !body.contains(['"', '`']) {
+        // Backslashes before ordinary characters survive double quotes, e.g. printf "%s\n".
+        if body.contains('\\') {
+            return (!body.contains('$')
+                && !body.contains("\\\\")
+                && !body.contains("\\\n")
+                && !body.ends_with('\\'))
+            .then(|| body.to_owned());
         }
-        if !env::valid_variable_name(name) {
-            return None;
-        }
-        let (_, var) = shell.env().get(name)?;
-        match var.value() {
-            ShellValue::String(s) if !var.is_treated_as_nameref() => Some(s.as_str()),
-            _ => None,
-        }
-    };
-    if quoted.is_some() && !body.contains(['"', '\\', '`']) {
         // A single double-quoted field cannot split or expand globs.
         if !body.contains('$') {
             return Some(body.to_owned());

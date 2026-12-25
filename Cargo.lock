@@ -225,6 +225,7 @@ dependencies = [
  "itertools",
  "jiff",
  "libc",
+ "memchr",
  "nix 0.31.4",
  "normalize-path",
  "rand 0.10.5",

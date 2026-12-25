@@ -62,7 +62,7 @@ while [ -n "$rest" ]; do
     rest=${rest#*"$nl"}
     printf '%s\n' "${entry##*/}"
 done''', 'test', name]
-LOGS = {'log-small': 128, 'log-medium': 1024, 'log': 4096}
+LOGS = {'log-small': 128, 'log-medium': 1024, 'log': 4096, 'log-large': 32768}
 for name, lines in LOGS.items():
     # Query 64 test names present in the log and 64 absent, in order.
     terms = [f'test_package_{i:04d}' for i in range(0, lines * 2, lines // 64)]
@@ -71,6 +71,11 @@ shift
 for term in "$@"; do
     case "$log" in *"$term"*) printf '%s\n' "$term";; esac
 done''', 'test', name, *terms]
+for n in (128, 2048, 8192):
+    files = [f"src/module_{i:04d}.{('rs', 'py', 'txt')[i%3]}" for i in range(n)]
+    CASES[f'case-{n}'] = ['-c', 'for f in "$@"; do case "$f" in src/*.rs|src/*.py) printf "%s\\n" "$f";; esac; done', 'test', *files]
+CASES['file-tests'] = ['-c', 'for f in "$@"; do if [ -f "$f" ]; then echo "$f"; fi; done', 'test',
+                       *(['src/main.rs','src/absent','src','large.sh']*256)]
 URIS = {'uri-small': 3, 'uri': 192}
 MANIFESTS = {'manifest-small': 64, 'manifest': 320, 'manifest-large': 32768}
 for name in URIS:

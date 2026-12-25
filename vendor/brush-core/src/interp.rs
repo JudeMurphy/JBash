@@ -384,9 +384,9 @@ impl Execute for ast::AndOrList {
         let has_operators = !self.additional.is_empty();
 
         // For the first command, suppress errexit if there are more commands after it
-        let mut first_params = params.clone();
+        let mut first_params = Cow::Borrowed(params);
         if has_operators {
-            first_params.suppress_errexit = true;
+            first_params.to_mut().suppress_errexit = true;
         }
 
         let mut result = self.first.execute(shell, &first_params).await?;
@@ -416,11 +416,11 @@ impl Execute for ast::AndOrList {
 
             // For the last command in the chain, use original params (errexit not suppressed)
             // For earlier commands, suppress errexit
-            let mut params = params.clone();
+            let mut params = Cow::Borrowed(params);
 
             let is_last = index == self.additional.len() - 1;
             if !is_last {
-                params.suppress_errexit = true;
+                params.to_mut().suppress_errexit = true;
             }
 
             result = pipeline.execute(shell, &params).await?;
@@ -444,11 +444,11 @@ impl Execute for ast::Pipeline {
             .then(timing::start_timing)
             .transpose()?;
 
-        let mut params = params.clone();
+        let mut params = Cow::Borrowed(params);
 
         // If this pipeline is negated, suppress errexit for commands within it
         if self.bang {
-            params.suppress_errexit = true;
+            params.to_mut().suppress_errexit = true;
         }
 
         // Spawn all the processes required for the pipeline, connecting outputs/inputs with pipes
@@ -974,6 +974,59 @@ impl Execute for ast::ForClauseCommand {
     }
 }
 
+// Only borrow the subject while selection cannot mutate it. Fall through to
+// the general expander before evaluating a dynamic pattern or a continuing arm.
+fn simple_case(
+    clause: &ast::CaseClauseCommand,
+    shell: &Shell<impl extensions::ShellExtensions>,
+) -> Option<usize> {
+    if shell.options().case_insensitive_conditionals {
+        return None;
+    }
+    let value = expansion::quoted_parameter(shell, &clause.value.value)?;
+    for (index, case) in clause.cases.iter().enumerate() {
+        for pattern in &case.patterns {
+            let raw = &pattern.value;
+            let left = raw.starts_with('*');
+            let right = raw.ends_with('*');
+            let text = raw.strip_prefix('*').unwrap_or(raw);
+            let text = text.strip_suffix('*').unwrap_or(text);
+            let hits = if !left
+                && !right
+                && let Some((prefix, suffix)) = text.split_once('*')
+            {
+                if !crate::literal::literal(prefix.as_bytes())
+                    || !crate::literal::literal(suffix.as_bytes())
+                {
+                    return None;
+                }
+                value
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.ends_with(suffix))
+            } else {
+                let text = if text.is_empty() || crate::literal::literal(text.as_bytes()) {
+                    text
+                } else {
+                    expansion::quoted_parameter(shell, text)?
+                };
+                match (left, right) {
+                    (true, true) => {
+                        memchr::memmem::find(value.as_bytes(), text.as_bytes()).is_some()
+                    }
+                    (true, false) => value.ends_with(text),
+                    (false, true) => value.starts_with(text),
+                    (false, false) => value == text,
+                }
+            };
+            if hits {
+                return matches!(case.post_action, ast::CaseItemPostAction::ExitCase)
+                    .then_some(index);
+            }
+        }
+    }
+    Some(clause.cases.len())
+}
+
 #[async_trait::async_trait]
 impl Execute for ast::CaseClauseCommand {
     async fn execute(
@@ -987,6 +1040,17 @@ impl Execute for ast::CaseClauseCommand {
             shell
                 .trace_command(params, std::format!("case {} in", self.value))
                 .await;
+        }
+
+        if let Some(index) = simple_case(self, shell) {
+            let result =
+                if let Some(body) = self.cases.get(index).and_then(|case| case.cmd.as_ref()) {
+                    body.execute(shell, params).await?
+                } else {
+                    ExecutionResult::success()
+                };
+            shell.set_last_exit_status(result.exit_code.into());
+            return Ok(result);
         }
 
         let expanded_value = expansion::basic_expand_word(shell, params, &self.value).await?;

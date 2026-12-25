@@ -136,7 +136,7 @@ async fn execute(mut args: cli::Args) -> Result<u8> {
         .await?;
     for name in ["test", "["] {
         if let Some(builtin) = shell.builtins_mut().get_mut(name) {
-            builtin.set_fast(|_, args| condition::evaluate(args).map(Ok));
+            builtin.set_fast(|context, args| condition::evaluate(context, args).map(Ok));
         }
     }
     if let Some(builtin) = shell.builtins_mut().get_mut("printf") {
