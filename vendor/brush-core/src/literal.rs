@@ -21,74 +21,81 @@ pub fn scalar(bytes: &[u8]) -> bool {
 
 #[inline]
 pub fn literal(bytes: &[u8]) -> bool {
-    #[cfg(all(
-        target_arch = "aarch64",
-        target_os = "macos",
-        not(feature = "rust-scan")
-    ))]
+    #[cfg(not(feature = "rust-scan"))]
     if bytes.len() >= 32 {
+        #[cfg(target_arch = "aarch64")]
         return neon(bytes);
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("ssse3") {
+            // SAFETY: checked the instruction set above.
+            return unsafe { ssse3(bytes) };
+        }
     }
     scalar(bytes)
 }
 
+// The low nibble selects a bitset of permitted high nibbles. Non-ASCII
+// bytes select zero in the high table and always take the full expander.
 #[cfg(all(
-    target_arch = "aarch64",
-    target_os = "macos",
-    not(feature = "rust-scan")
+    not(feature = "rust-scan"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
 ))]
-fn neon(bytes: &[u8]) -> bool {
-    // Each low nibble selects a mask of allowed high nibbles.
-    const MASKS: [u8; 32] = {
-        let mut masks = [0; 32];
-        let mut i = 0;
-        while i < 128 {
-            if TABLE[i] {
-                masks[i & 15] |= 1 << (i >> 4);
-            }
-            masks[16 + (i >> 4)] = 1 << (i >> 4);
-            i += 1;
+const MASKS: [[u8; 16]; 2] = {
+    let mut masks = [[0; 16]; 2];
+    let mut i = 0;
+    while i < 128 {
+        if TABLE[i] {
+            masks[0][i & 15] |= 1 << (i >> 4);
         }
-        masks
+        masks[1][i >> 4] = 1 << (i >> 4);
+        i += 1;
+    }
+    masks
+};
+
+#[cfg(all(target_arch = "aarch64", not(feature = "rust-scan")))]
+fn neon(bytes: &[u8]) -> bool {
+    use std::arch::aarch64::*;
+    let (blocks, tail) = bytes.as_chunks::<16>();
+    // SAFETY: NEON is baseline on Apple Silicon. All loads use full arrays.
+    let ok = unsafe {
+        let lo = vld1q_u8(MASKS[0].as_ptr());
+        let hi = vld1q_u8(MASKS[1].as_ptr());
+        let mut valid = vdupq_n_u8(255);
+        for block in blocks {
+            let input = vld1q_u8(block.as_ptr());
+            let mask = vqtbl1q_u8(lo, vandq_u8(input, vdupq_n_u8(15)));
+            let bit = vqtbl1q_u8(hi, vshrq_n_u8::<4>(input));
+            valid = vandq_u8(valid, vtstq_u8(mask, bit));
+        }
+        vminvq_u8(valid) != 0
     };
-    let (blocks, tail) = bytes.as_chunks::<32>();
-    if blocks.is_empty() {
-        return scalar(bytes);
-    }
-    let ok: u32;
-    // SAFETY: caller supplies at least one block. Each iteration reads one whole
-    // block. The 32-byte mask load is in bounds. All scratch registers are outputs.
-    unsafe {
-        std::arch::asm!(
-            "ldp q0, q1, [{masks}]",
-            "movi v2.16b, #15",
-            "movi v3.16b, #255",
-            "2:",
-            "ldp q4, q5, [{src}], #32",
-            "and v6.16b, v4.16b, v2.16b",
-            "and v7.16b, v5.16b, v2.16b",
-            "ushr v4.16b, v4.16b, #4",
-            "ushr v5.16b, v5.16b, #4",
-            "tbl v6.16b, {{v0.16b}}, v6.16b",
-            "tbl v7.16b, {{v0.16b}}, v7.16b",
-            "tbl v4.16b, {{v1.16b}}, v4.16b",
-            "tbl v5.16b, {{v1.16b}}, v5.16b",
-            "cmtst v4.16b, v4.16b, v6.16b",
-            "cmtst v5.16b, v5.16b, v7.16b",
-            "and v4.16b, v4.16b, v5.16b",
-            "and v3.16b, v3.16b, v4.16b",
-            "subs {n}, {n}, #1",
-            "b.ne 2b",
-            "uminv b3, v3.16b",
-            "umov {ok:w}, v3.b[0]",
-            src = inout(reg) blocks.as_ptr() => _,
-            n = inout(reg) blocks.len() => _,
-            masks = in(reg) MASKS.as_ptr(),
-            ok = lateout(reg) ok,
-            out("v0") _, out("v1") _, out("v2") _, out("v3") _,
-            out("v4") _, out("v5") _, out("v6") _, out("v7") _,
-            options(readonly, nostack),
-        );
-    }
-    ok != 0 && (tail.is_empty() || scalar(tail))
+    ok && (tail.is_empty() || scalar(tail))
+}
+
+#[cfg(all(target_arch = "x86_64", not(feature = "rust-scan")))]
+#[target_feature(enable = "ssse3")]
+unsafe fn ssse3(bytes: &[u8]) -> bool {
+    use std::arch::x86_64::*;
+    let (blocks, tail) = bytes.as_chunks::<16>();
+    // SAFETY: unaligned loads read exactly one complete array each.
+    let ok = unsafe {
+        let lo = _mm_loadu_si128(MASKS[0].as_ptr().cast());
+        let hi = _mm_loadu_si128(MASKS[1].as_ptr().cast());
+        let mut bad = _mm_setzero_si128();
+        for block in blocks {
+            let input = _mm_loadu_si128(block.as_ptr().cast());
+            let mask = _mm_shuffle_epi8(lo, input);
+            let bit = _mm_shuffle_epi8(
+                hi,
+                _mm_and_si128(_mm_srli_epi16::<4>(input), _mm_set1_epi8(15)),
+            );
+            bad = _mm_or_si128(
+                bad,
+                _mm_cmpeq_epi8(_mm_and_si128(mask, bit), _mm_setzero_si128()),
+            );
+        }
+        _mm_movemask_epi8(bad) == 0
+    };
+    ok && (tail.is_empty() || scalar(tail))
 }

@@ -1,5 +1,7 @@
 # JBash milestone 1 · 2026-12-24
 
+> Historical M4-only build. See the [current universal build and measurements](../README.md#m4-benchmarks).
+
 The first checkpoint is a native M4 executable with exact regression tests, a PTY exercise, and measured workload baselines. It remains experimental. See the [case matrix](compatibility.md) and [measurement record](performance.md). No default shell, system executable or existing Bash installation was changed.
 
 ## Six-shell comparison

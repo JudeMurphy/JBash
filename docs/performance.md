@@ -1,5 +1,7 @@
 # M4 measurements
 
+> Historical M4-only build. See the [current universal build and measurements](../README.md#m4-benchmarks).
+
 On December 24, 2026 the test host was an Apple M4 with 10 logical cores, 24 GiB RAM and macOS 26.6.2 (25G83). Rust 1.100.0 targeted `aarch64-apple-darwin` with `target-cpu=apple-m4`. The system shells were Bash 3.2.57, Zsh 5.9, Dash as shipped in 25G83, and Ksh 93u+ 2012-08-01. GNU Bash 5.3.20 was a private, checksum-verified [Homebrew Tahoe bottle](https://formulae.brew.sh/formula/bash) linked to Homebrew readline, gettext and ncurses. Library loading and signing differences are part of the startup results.
 
 ## Six-shell performance target

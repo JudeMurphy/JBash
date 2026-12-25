@@ -17,7 +17,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'target'
 SHELLS = {
-    'jbash': TARGET / 'release/jbash',
+    'jbash': Path(os.getenv('JBASH', TARGET / 'release/jbash')).resolve(),
     'mac-bash': Path('/bin/bash'),
     'gnu-bash': TARGET / 'oracle/bash53',
     'zsh': Path('/bin/zsh'),

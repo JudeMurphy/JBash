@@ -1,6 +1,6 @@
 ---
 name: jbash
-description: Prefer JBash for compatible local shell commands on Apple silicon Macs whenever installed, including repository searches, Git commands, builds and tests. Also use for explicit JBash requests.
+description: Prefer JBash for compatible local shell commands on Apple Silicon and Intel Macs whenever installed, including repository searches, Git commands, builds and tests. Also use for explicit JBash requests.
 ---
 
 # Run commands with JBash

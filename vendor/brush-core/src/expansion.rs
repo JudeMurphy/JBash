@@ -605,6 +605,72 @@ pub(crate) async fn basic_expand_regex(
     expander.basic_expand_regex(word_str.as_ref()).await
 }
 
+// Borrow a single shell string when expansion cannot run code or change fields.
+// Keep unset, dynamic, array and indirect variables on Brush's general path.
+fn simple_word<'a>(
+    shell: &'a Shell<impl extensions::ShellExtensions>,
+    word: &'a str,
+    scalar: bool,
+) -> Option<&'a str> {
+    if let Some(body) = word.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return (!body.contains('\'')).then_some(body);
+    }
+    let quoted = word.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+    if !scalar && quoted.is_none() {
+        return None;
+    }
+    let body = quoted.unwrap_or(word);
+    if quoted.is_some() && !body.contains(['$', '"', '\\', '\x60']) {
+        return Some(body);
+    }
+    let get = |name: &str| {
+        if !env::valid_variable_name(name) {
+            return None;
+        }
+        let (_, var) = shell.env().get(name)?;
+        match var.value() {
+            ShellValue::String(s) if !var.is_treated_as_nameref() => Some(s.as_str()),
+            _ => None,
+        }
+    };
+    let expr = body.strip_prefix('$')?;
+    let Some(expr) = expr.strip_prefix('{') else {
+        return get(expr);
+    };
+    let expr = expr.strip_suffix('}')?;
+    let Some(op) = expr.find(['#', '%']) else {
+        return get(expr);
+    };
+    let (name, pattern) = expr.split_at(op);
+    let value = get(name)?;
+    let prefix = pattern.starts_with('#');
+    let mark = if prefix { '#' } else { '%' };
+    let pattern = pattern.strip_prefix(mark)?;
+    let longest = pattern.starts_with(mark);
+    let pattern = pattern.strip_prefix(mark).unwrap_or(pattern);
+    let sep = if prefix {
+        pattern.strip_prefix('*')?
+    } else {
+        pattern.strip_suffix('*')?
+    };
+    let sep = if let Some(key) = sep.strip_prefix("\"$").and_then(|s| s.strip_suffix('"')) {
+        get(key)?
+    } else if crate::literal::literal(sep.as_bytes()) {
+        sep
+    } else {
+        return None;
+    };
+    if sep.is_empty() {
+        return None;
+    }
+    let parts = if prefix == longest {
+        value.rsplit_once(sep)
+    } else {
+        value.split_once(sep)
+    };
+    Some(parts.map_or(value, |(left, right)| if prefix { right } else { left }))
+}
+
 /// Applies all basic expansion to the given word (represented as a string).
 ///
 /// # Arguments
@@ -617,6 +683,9 @@ pub(crate) async fn basic_expand_word(
     params: &ExecutionParameters,
     word_str: impl AsRef<str>,
 ) -> Result<String, error::Error> {
+    if let Some(value) = simple_word(shell, word_str.as_ref(), true) {
+        return Ok(value.to_owned());
+    }
     let mut expander = WordExpander::new(shell, params, WordKind::Scalar);
     expander.basic_expand_to_str(word_str.as_ref()).await
 }
@@ -722,6 +791,9 @@ pub(crate) async fn full_expand_and_split_word(
     if crate::literal::literal(word.as_bytes()) {
         return Ok(vec![word.to_owned()]);
     }
+    if let Some(value) = simple_word(shell, word, false) {
+        return Ok(vec![value.to_owned()]);
+    }
     let mut expander = WordExpander::new(shell, params, WordKind::Command);
     expander.full_expand_with_splitting(word).await
 }
@@ -757,6 +829,9 @@ pub(crate) async fn basic_expand_assignment_word(
     params: &ExecutionParameters,
     word_str: impl AsRef<str>,
 ) -> Result<String, error::Error> {
+    if let Some(value) = simple_word(shell, word_str.as_ref(), true) {
+        return Ok(value.to_owned());
+    }
     let mut expander = WordExpander::new(shell, params, WordKind::AssignmentValue);
     expander.basic_expand_to_str(word_str.as_ref()).await
 }

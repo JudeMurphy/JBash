@@ -3,7 +3,7 @@ name = "jbash"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "An experimental Bash-compatible shell for Apple M4 Macs"
+description = "An experimental Bash-compatible shell for Intel and Apple Silicon Macs"
 
 [features]
 rust-scan = ["brush-core/rust-scan"]

@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'target'
-JBASH = TARGET / 'release/jbash'
+JBASH = Path(os.getenv('JBASH', TARGET / 'release/jbash')).resolve()
 BASH = TARGET / 'oracle/bash53'
 
 
@@ -53,6 +53,12 @@ def cases():
         'quoted-side-effect': r'''v=old; printf "[%s]" "$v${a:=a}$((i+=1))" "$a" "$i"''',
         'split': 'IFS=:; v="a:b c"; printf "<%s>" $v "$v"',
         'parameters': 'v=abcdef; printf "%s " "${v:1:3}" "${v#abc}" "${v%ef}" "${#v}" "${v/b/!}"',
+        'scalar-values': r'''v='*[x] a b'; IFS=x; printf '<%s>' "$v" "${v}" '$v' "$v""$v" "$v"'' '' '*' ""''',
+        'scalar-escape': r'''v=hey; printf '<%s>' "\$v" "a\\b" "$v"'\n' "a\"b" "'foo'"''',
+        'scalar-fallback': r'''v=ok; a=(one two); ref=v; printf '<%s>' "${!ref}" "${a[@]}" "${a[1]}" "$missing"''',
+        'scalar-trim': r'''v=abcabc; sep=bc; a=${v#*"$sep"}; b=${v%%"$sep"*}; printf '[%s]' "$a" "$b" "${v##*"$sep"}" "${v%"$sep"*}"''',
+        'scalar-mutating': r'''a=afooa; b=${a#*"${v:=foo}"}; echo "$b,$v"''',
+        'scalar-side-effects': r'''v=old; x="$v$(printf new)"; v=''; printf '[%s]' "$x" "${v:=new}" "$v"''',
         'trim-path': 'v=src/a/test.rs; printf "[%s]" "${v#*/}" "${v##*/}" "${v%/*}" "${v%%/*}"',
         'trim-overlap': 'v=aaa; printf "[%s]" "${v#*aa}" "${v##*aa}" "${v%aa*}" "${v%%aa*}"',
         'trim-edges': 'for v in "" , a, ,b c a,b,c; do printf "[%s]" "${v#*,}" "${v##*,}" "${v%,*}" "${v%%,*}"; done',
