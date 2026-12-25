@@ -1,5 +1,7 @@
 # Listing paths with shell globs
 
+This experiment used [build 515f664](https://github.com/JudeMurphy/JBash/tree/515f664998d0db04f1fed34a8b920cfdd34d3d45). See [current measurements](../README.md#listing-files).
+
 The [Rust benchmark](../bench/cases.rs) creates a fresh directory tree before starting any timers. It checks each shell’s complete output against a separately generated list of expected paths and requires exit status zero and empty stderr. Timed output goes to `/dev/null`.
 
 ## What the scripts do
@@ -22,7 +24,7 @@ The [expander](../vendor/brush-core/src/patterns.rs) reads each directory as it 
 
 ## Paired measurements
 
-On the [M4 MacBook Air](../README.md#m4-benchmarks), the [seven single-session scripts](../bench/results/globs.csv) and [three parallel settings](../bench/results/glob-parallel.csv) compared the current universal binary with [control f9af4d4](https://github.com/JudeMurphy/JBash/tree/f9af4d49d0105ff3f38fcd874a89099f79e0066e) and five other shells. Each had one warm-up followed by 13 measured rounds in a single session or nine at each higher concurrency. The [other 14 scripts](../bench/results/glob-controls.csv) used one warm-up and five measured rounds with the two JBash builds. The runner shuffles shell order each round.
+On the [M4 MacBook Air](../README.md#m4-benchmarks), the [seven single-session scripts](https://github.com/JudeMurphy/JBash/blob/515f664998d0db04f1fed34a8b920cfdd34d3d45/bench/results/globs.csv) and [three parallel settings](https://github.com/JudeMurphy/JBash/blob/515f664998d0db04f1fed34a8b920cfdd34d3d45/bench/results/glob-parallel.csv) compared that universal binary with [control f9af4d4](https://github.com/JudeMurphy/JBash/tree/f9af4d49d0105ff3f38fcd874a89099f79e0066e) and five other shells. Each had one warm-up followed by 13 measured rounds in a single session or nine at each higher concurrency. The [other 14 scripts](https://github.com/JudeMurphy/JBash/blob/515f664998d0db04f1fed34a8b920cfdd34d3d45/bench/results/glob-controls.csv) used one warm-up and five measured rounds with the two JBash builds. The runner shuffles shell order each round.
 
 Times are per-process medians in milliseconds, including startup. Ratios use unrounded medians. Peak resident memory is the largest recorded for one process in MiB.
 

@@ -970,20 +970,31 @@ pub(crate) async fn full_expand_and_split_word(
     params: &ExecutionParameters,
     word_str: impl AsRef<str>,
 ) -> Result<Vec<String>, error::Error> {
-    // JBash: a literal unquoted word never undergoes IFS splitting.
-    let word = word_str.as_ref();
+    let mut fields = Vec::new();
+    append_word(shell, params, word_str.as_ref(), &mut fields).await?;
+    Ok(fields)
+}
+
+// Append directly to the consumer's argv. Common scalar arguments never need
+// temporary field vectors, and quoted "$@" already has its final boundaries.
+pub(crate) async fn append_word<T: From<String>>(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    word: &str,
+    fields: &mut Vec<T>,
+) -> Result<(), error::Error> {
     if crate::literal::literal(word.as_bytes()) {
-        return Ok(vec![word.to_owned()]);
+        fields.push(word.to_owned().into());
+    } else if matches!(word, r#""$@""# | r#""${@}""#) {
+        fields.extend(shell.current_shell_args().iter().cloned().map(T::from));
+    } else if let Some(value) = simple_word(shell, word, false) {
+        fields.push(value.into());
+    } else {
+        let mut expander = WordExpander::new(shell, params, WordKind::Command);
+        let expanded = expander.full_expand_with_splitting(word).await?;
+        fields.extend(expanded.into_iter().map(T::from));
     }
-    // A whole quoted argument list already has its final field boundaries.
-    if matches!(word, r#""$@""# | r#""${@}""#) {
-        return Ok(shell.current_shell_args().to_vec());
-    }
-    if let Some(value) = simple_word(shell, word, false) {
-        return Ok(vec![value]);
-    }
-    let mut expander = WordExpander::new(shell, params, WordKind::Command);
-    expander.full_expand_with_splitting(word).await
+    Ok(())
 }
 
 /// Apply tilde-expansion, parameter expansion, command substitution, and arithmetic expansion;

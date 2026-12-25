@@ -1304,7 +1304,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
             .map(|won| CommandPrefixOrSuffixItem::Word(won.clone()));
 
         let mut assignments = vec![];
-        let mut args: Vec<CommandArg> = vec![];
+        let mut args: Vec<CommandArg> =
+            Vec::with_capacity(cmd_name_items.iter().len() + suffix_iter.len());
         let mut command_takes_assignments = false;
 
         // Capture the status change count before expansion, so we can detect
@@ -1353,69 +1354,40 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                             // This *looks* like an assignment, but it's really a string we should
                             // fully treat as a regular looking
                             // argument.
-                            let mut next_args = expansion::full_expand_and_split_word(
+                            expansion::append_word(
                                 &mut context.shell,
                                 &params,
-                                word,
+                                &word.value,
+                                &mut args,
                             )
-                            .await?
-                            .into_iter()
-                            .map(CommandArg::String)
-                            .collect();
-                            args.append(&mut next_args);
+                            .await?;
                         }
                     }
                 }
                 CommandPrefixOrSuffixItem::Word(arg) => {
-                    let mut next_args =
-                        expansion::full_expand_and_split_word(&mut context.shell, &params, arg)
-                            .await?;
+                    let first = args.is_empty();
+                    expansion::append_word(&mut context.shell, &params, &arg.value, &mut args)
+                        .await?;
+                    if first && let Some(CommandArg::String(name)) = args.first() {
+                        // Expand the alias only after the first nonempty field list.
+                        if context.shell.options().expand_aliases
+                            && let Some(alias) = context.shell.aliases().get(name.as_str())
+                        {
+                            let words = tokenize_alias_body(&context.shell, alias);
+                            let expanded = expand_words(&mut context.shell, &params, words).await?;
+                            args.splice(..1, expanded.into_iter().map(CommandArg::String));
+                        }
 
-                    if args.is_empty() {
-                        if let Some(cmd_name) = next_args.first() {
-                            // Aliases are only expanded when `expand_aliases` is enabled; it's
-                            // enabled by default for interactive shells.
-                            if context.shell.options().expand_aliases
-                                && let Some(alias_value) =
-                                    context.shell.aliases().get(cmd_name.as_str())
-                            {
-                                //
-                                // TODO(#57): This is a total hack; aliases are supposed to be
-                                // handled much earlier in the process.
-                                //
-                                // N.B. Tokenizing first releases our borrow of the shell's aliases,
-                                // so we can take a mutable borrow of the shell to expand the words.
-                                let alias_words = tokenize_alias_body(&context.shell, alias_value);
-                                let mut alias_pieces =
-                                    expand_words(&mut context.shell, &params, alias_words).await?;
-
-                                next_args.remove(0);
-                                alias_pieces.append(&mut next_args);
-
-                                next_args = alias_pieces;
-                            }
-
-                            // Check if we're going to be invoking a special declaration builtin.
-                            // That will change how we parse and process args. (An alias with an
-                            // empty body leaves us with no words at all.)
-                            if let Some(first_arg) = next_args.first()
-                                && context
-                                    .shell
-                                    .builtins()
-                                    .get(first_arg.as_str())
-                                    .is_some_and(|r| {
-                                        r.is_enabled()
-                                            && r.declaration_role()
-                                                == builtins::DeclarationRole::Utility
-                                    })
-                            {
-                                command_takes_assignments = true;
-                            }
+                        // The alias may have changed or removed the command name.
+                        if let Some(CommandArg::String(name)) = args.first() {
+                            command_takes_assignments =
+                                context.shell.builtins().get(name.as_str()).is_some_and(|r| {
+                                    r.is_enabled()
+                                        && r.declaration_role()
+                                            == builtins::DeclarationRole::Utility
+                                });
                         }
                     }
-
-                    let mut next_args = next_args.into_iter().map(CommandArg::String).collect();
-                    args.append(&mut next_args);
                 }
             }
         }
@@ -1586,7 +1558,7 @@ async fn expand_words(
     // N.B. Expansion needs `&mut shell`, so the words have to be expanded in sequence.
     let mut fields = vec![];
     for word in words {
-        fields.extend(expansion::full_expand_and_split_word(shell, params, word).await?);
+        expansion::append_word(shell, params, word.as_ref(), &mut fields).await?;
     }
     Ok(fields)
 }

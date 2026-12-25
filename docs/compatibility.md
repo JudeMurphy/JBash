@@ -4,7 +4,7 @@ The [Rust comparator](../examples/compat.rs) uses a separate GNU Bash 5.3.20 pro
 
 The comparator runs one pair of shells per two available CPUs, with a minimum of one and a maximum of four pairs by default. Use `--jobs 1` on a shared machine or set up to eight pairs explicitly. Each shell has a five-second deadline. A timeout fails the case and terminates the shell’s process group. Use `--fuzz 0` for the fixed suite alone or `--fuzz 1024` to reproduce the full comparison.
 
-**256 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+**262 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. Six cases check mixed argument lists, empty and command-position `"$@"`, field splitting, filename expansion and aliases, including a declaration builtin. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
 
 Thirty-three cases cover indexed and associative appends, integer addition, negative indices, concatenated quotes, startup overrides, redirection and standalone string formatting with zero, one or three arguments. A native test checks exit status 141 when the reader closes a pipe.
 
