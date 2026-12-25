@@ -1,30 +1,52 @@
 ---
 name: jbash
-description: Prefer JBash for compatible local shell commands on Apple Silicon and Intel Macs whenever installed, including repository searches, Git commands, builds and tests. Also use for explicit JBash requests.
+description: Prefer an installed JBash on Intel or Apple Silicon Macs for compatible shell commands, scripts, loops, pipelines, builds and tests. Use for explicit JBash requests. Preserve required interpreters.
 ---
 
-# Run commands with JBash
+# JBash
 
-For routine commands, use the normal runner if JBash is unavailable. Keep the existing approval flow and respect project shell requirements.
+Use JBash when the task needs shell behavior or the project selects it as the command runner. Keep the existing sandbox, working directory, environment and approval flow.
 
-Use the executable specified by the user or project. Otherwise check `command -v jbash` and `"$HOME/.local/bin/jbash"`. For tests of the current checkout, use its freshly built `target/release/jbash`. Confirm the build with `--version` because `$BASH_VERSION` reports an emulated Bash version.
+| Task | Choose |
+| --- | --- |
+| Branch on status, iterate over paths, redirect output or use `pipefail` | JBash for compatible Bash-style automation. |
+| Inspect known files or combine simple reads | JUtils when adopted. Invoke it directly or inside JBash when the surrounding logic needs a shell. Keep project search tools for discovery. |
+| Open or inspect a visible Mac terminal | JTerm when requested. Use the command runner for exact stdout, stderr and exit status. |
+| A shebang, explicit interpreter or project command specifies a shell | Run executable scripts directly or use the specified interpreter. |
 
-If the runner accepts a shell path, select the resolved executable. For a fixed shell, pass the snippet to `-c`. Keep the snippet literal and pass paths and other variable data as separate arguments. The first argument after the snippet becomes `$0`.
+## Run a command
+
+Use the trusted path specified by the user or project. Otherwise check `command -v jbash` and `"$HOME/.local/bin/jbash"`. For the current JBash checkout use its trusted `target/release/jbash` or `target/universal/jbash`. Check `jbash --version` for the product version. `$BASH_VERSION` is emulated.
+
+Select the resolved path as the runner's shell if supported. With a fixed runner use `-c`. Keep code literal, pass data separately and quote expansions. The word after the command sets `$0`. Arguments start at `$1`.
 
 ```sh
-jbash -c 'printf "%s\n" "${1##*/}"' jbash "src/my file.rs"
+jbash -c 'printf "%s\n" "${1##*/}"' check "src/my file.rs"
 ```
 
-For multiline input, quote the heredoc delimiter so the outer shell leaves expansions to JBash.
+For multiline logic, quote the heredoc delimiter. With `-s --`, the first argument is already `$1`.
 
 ```sh
-jbash -s -- "src/my file.rs" <<'SCRIPT'
-printf "%s\n" "${1##*/}"
+jbash -s -- "src/my file.rs" README.md <<'SCRIPT'
+for path in "$@"; do
+    case "$path" in
+        *.rs) printf '%s\n' "$path" ;;
+    esac
+done
 SCRIPT
 ```
 
-Both examples print `my file.rs`. Substitute the resolved path if JBash is outside `PATH`.
+Use a single `printf '%s\n' "$@"` for a nonempty list or `printf '%s\0' "$@"` for NUL-delimited output. Use `pipefail` when an upstream failure must reach the caller. For example, this count can print zero with status 1 for no matches or status 2 for a missing input.
 
-Use `jbash -n script.sh` for a syntax check and `jbash script.sh arg` to run a trusted JBash script. Noninteractive sessions can load `BASH_ENV`. Use `env -u BASH_ENV jbash ...` when testing without startup code.
+```sh
+jbash -o pipefail -c 'grep -F ERROR "$1" | wc -l' check "./build.log"
+```
 
-Honor explicit interpreters and project commands. Run executable scripts directly to preserve their shebangs. Use the required shell for GNU Bash-specific behavior or persistent background jobs. If JBash itself is required and unavailable, report that before substituting another shell.
+Read the runner's exit status and stderr. If the script itself needs to report the status, immediately save `rc=$?`, log to stderr, then `exit "$rc"` so logging cannot mask the failure.
+
+## Know the limits
+
+- Use `jbash -n script.sh` for syntax only and `jbash script.sh arg` for a trusted JBash script. A syntax check cannot establish runtime compatibility.
+- Noninteractive startup can execute `BASH_ENV`. For an isolated test without that hook, use `env -u BASH_ENV jbash …`. Keep requested startup behavior intact. An interactive `jbash -i` may read `~/.bashrc` and save history.
+- JBash requires UTF-8 arguments and environment values. Choose the required interpreter for exact GNU Bash behavior, persistent jobs or advanced job control. See the [compatibility matrix](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md). JBash has no automatic Bash fallback.
+- If unavailable, use the project's usual runner for routine work. Report the limitation for a JBash-specific task. After a failure, check for partial effects before retrying. Leave startup files and the login shell unchanged unless setup was requested.

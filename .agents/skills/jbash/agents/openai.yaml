@@ -1,0 +1,3 @@
+interface:
+  display_name: "JBash"
+  short_description: "Run compatible macOS shell commands and scripts"
