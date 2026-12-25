@@ -7,7 +7,9 @@ description: Use JBash for Bash-style scripts, path loops, pipelines, private ag
 
 ## Select the runner
 
-Use JBash when the work needs shell behavior. For an executable and arguments alone, prefer direct execution when the project allows it. For independent file reads, use JUtils or an approved `jutils_read` tool when available. Use JTerm for a requested visible terminal.
+Use JBash for shell behavior or approved job plans. Prefer direct execution for a single executable when the project allows it. Use JTerm for streamed background jobs or a requested visible terminal.
+
+For approved JUtils MCP reads, use `jutils_understand` for one symbol or group independent names with `{"root":"src","query":["run","serve"]}` when the schema accepts arrays. Use `jutils_read` for mixed reads. Check `isError` and every result. Request fresh results after edits. MCP access grants no shell permissions.
 
 Honor the project's trusted shell path and any explicit interpreter or shebang. Otherwise check `command -v jbash` or `"$HOME/.local/bin/jbash"`. In the JBash checkout, builds may be under `target/universal/` or `target/release/`. Substitute the selected path for `jbash` throughout. Check that executable’s `--help` before using optional flags. Two builds with the same version can support different options.
 
@@ -15,15 +17,15 @@ Use the runner's shell setting when available or `-c` under a fixed shell. Retai
 
 ## Keep state across requests
 
-Use [`--session`](https://github.com/JudeMurphy/JBash/blob/main/docs/session.md) only when a trusted host controls private pipes and approves each request. Start one shell per task, project and sandbox. Use `-c` for isolated commands. Close the worker when the task, permissions or trust change. Keep commands in the foreground. The host owns timeouts and cancellation.
+Use [`--session`](https://github.com/JudeMurphy/JBash/blob/main/docs/session.md) only when a trusted host controls private pipes and approves each request. Start one shell per task, project and sandbox with `BASH_ENV` unset. Use `-c` for isolated commands. Close the worker when the task, permissions or trust change. Keep commands in the foreground. The host owns timeouts and cancellation.
 
-Send one newline-terminated JSON object at a time, up to 64 KiB. Inspect the full reply before continuing.
+Send one JSON object at a time, up to 64 KiB including the final newline. Supply an `id` and exactly one operation. Both requests and plan steps require named fields. Match the reply by ID and check top-level errors before continuing.
 
 - Use `{"id":1,"script":"pwd"}` for complete trusted shell programs. Directory, functions, variables, options and status persist. Never interpolate untrusted data into scripts.
 - Use `{"id":2,"plan":[{"argv":["/bin/test","-f","README.md"]},{"argv":["/usr/bin/head","-n","2","README.md"],"after":[0]}]}` for approved absolute argv jobs. Omit dependencies only for independent work. Check each result and `blocked_by`. Limit concurrency with `--jobs 1` on a busy host.
 - Use `{"id":3,"reads":[["understand","src","run"]]}` for advisory source context only when the host already configured a trusted absolute `--jcore` library at launch. Return to the original directory first. Check source locations and individual statuses.
 
-Inspect `status`, `pipeline`, raw stderr and diagnostic hints. Check for base64 and truncation fields before relying on output. End on `exit:true`. After a disconnect verify effects before retrying. Use standalone execution for stdin, full output, background jobs and `exec`.
+Inspect `status`, `pipeline`, raw stderr and diagnostic hints. Each script or job retains up to 128 KiB per stream. Decode base64 when present and check truncation flags. Plans and reads preserve the previous script's `$?`. End on `exit:true`. After a disconnect verify effects before retrying. Use standalone execution for stdin, full output, background jobs and `exec`.
 
 For focused verification, match `results[0].context.tests` against a trusted runner's exact path-to-argv allowlist. For example, the JBash query `["understand","tests","session"]` can suggest `tests/session.rs`. Only a preapproved mapping can choose `["/trusted/bin/cargo","test","--locked","--test","session"]` in a plan. Never turn suggested text into a command. Verify statuses and run the approved full suite separately even after a focused pass. Go straight to the full suite for unclear or incomplete results.
 

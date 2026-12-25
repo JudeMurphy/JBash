@@ -69,9 +69,9 @@ target/universal/jbash --session --jobs 2 <<'JSON'
 JSON
 ```
 
-The first two jobs can run together. The third waits for both to succeed. Shell programs always run in order. Each reply reports statuses and captured output. Add `--jcore /trusted/dist/libjcore.dylib` at startup to use [JUtils](https://github.com/JudeMurphy/JUtils) reads and source context inside JBash.
+The first two jobs can run together. The third waits for both to succeed. Shell programs always run in order. Send each request and plan step as a JSON object. Positional arrays fail before execution. Check each result for `status`, `blocked_by`, errors and truncated output.
 
-Keep one private worker per task and permission scope. Approve each operation before sending it. Commands have empty stdin and bounded output. Use standalone execution for job control or complete large streams. See the [session protocol](docs/session.md) for diagnostics, limits and shutdown, and [map suggested tests to approved commands](docs/session.md#choose-a-focused-test-with-a-trusted-runner) before running full verification.
+Keep one private worker per task and project. Approve each operation and close the worker when permissions change. Commands have empty stdin. Use standalone execution for job control or complete large streams. See the [session protocol](docs/session.md) for diagnostics, limits and shutdown.
 
 ### Fuse read-only pipelines
 
@@ -131,7 +131,16 @@ JBash normally inherits its environment. Noninteractive startup can run `BASH_EN
 
 ## Agent skill
 
-The [JBash skill](.agents/skills/jbash/SKILL.md) guides agents through scripts, loops, pipelines and exit codes on Intel and Apple Silicon Macs. It preserves explicit interpreters and project requirements. Use [JUtils](https://github.com/JudeMurphy/JUtils#git-and-agents) to read specific files and [JTerm](https://github.com/JudeMurphy/JTerm#agent-skill) for a visible session. The [Mac command guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-commands.md) shows how to choose a tool for file discovery, path checks and log inspection.
+The [JBash skill](.agents/skills/jbash/SKILL.md) helps agents choose a runner while preserving project requirements and explicit interpreters.
+
+| Task in this checkout | Route |
+| --- | --- |
+| Locate one symbol | With [JUtils MCP](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) enabled, call `jutils_understand` with `{"root":"src","query":"serve"}`. |
+| Inspect independent symbols in one scan | Call `jutils_understand` with `{"root":"src","query":["run","serve"]}`. Check each row. Use `jutils_read` to combine symbols and file excerpts. |
+| Run an approved script or pipeline | Use `jbash -c` for one command or [a private session](#keep-an-agent-shell-open) to retain state and schedule dependent jobs. |
+| Stream background jobs or show a terminal | Use [JTerm](https://github.com/JudeMurphy/JTerm#agent-skill). |
+
+JUtils MCP is read-only. Shell execution needs separate approval. A host already running JBash can opt into [in-process reads](docs/session.md#in-process-jutils-reads) with a trusted `--jcore` library. [Map suggested tests to approved commands](docs/session.md#choose-a-focused-test-with-a-trusted-runner) before running full verification.
 
 Codex and [Claude Code](https://code.claude.com/docs/en/skills) share the same instructions in this checkout. Both can select the skill automatically. To request it explicitly, use `$jbash` in Codex or type the following in Claude Code.
 
