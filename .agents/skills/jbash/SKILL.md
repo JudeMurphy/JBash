@@ -10,7 +10,7 @@ Use JBash when the task needs shell behavior or the project selects it as the co
 | Task | Choose |
 | --- | --- |
 | Branch on status, iterate over paths, redirect output or use `pipefail` | JBash for compatible Bash-style automation. |
-| Inspect known files or combine simple reads | JUtils when adopted. Invoke it directly or inside JBash when the surrounding logic needs a shell. Keep project search tools for discovery. |
+| Inspect known files, walk physical directories or combine simple reads | JUtils when adopted. Invoke it directly or inside JBash when the surrounding logic needs a shell. |
 | Open or inspect a visible Mac terminal | JTerm when requested. Use the command runner for exact stdout, stderr and exit status. |
 | A shebang, explicit interpreter or project command specifies a shell | Run executable scripts directly or use the specified interpreter. |
 
@@ -45,6 +45,12 @@ jbash -o pipefail -c 'grep -F ERROR "$1" | wc -l' check "./build.log"
 ```
 
 Read the runner's exit status and stderr. If the script itself needs to report the status, immediately save `rc=$?`, log to stderr, then `exit "$rc"` so logging cannot mask the failure.
+
+## Enumerate files
+
+1. For a known directory depth, use a JBash glob such as `"$root"/pkg-*/src/*.rs`. Quote the variable and leave the wildcard outside the quotes. In a fresh script, `shopt -s nullglob` makes an unmatched pattern yield zero paths. The default keeps the literal pattern. Globs skip leading dots by default and can include directories or dangling links. Use `[ -f "$path" ]` for regular files, including symlinks to regular files.
+2. For a physical walk when the project has adopted JUtils, use `LC_ALL=C jutils find DIR -name '*.rs' -type f`. Replace `DIR` with the requested root. This includes hidden and ignored files without following symlinks. Use `-print0` with a NUL-aware reader for arbitrary names.
+3. For discovery that respects ignore rules, use native `rg --files -g '*.rs' DIR`. Keep any explicit project search requirements.
 
 ## Work with strings and arrays
 

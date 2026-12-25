@@ -53,6 +53,8 @@ struct Options {
         "paths-128", "paths-2048", "pairs-128", "pairs-2048", "pairs-8192",
         "names-small", "names", "names-large", "log-small", "log-medium", "log", "log-large",
         "case-128", "case-2048", "case-8192", "file-tests",
+        "glob-128", "glob-4096", "glob-all-4096", "glob-class-4096", "glob-files-4096",
+        "glob-tree-64", "glob-tree-512",
         "uri-small", "uri", "manifest-small", "manifest", "manifest-large", "read-large",
         "append-indexed-128", "append-indexed-1024", "append-indexed-4096", "append-indexed-8192",
         "append-assoc-128", "append-assoc-1024", "append-assoc-4096", "append-assoc-8192",
@@ -549,6 +551,7 @@ mod tests {
             "trim-64",
             "progress-128",
             "batch-128",
+            "glob-128",
             "names-small",
             "manifest-small",
             "uri-small",
@@ -557,7 +560,7 @@ mod tests {
         ])
         .unwrap();
         let dir = support::TempDir::new().unwrap();
-        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 10);
+        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 11);
         args.shells = vec!["compare".into()];
         for path in ["/usr/bin/true", "/usr/bin/false"] {
             let dir = support::TempDir::new().unwrap();

@@ -4,7 +4,7 @@ The [Rust comparator](../examples/compat.rs) uses a separate GNU Bash 5.3.20 pro
 
 The comparator runs one pair of shells per two available CPUs, with a minimum of one and a maximum of four pairs by default. Use `--jobs 1` on a shared machine or set up to eight pairs explicitly. Each shell has a five-second deadline. A timeout fails the case and terminates the shell’s process group. Use `--fuzz 0` for the fixed suite alone or `--fuzz 1024` to reproduce the full comparison.
 
-**246 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+**256 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
 
 Thirty-three cases cover indexed and associative appends, integer addition, negative indices, concatenated quotes, startup overrides, redirection and standalone string formatting with zero, one or three arguments. A native test checks exit status 141 when the reader closes a pipe.
 
@@ -33,6 +33,10 @@ Seventeen additional list-slice probes matched `4fe4349` on stdout, stderr and s
 Thirteen additional count probes matched build `54399af` on stdout, stderr and exit status. Two also exposed existing differences from GNU Bash 5.3.20. With a nameref `w` pointing to a two-element array, `${#w[@]}` returned 1 in JBash and 2 in GNU Bash. With `set -u` and an undeclared variable, `echo "${#missing[@]}"` printed 0 and succeeded in JBash. GNU Bash reported an unbound variable and exited with status 1. These probes are outside the exact-match count.
 
 Ten pattern tests cover repeated and overlapping markers, adjacent stars, multiple delimiters, Unicode across lines, literal glob characters in quoted variables, substitutions and arrays. A further case checks all 121 patterns of up to four characters drawn from `a`, `b` and `*` against all 63 strings of up to five letters drawn from `a` and `b`. The four prefix and suffix operators give 30,492 results in this one comparison. Each generated case also uses a dynamic pattern to check all four operations against GNU Bash.
+
+Ten directory glob tests cover nested and missing directories, symlinks, dangling links, hidden files, Unicode, spaces, newlines, matching order, overlapping prefixes and suffixes, quoted stars, changes to the file tree and working directory, and shell options. Each generated case creates a file with the generated text in its name and checks it with `sample-*.rs`.
+
+Sixteen additional directory probes matched `f9af4d4` in output, diagnostics and status, including a directory without read permission. Three differed from GNU Bash 5.3.20. Error text under `failglob` differs. With `LC_ALL=C`, `?.rs` matched a single multibyte character in JBash and only a single byte in GNU Bash. Under `en_US.UTF-8`, GNU Bash used locale-specific collation while JBash sorted the filename bytes. These probes are outside the exact-match count.
 
 Separate checks of the previous and current builds found the same differences from GNU Bash. For `v=prefix; declare -n w=v; w="$w!"`, JBash leaves `v` unchanged. GNU Bash writes through the nameref. Under `set -u`, expanding an unset parameter in a quoted assignment exited with status 1 in JBash and 127 in GNU Bash 5.3.20 on this Mac. Read-only assignment diagnostics and `set -x` output for pattern tests can also differ. Use GNU Bash when these details matter.
 

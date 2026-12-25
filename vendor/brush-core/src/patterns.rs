@@ -249,6 +249,35 @@ impl Pattern {
         true
     }
 
+    // Build one matcher per path component, regardless of how many parent
+    // directories matched. Only plain, unquoted prefix*suffix patterns can
+    // bypass regular expression compilation.
+    fn filename_matcher(&self) -> Result<impl Fn(&str) -> bool + '_, error::Error> {
+        let simple = match self.pieces.as_slice() {
+            [PatternPiece::Pattern(raw)]
+                if !self.case_insensitive && self.multiline && raw.len() <= 255 =>
+            {
+                raw.split_once('*').filter(|(left, right)| {
+                    [left, right]
+                        .iter()
+                        .all(|s| s.is_empty() || crate::literal::literal(s.as_bytes()))
+                })
+            }
+            _ => None,
+        };
+        let regex = if simple.is_none() {
+            Some(self.to_regex(true, true)?)
+        } else {
+            None
+        };
+        Ok(move |name: &str| match simple {
+            Some((left, right)) => name.strip_prefix(left).is_some_and(|s| s.ends_with(right)),
+            None => regex
+                .as_ref()
+                .is_some_and(|re| re.is_match(name).unwrap_or(false)),
+        })
+    }
+
     /// Expands the pattern into a list of matching file paths.
     ///
     /// # Arguments
@@ -374,47 +403,37 @@ impl Pattern {
                 continue;
             }
 
-            let current_paths = std::mem::take(&mut paths_so_far);
-            for current_path in current_paths {
-                let subpattern = Self::from(&component)
-                    .set_extended_globbing(self.enable_extended_globbing)
-                    .set_case_insensitive(self.case_insensitive);
-
-                // Skip empty pieces (e.g. from `"".*`) so that a dot right after
-                // them still counts as the leading dot.
-                let subpattern_starts_with_dot = subpattern
+            // As before, a missing parent suppresses later pattern errors.
+            if paths_so_far.is_empty() {
+                break;
+            }
+            let subpattern = Self::from(component)
+                .set_extended_globbing(self.enable_extended_globbing)
+                .set_case_insensitive(self.case_insensitive);
+            let allow_dot_files = !options.require_dot_in_pattern_to_match_dot_files
+                || subpattern
                     .pieces
                     .iter()
-                    .find(|piece| !piece.as_str().is_empty())
-                    .is_some_and(|piece| piece.as_str().starts_with('.'));
-
-                let allow_dot_files = !options.require_dot_in_pattern_to_match_dot_files
-                    || subpattern_starts_with_dot;
-
-                let matches_dotfile_policy = |dir_entry: &std::fs::DirEntry| {
-                    !dir_entry.file_name().to_string_lossy().starts_with('.') || allow_dot_files
+                    .find(|p| !p.as_str().is_empty())
+                    .is_some_and(|p| p.as_str().starts_with('.'));
+            let matches = subpattern.filename_matcher()?;
+            let mut names = Vec::new();
+            for current_path in std::mem::take(&mut paths_so_far) {
+                let Ok(dir) = current_path.read_dir() else {
+                    continue;
                 };
+                for entry in dir.flatten() {
+                    let name = entry.file_name();
+                    let text = name.to_string_lossy();
+                    if (allow_dot_files || !text.starts_with('.')) && matches(&text) {
+                        names.push(name);
+                    }
+                }
 
-                let regex = subpattern.to_regex(true, true)?;
-                let matches_regex = |dir_entry: &std::fs::DirEntry| {
-                    regex
-                        .is_match(dir_entry.file_name().to_string_lossy().as_ref())
-                        .unwrap_or(false)
-                };
-
-                let mut matching_paths_in_dir: Vec<_> = current_path
-                    .read_dir()
-                    .map_or_else(|_| vec![], |dir| dir.into_iter().collect())
-                    .into_iter()
-                    .filter_map(|result| result.ok())
-                    .filter(matches_regex)
-                    .filter(matches_dotfile_policy)
-                    .map(|entry| entry.path())
-                    .collect();
-
-                matching_paths_in_dir.sort();
-
-                paths_so_far.append(&mut matching_paths_in_dir);
+                // Each name is one component under the same parent. Sorting it
+                // avoids repeatedly comparing the shared directory prefix.
+                names.sort_unstable();
+                paths_so_far.extend(names.drain(..).map(|name| current_path.join(name)));
             }
         }
 

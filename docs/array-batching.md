@@ -1,5 +1,7 @@
 # Batching paths with array slices
 
+This experiment used [build 335e0df](https://github.com/JudeMurphy/JBash/tree/335e0dfb58f03ade9872dc04f557d29ab7e7cfe4). See [current measurements](../README.md#batching-paths).
+
 To prepare source and destination pairs, the [runner](../bench/cases.rs) passes paths as arguments to this Bash script. Each iteration reads the next two fields and prints one line.
 
 ```sh
@@ -21,7 +23,7 @@ This path accepts nonnegative decimal offsets and lengths, including variables h
 
 ## Paired results
 
-On the [M4 MacBook Air](../README.md#m4-benchmarks), each shell ran one warm-up and five timed rounds in shuffled order. Ratios use unrounded medians. The [seven GNU Bash comparisons](../bench/results/batches.csv) included the universal JBash control `4fe4349` in the same rounds. The [16,384-path case and twelve other scripts](../bench/results/batch-controls.csv) compare the two universal JBash builds. GNU Bash 5.3.20 exceeded the 10-second preflight limit at 16,384 paths in a separate pilot, so that case has no GNU Bash ratio.
+On the [M4 MacBook Air](../README.md#m4-benchmarks), each shell ran one warm-up and five timed rounds in shuffled order. Ratios use unrounded medians. The [seven GNU Bash comparisons](https://github.com/JudeMurphy/JBash/blob/335e0dfb58f03ade9872dc04f557d29ab7e7cfe4/bench/results/batches.csv) included the universal JBash control `4fe4349` in the same rounds. The [16,384-path case and twelve other scripts](../bench/results/batch-controls.csv) compare the two universal JBash builds. GNU Bash 5.3.20 exceeded the 10-second preflight limit at 16,384 paths in a separate pilot, so that case has no GNU Bash ratio.
 
 | Workload | JBash ms | Control ms | Speedup |
 | --- | ---: | ---: | ---: |

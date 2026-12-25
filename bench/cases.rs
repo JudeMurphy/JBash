@@ -156,6 +156,43 @@ done"#
             r#"for f in "$@"; do case "$f" in src/*.rs|src/*.py) printf "%s\n" "$f";; esac; done"#
                 .into()
         }
+        "glob-128" | "glob-4096" | "glob-all-4096" | "glob-class-4096" | "glob-files-4096"
+        | "glob-tree-64" | "glob-tree-512" => {
+            let n = size();
+            let tree = name.starts_with("glob-tree-");
+            let mut output = String::new();
+            for group in 0..if tree { n } else { 1 } {
+                let dir = if tree {
+                    format!("tree-{n}/pkg-{group:04}/src")
+                } else {
+                    format!("flat-{n}")
+                };
+                let path = home.join(&dir);
+                let create = !path.is_dir();
+                if create {
+                    fs::create_dir_all(&path)?;
+                    fs::write(path.join(".hidden.rs"), [])?;
+                }
+                for i in 0..if tree { 8 } else { n } {
+                    let ext = if i % 4 == 0 { "rs" } else { "txt" };
+                    let filename = format!("module_{i:05} file.{ext}");
+                    if create {
+                        fs::write(path.join(&filename), [])?;
+                    }
+                    if ext == "rs" || name == "glob-all-4096" {
+                        writeln!(output, "{dir}/{filename}").unwrap();
+                    }
+                }
+            }
+            expected = Some(output.into_bytes());
+            match name {
+                "glob-all-4096" => r#"printf '%s\n' flat-4096/*"#.into(),
+                "glob-class-4096" => r#"printf '%s\n' flat-4096/module_[0-9]*.rs"#.into(),
+                "glob-files-4096" => r#"for f in flat-4096/*.rs; do if [ -f "$f" ]; then printf '%s\n' "$f"; fi; done"#.into(),
+                _ if tree => format!(r#"printf '%s\n' tree-{n}/pkg-*/src/*.rs"#),
+                _ => format!(r#"printf '%s\n' flat-{n}/*.rs"#),
+            }
+        }
         "file-tests" => {
             params.extend(
                 ["src/main.rs", "src/absent", "src", "large.sh"]
