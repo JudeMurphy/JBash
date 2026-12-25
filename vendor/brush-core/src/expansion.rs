@@ -791,6 +791,10 @@ pub(crate) async fn full_expand_and_split_word(
     if crate::literal::literal(word.as_bytes()) {
         return Ok(vec![word.to_owned()]);
     }
+    // A whole quoted argument list already has its final field boundaries.
+    if matches!(word, r#""$@""# | r#""${@}""#) {
+        return Ok(shell.current_shell_args().to_vec());
+    }
     if let Some(value) = simple_word(shell, word, false) {
         return Ok(vec![value.to_owned()]);
     }

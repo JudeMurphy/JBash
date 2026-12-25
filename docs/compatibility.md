@@ -2,7 +2,9 @@
 
 The acceptance suite uses a separate GNU Bash 5.3.20 process as an oracle. Each side receives the same program, arguments, input bytes and fixture contents in a new private directory. `HOME`, `PWD` and `TMPDIR` refer to that directory. The harness requires exact exit status, stdout, stderr, and relative file names, modes and contents. It performs no diagnostic normalization. The generated cases vary quoted data and a controlled set of expansions. The parser fuzzer never executes its input.
 
-**127 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed three Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+**134 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed three Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+
+Seven cases cover quoted positional arguments and string printing, including empty fields, binary output, redirection, options and function overrides. Other formats and options such as `printf -v` use the full builtin.
 
 Six cases check direct string expansion, nested quoting, missing variables, array fallback, trimming and side effects. Earlier cases cover quoted lists and arrays, mixed quoted and unquoted globs, side effects, quoted delimiters, literal trims, line processing, simple and compound tests, redirects, function overrides, and `case` patterns. The generated cases now also check quoted substring matches and the status of `[ -n "$v" ]`. The special handling of `test` and `[` runs only after builtin resolution. Complex expressions, file tests, missing brackets and invalid integer operands still use the original builtin parser.
 

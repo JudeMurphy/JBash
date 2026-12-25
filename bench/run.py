@@ -39,6 +39,12 @@ CASES = {
         sed -n '1,8p' src/main.rs && find src -name '*.rs' | sort && wc -l src/main.rs"""],
 }
 STANDARD = list(CASES)
+# A single builtin with an argument list, and the same operation in a loop.
+for n in (128, 4096, 8192):
+    CASES[f'print-{n}'] = ['-c', r"""printf '%s\n' "$@" """, 'test',
+                           *(f'src/mod_{i:04d}/test.rs' for i in range(n))]
+CASES['print-loop'] = ['-c', r"""for p in "$@"; do printf '%s\n' "$p"; done""", 'test',
+                       *(f'src/mod_{i:04d}/test.rs' for i in range(1024))]
 PATH_LISTS = {'names-small': 32, 'names': 512, 'names-large': 1024}
 for name in PATH_LISTS:
     CASES[name] = ['-c', r'''lines=$(/bin/cat "$1") || exit 1

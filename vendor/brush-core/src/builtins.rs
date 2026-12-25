@@ -151,14 +151,17 @@ async fn invoke<SE: extensions::ShellExtensions, B: Builtin<SE>>(
         .map_err(|e| error::ErrorKind::BuiltinError(Box::new(e), name).into())
 }
 
+type FastBuiltin<SE> =
+    fn(&commands::ExecutionContext<'_, SE>, &[CommandArg]) -> Option<std::io::Result<u8>>;
+
 /// Encapsulates a registration for a built-in command.
 #[derive(Clone)]
 pub struct Registration<SE: extensions::ShellExtensions> {
     /// Runs the builtin.
     execute: ExecuteFn<SE>,
 
-    /// Optional status-only cases, after normal command resolution and redirection.
-    fast_status: Option<fn(&[CommandArg]) -> Option<u8>>,
+    /// Optional simple cases, after normal command resolution and redirection.
+    fast: Option<FastBuiltin<SE>>,
 
     /// Gets the builtin's help.
     content: ContentFn,
@@ -180,7 +183,7 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
     pub const fn of<B: Builtin<SE>>() -> Self {
         Self {
             execute: execute_boxed::<SE, B>,
-            fast_status: None,
+            fast: None,
             content: B::content,
             enabled: true,
             special_builtin: false,
@@ -199,8 +202,8 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
 
     /// Check expanded arguments (including the command name) before parsing.
     /// Returning `None` delegates to the original builtin.
-    pub fn set_fast_status(&mut self, check: fn(&[CommandArg]) -> Option<u8>) {
-        self.fast_status = Some(check);
+    pub fn set_fast(&mut self, check: FastBuiltin<SE>) {
+        self.fast = Some(check);
     }
 
     /// Runs the builtin.
@@ -214,8 +217,15 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
         context: commands::ExecutionContext<'a, SE>,
         args: Vec<commands::CommandArg>,
     ) -> BoxFuture<'a, Result<results::ExecutionResult, error::Error>> {
-        if let Some(code) = self.fast_status.and_then(|check| check(&args)) {
-            return Box::pin(std::future::ready(Ok(results::ExecutionResult::new(code))));
+        if let Some(result) = self.fast.and_then(|check| check(&context, &args)) {
+            let result = result.map(results::ExecutionResult::new).map_err(|err| {
+                error::ErrorKind::BuiltinError(
+                    Box::new(error::Error::from(err)),
+                    context.command_name.clone(),
+                )
+                .into()
+            });
+            return Box::pin(std::future::ready(result));
         }
         (self.execute)(context, args)
     }

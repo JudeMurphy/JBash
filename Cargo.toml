@@ -19,7 +19,9 @@ nix = { version = "0.31", features = ["user"] }
 tokio = { version = "1", features = ["rt", "signal"] }
 
 [profile.release]
-strip = "debuginfo"
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
 
 [patch.crates-io]
 brush-core = { path = "vendor/brush-core" }
