@@ -4,7 +4,7 @@ Use `jbash --session` when an approved runner already owns a persistent pair of 
 
 ## Protocol
 
-Launch from the trusted project root with a controlled environment. Keep `BASH_ENV` unset. Only `--fuse`, `--jobs 1..4` and `--jcore /absolute/path/libjcore.dylib` can accompany `--session`. No socket service or global integration is installed.
+Launch from the trusted project root with a controlled environment. Keep `BASH_ENV` unset. Only `--no-fuse`, `--fuse`, `--jobs 1..4` and `--jcore /absolute/path/libjcore.dylib` can accompany `--session`. No socket service or global integration is installed.
 
 Send one newline-terminated UTF-8 JSON object at a time. The 64 KiB limit includes the newline. Provide an `id` and exactly one operation. Use a string ID for portability. JBash also accepts signed or unsigned 64-bit integers. Fractional, exponent and out-of-range numbers are rejected before execution with status 2 and a null ID.
 
@@ -33,7 +33,7 @@ Use standalone commands for interactive input, full unbounded output, job contro
 
 A `plan` contains 1 to 32 independent, explicitly approved external argv arrays with absolute executable paths. No expansion or PATH lookup occurs. Each child gets the shell's current directory and exported environment, empty stdin and private output capture. Only group operations that may safely overlap, including any writes or subprocesses they might launch.
 
-The optional `after` field lists earlier zero-based job positions. All prerequisites must exit successfully. Invalid structure rejects the entire request before launch. Ready jobs run with at most four concurrent children, by default half the available CPUs rounded down and clamped to 1–4. Choose `--jobs 1` for a busy machine. A child can create its own workers.
+The optional `after` field lists earlier zero-based job positions. All prerequisites must exit successfully. Invalid structure rejects the entire request before launch. Ready jobs run with at most four concurrent children, by default one per available CPU up to four. Choose `--jobs 1` for a busy machine. A child can create its own workers.
 
 Results preserve input order. Skipped jobs have `status: null` and `blocked_by`. Launch failures carry `error` and status 126 or 127. Signals report `signal` and status 128 plus the signal number. Top-level status is the first failure in input order. Other independent jobs continue. Neither plans nor reads alter the shell's previous status.
 

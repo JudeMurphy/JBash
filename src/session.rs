@@ -358,10 +358,7 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
     let mut core = args.jcore.as_deref().map(Core::open).transpose()?;
     let root = shell.working_dir().to_owned();
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let width = args
-        .jobs
-        .unwrap_or_else(|| (cores / 2).clamp(1, 4))
-        .min(cores);
+    let width = args.jobs.unwrap_or(4).min(cores);
 
     // Reserve the host pipes with CLOEXEC. Commands and direct /dev/stdin
     // opens must not consume another frame, or print onto the wire.

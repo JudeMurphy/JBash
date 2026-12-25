@@ -81,13 +81,13 @@ Keep one private worker per task and project. Approve each operation and close t
 
 ### Fuse read-only pipelines
 
-For approved, noninteractive reads on macOS, add `--fuse` to one JBash invocation. Use a C locale only when byte ordering and matching are correct for the task. Capture stdout so the shell can skip launching compatible tools.
+JBash automatically fuses eligible noninteractive macOS pipelines with captured output. Use `--no-fuse` when a runner requires separate processes for approval, sandboxing or auditing. `--fuse` remains available for compatibility.
 
 ```sh
-LC_ALL=C target/universal/jbash --fuse -c \
+LC_ALL=C target/universal/jbash -c \
   'find src -name "*.rs" | sort | head -20' > target/source-files.txt
 
-LC_ALL=C target/universal/jbash --fuse -o pipefail -c '
+target/universal/jbash -o pipefail -c '
   for file in "$@"; do
     grep -F "fn " "$file" | wc -l || exit "$?"
   done
@@ -103,9 +103,11 @@ The [Rust dispatcher](vendor/brush-core/src/fuse.rs) inspects parsed commands af
 | `grep -F TEXT FILE \| wc -l` or `grep -n TEXT FILE \| head -n 3` | One regular text file up to 8 MiB. Fixed strings or simple literal expressions, with optional line numbers. A miss gives grep status 1. |
 | `cat FILE \| wc -l` | One regular file up to 8 MiB. Counts newline bytes, including in binary input. |
 
-Use simple words, quoted literals or a double-quoted scalar such as `"$file"` or `"$1"`. The shell runs ordinary stages for terminals, other locales, active traps, tracing, redirections inside the pipeline and unsupported arguments. Large inputs to a truncating `head` stay on real pipes to preserve possible SIGPIPE behavior. [The tests](tests/fusion.rs) use macOS kqueue to check that eligible examples actually avoid child processes.
+Use simple words, quoted literals or a double-quoted scalar such as `"$file"` or `"$1"`. The shell runs ordinary stages for terminals, active traps, tracing, redirections inside the pipeline and unsupported arguments. Large inputs to a truncating `head` stay on real pipes to preserve possible SIGPIPE behavior. [The tests](tests/fusion.rs) use macOS kqueue to check that eligible examples actually avoid child processes.
 
-Use this flag only when the runner permits the shell to perform each read directly. If permissions, audit or approval depend on individual program launches, leave it off. Omitting the flag restores normal execution. No daemon, PATH changes or persistent file cache are involved.
+Line counts work across locales. Sorting requires byte collation (`C`, `POSIX` or macOS `C.UTF-8`). Outside the C or POSIX character locale, grep fusion requires ASCII input and pattern. JBash preserves the caller’s locale and delegates other cases.
+
+For new optimizations, enable the compatible cases automatically. Cover the default and fallback paths in `tests/fusion.rs` and compare their output, statuses and child creation. The benchmark labels `fused` and `jbash` select fusion and `--no-fuse` respectively.
 
 ### Search one file for several terms
 
@@ -215,7 +217,7 @@ The [100-agent stress test](docs/session.md#stream-integrity-and-memory) checked
 
 ![1 session. First 20 paths 1.02× vs Dash. File counts 6.73× vs Dash. Filter by count 6.90× vs Dash. Agent script 1.20× vs Dash. 8 sessions. First 20 paths 1.51× vs Dash. File counts 11.64× vs Dash. Filter by count 10.87× vs Dash. Agent script 1.63× vs Dash. 16 sessions. First 20 paths 1.37× vs Dash. File counts 14.15× vs Dash. Filter by count 12.93× vs Dash. Agent script 1.87× vs Dash. 30 sessions. First 20 paths 1.63× vs Dash. File counts 16.20× vs Dash. Filter by count 13.99× vs Dash. Agent script 1.94× vs Dash. The closest result was 1.02× against Dash, within possible timing noise.](docs/images/detail.svg)
 
-[Raw timings](bench/results/fusion.csv) · [Task definitions](bench/cases.rs) · [Opt-in and limits](#fuse-read-only-pipelines)
+[Raw timings](bench/results/fusion.csv) · [Task definitions](bench/cases.rs) · [Defaults and limits](#fuse-read-only-pipelines)
 
 The same universal binary ran with and without `--fuse`. Each batch also included the previous JBash binary and all five competing shells. The table reports the fused run. Relative speeds compare median process time at the same concurrency. **Best rival** uses the lowest median among the five other shells. The CPU column is median user plus system time returned by `wait4`. Peak memory is maximum per-process RSS, excluding the rest of the process tree.
 
@@ -358,7 +360,7 @@ With 30 concurrent sessions, JBash completed **421.66 scripts/s**, with a per-pr
 
 Each session runs a fresh process. The [agent script](bench/cases.rs) searches and reads a generated source file, lists Rust paths, sorts them and counts lines. The benchmark measures shell commands without a live agent. See the [per-shell results](bench/results/parallel.csv).
 
-With fusion off, JBash and Dash were within 1% on median latency for the agent script at 30 sessions. See the [opt-in fusion measurements](#pipeline-fusion-at-1-to-30-sessions) for the same script with eligible pipelines executed by the shell. Dash completed 614.89 scripts/s and JBash completed 606.35. With 1,024 calls to `printf` per script, JBash handled 920.05 scripts/s, macOS Bash 926.32, GNU Bash 748.30 and Ksh 2,876.70. [Full results](docs/agent-loops.md#completed-scripts-per-second).
+With fusion off, JBash and Dash were within 1% on median latency for the agent script at 30 sessions. See the [fusion measurements](#pipeline-fusion-at-1-to-30-sessions) for the same script with eligible pipelines executed by the shell. Dash completed 614.89 scripts/s and JBash completed 606.35. With 1,024 calls to `printf` per script, JBash handled 920.05 scripts/s, macOS Bash 926.32, GNU Bash 748.30 and Ksh 2,876.70. [Full results](docs/agent-loops.md#completed-scripts-per-second).
 
 The first three numeric columns show median time per JBash process. Each ratio uses the same number of concurrent sessions for both shells.
 

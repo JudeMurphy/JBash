@@ -3,9 +3,9 @@ use std::{env, io::IsTerminal, path::PathBuf};
 
 pub const VERSION: &str = concat!("JBash ", env!("CARGO_PKG_VERSION"));
 const USAGE: &str =
-    "Usage: jbash [--noprofile] [--norc | --rcfile FILE] [--posix] [--noediting] [--fuse]
+    "Usage: jbash [--noprofile] [--norc | --rcfile FILE] [--posix] [--noediting] [--fuse | --no-fuse]
              [-ilseufnxvCB] [-o OPTION] [-O SHOPT] [-c COMMAND | SCRIPT] [ARG ...]
-       jbash --session [--fuse] [--jobs 1..4] [--jcore /absolute/path/libjcore.dylib]";
+       jbash --session [--fuse | --no-fuse] [--jobs 1..4] [--jcore /absolute/path/libjcore.dylib]";
 
 #[derive(Default)]
 pub struct Args {
@@ -34,6 +34,7 @@ pub fn parse() -> Result<Option<Args>, String> {
     });
     let name = words.next().unwrap()?;
     let mut args = Args {
+        fuse: true,
         login: name.starts_with('-'),
         name,
         ..Args::default()
@@ -61,6 +62,7 @@ pub fn parse() -> Result<Option<Args>, String> {
             "--noprofile" => args.no_profile = true,
             "--noediting" => args.no_editing = true,
             "--fuse" => args.fuse = true,
+            "--no-fuse" => args.fuse = false,
             "--session" if !args.session => args.session = true,
             "--jcore" if args.jcore.is_none() => args.jcore = Some(operand()?.into()),
             "--jobs" if args.jobs.is_none() => {
@@ -139,7 +141,7 @@ pub fn parse() -> Result<Option<Args>, String> {
             || args.no_profile
             || args.no_editing
         {
-            return Err("use --session only with --jobs, --jcore or --fuse".into());
+            return Err("use --session only with --jobs, --jcore, --fuse or --no-fuse".into());
         }
         if env::var_os("BASH_ENV").is_some_and(|v| !v.is_empty()) {
             return Err("--session requires an unset BASH_ENV".into());

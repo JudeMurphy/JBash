@@ -180,6 +180,8 @@ async fn prepare(args: &Options, home: &Path) -> io::Result<Vec<Vec<Task>>> {
             let mut cmd = support::shell(path, home);
             if shell == "zsh" {
                 cmd.arg("-f");
+            } else if shell == "jbash" {
+                cmd.arg("--no-fuse");
             } else if shell == "fused" {
                 cmd.arg("--fuse");
             }

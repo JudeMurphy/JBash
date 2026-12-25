@@ -9,7 +9,7 @@ use crate::{CreateOptions, extensions, namedoptions};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[expect(clippy::module_name_repetitions)]
 pub struct RuntimeOptions {
-    /// Opt in to JBash's bounded macOS read-only pipeline implementations.
+    /// Enable JBash's bounded macOS read-only pipeline implementations.
     pub fuse_pipelines: bool,
     //
     // Single-character options.

@@ -20,7 +20,7 @@ use winnow_args::Args;
 
 #[derive(Args)]
 struct Options {
-    /// Enable JBash's opt-in pipeline fusion during the comparison.
+    /// Compare automatic fusion instead of the --no-fuse control.
     #[arg(long)]
     fuse: bool,
     /// Trusted GNU Bash oracle (default target/oracle/bash53).
@@ -270,7 +270,7 @@ fn snapshot(home: &Path, dir: &Path, files: &mut Files) -> io::Result<()> {
     Ok(())
 }
 
-async fn check(exe: &Path, c: &Case, fuse: bool) -> io::Result<(Output, Files)> {
+async fn check(exe: &Path, c: &Case, disable_fusion: bool) -> io::Result<(Output, Files)> {
     let home = TempDir::new()?;
     if let Some((name, data)) = &c.file {
         fs::write(home.path().join(name), data)?;
@@ -279,8 +279,8 @@ async fn check(exe: &Path, c: &Case, fuse: bool) -> io::Result<(Output, Files)> 
     if let Some((key, value)) = c.env {
         cmd.env(key, value);
     }
-    if fuse {
-        cmd.arg("--fuse");
+    if disable_fusion {
+        cmd.arg("--no-fuse");
     }
     let output = run(cmd.args(&c.args), c.stdin).await?;
     let mut files = Files::new();
@@ -315,7 +315,7 @@ async fn main() -> io::Result<ExitCode> {
             let (bash, jbash) = (&bash, &jbash);
             async move {
                 let (expected, actual) =
-                    tokio::join!(check(bash, &c, false), check(jbash, &c, options.fuse));
+                    tokio::join!(check(bash, &c, false), check(jbash, &c, !options.fuse));
                 if matches!((&expected, &actual), (Ok(a), Ok(b)) if a == b) {
                     true
                 } else {

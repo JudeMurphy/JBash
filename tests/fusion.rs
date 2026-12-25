@@ -15,8 +15,8 @@ fn jbash(home: &Path) -> Command {
 
 async fn compare(home: &Path, code: &str, native: bool) -> io::Result<()> {
     let args = ["-c", code, "test", "src", "src/a.rs"];
-    let expected = run(jbash(home).args(args), "").await?;
-    let actual = run(jbash(home).arg("--fuse").args(args), "").await?;
+    let expected = run(jbash(home).arg("--no-fuse").args(args), "").await?;
+    let actual = run(jbash(home).args(args), "").await?;
     assert_eq!(actual, expected, "{code}");
     if native {
         let reference = run(shell(Path::new("/bin/bash"), home).args(args), "").await?;
@@ -109,8 +109,8 @@ async fn fallback_before_effects() -> io::Result<()> {
 // prove that a pipeline actually avoided external processes.
 async fn forked(home: &Path, code: &str, fuse: bool) -> io::Result<bool> {
     let mut cmd = jbash(home);
-    if fuse {
-        cmd.arg("--fuse");
+    if !fuse {
+        cmd.arg("--no-fuse");
     }
     let mut child = cmd.args(["-c", &format!("read go; {code}")]).spawn()?;
     let queue = Kqueue::new()?;
@@ -163,12 +163,12 @@ fn closed_output_matches_native() -> io::Result<()> {
         "cat src/a.rs | wc -l",
         "find src -name '*.rs' | sort",
     ] {
-        let invoke = |fuse| -> io::Result<_> {
+        let invoke = |fuse: bool| -> io::Result<_> {
             let (reader, writer) = std::io::pipe()?;
             drop(reader);
             let mut child = jbash(tmp.path());
-            if fuse {
-                child.arg("--fuse");
+            if !fuse {
+                child.arg("--no-fuse");
             }
             child
                 .as_std_mut()
@@ -188,6 +188,24 @@ async fn bounded_fusion_avoids_children() -> io::Result<()> {
     tree(home)?;
     let find = "find src -name '*.rs' | sort | head -20";
     assert!(forked(home, find, false).await?);
+    assert!(!forked(home, &format!("LC_ALL=C.UTF-8; {find}"), true).await?);
+    assert!(
+        forked(
+            home,
+            "LC_ALL=en_US.UTF-8; find src -name '*.rs' | sort",
+            true
+        )
+        .await?
+    );
+    assert!(!forked(home, "unset LC_ALL; cat src/a.rs | wc -l", true).await?);
+    assert!(
+        !forked(
+            home,
+            "LC_ALL=en_US.UTF-8; grep -F fn src/a.rs | wc -l",
+            true
+        )
+        .await?
+    );
     for code in [
         find,
         "grep -n 'fn ' src/a.rs | head -2",

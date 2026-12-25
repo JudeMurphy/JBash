@@ -1,4 +1,4 @@
-//! Opt-in macOS read pipelines. Prepare every result before writing or delegating.
+//! Automatic macOS read pipelines. Prepare every result before writing or delegating.
 use crate::{ExecutionParameters, Shell, ShellExtensions, expansion, literal};
 use brush_parser::ast::{Command, CommandPrefixOrSuffixItem, Pipeline};
 use memchr::{memchr, memchr_iter, memmem, memrchr};
@@ -38,12 +38,8 @@ pub(crate) fn run(
     {
         return None;
     }
-    let (_, locale) = shell.env().get("LC_ALL")?;
     let mut stdout = params.try_stdout(shell)?;
-    if !locale.is_exported()
-        || !matches!(locale.ascii_string()?, "C" | "POSIX")
-        || stdout.is_terminal()
-    {
+    if stdout.is_terminal() {
         return None;
     }
     let stages = pipeline
@@ -55,10 +51,25 @@ pub(crate) fn run(
     let second = stages[1].as_slice();
     let last = stages.last()?.as_slice();
     let mut statuses = [0; 3];
+    let locale = |category| {
+        ["LC_ALL", category, "LANG"]
+            .into_iter()
+            .find_map(|key| {
+                let (_, var) = shell.env().get(key)?;
+                if !var.is_exported() {
+                    return None;
+                }
+                var.ascii_string().filter(|s| !s.is_empty())
+            })
+            .unwrap_or("C")
+    };
     let output = match first {
         ["find", root, args @ ..]
             if second == ["sort"] || (second == ["wc", "-l"] && stages.len() == 2) =>
         {
+            if second[0] == "sort" && !matches!(locale("LC_COLLATE"), "C" | "POSIX" | "C.UTF-8") {
+                return None;
+            }
             let limit = if stages.len() == 3 {
                 Some(head(last)?)
             } else {
@@ -80,7 +91,8 @@ pub(crate) fn run(
             } else {
                 Some(head(second)?)
             };
-            let (result, matched) = grep(shell, args, limit)?;
+            let byte_locale = matches!(locale("LC_CTYPE"), "C" | "POSIX");
+            let (result, matched) = grep(shell, args, limit, byte_locale)?;
             statuses[0] = u8::from(!matched);
             result
         }
@@ -203,6 +215,7 @@ fn grep(
     shell: &Shell<impl ShellExtensions>,
     args: &[&str],
     limit: Option<usize>,
+    byte_locale: bool,
 ) -> Option<(Vec<u8>, bool)> {
     let (number, fixed, needle, file) = match args {
         [needle, file] => (false, false, *needle, *file),
@@ -223,7 +236,7 @@ fn grep(
         return None;
     }
     let bytes = read(shell, file)?;
-    if memchr(0, &bytes).is_some() {
+    if memchr(0, &bytes).is_some() || (!byte_locale && (!needle.is_ascii() || !bytes.is_ascii())) {
         return None;
     }
     let pattern = memmem::Finder::new(needle);
