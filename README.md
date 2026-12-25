@@ -4,16 +4,17 @@
 
 <p align="center">
   <a href="#quick-start">Get started</a> ·
+  <a href="#listing-files">List files</a> ·
   <a href="#agent-skill">Agent skill</a> ·
   <a href="#m4-benchmarks">Benchmarks</a> ·
   <a href="#verify">Verify</a>
 </p>
 
-**JBash is a Rust shell for Intel and Apple Silicon Macs.** Run Bash-style scripts, [open an interactive shell in JTerm](#use-jbash-in-jterm) or give each [coding agent](#agent-skill) its own session.
+**JBash is a Rust shell for Intel and Apple Silicon Macs.** Expand file patterns, pass paths to commands in batches and search logs from Bash-style scripts. Run it in [JTerm](#use-jbash-in-jterm) or give each [coding agent](#agent-skill) its own shell process.
 
 | M4 MacBook Air | JBash median | Relative speed |
 | --- | ---: | --- |
-| [List 4,096 files with a glob](#listing-files) | **5.14 ms** | 1.27× macOS Bash · 0.61× Dash |
+| [List 4,096 files with a glob](#listing-files) | **5.14 ms** | 35.05× GNU Bash · 1.27× macOS Bash · 0.61× Dash |
 | [Batch 8,192 paths in pairs](#batching-paths) | **18.10 ms** | 169.36× GNU Bash |
 | [128 queries on 32,768 log lines](#single-session) | **6.72 ms** | 105.63× GNU Bash · 29.46× Ksh |
 | [Run the agent script, 30 sessions](#parallel-sessions) | **45.81 ms** | 1.38× GNU Bash · 0.96× Dash |
@@ -174,7 +175,22 @@ The first three numeric columns show median time per JBash process. Each ratio u
 
 ### Listing files
 
-In a directory with matching files, `printf '%s\n' src/*.rs` prints the matching paths. A pattern like `packages/pkg-*/src/*.rs` searches one directory per package. JBash reads the directories on each expansion, filters the names, then sorts matches within each parent.
+From the JBash checkout, list the Rust files directly inside `src`. Replace the final `src` with a quoted directory path to inspect another folder.
+
+```sh
+target/release/jbash -c '
+  shopt -s nullglob
+  for file in "$1"/*.rs; do
+    if [ -f "$file" ]; then printf "%s\n" "$file"; fi
+  done
+' inspect src
+```
+
+Quoting `"$1"` preserves spaces in the directory name. Leaving `*.rs` outside the quotes lets JBash expand it. With `nullglob`, an unmatched pattern produces no iterations. The `-f` test accepts symlinks to regular files.
+
+For a known layout, try `"$1"/pkg-*/src/*.rs`. For recursive discovery, use `rg --files -g '*.rs'` to respect ignore rules or [JUtils find](https://github.com/JudeMurphy/JUtils#inspect-a-checkout) to include hidden and ignored files without following symlinks.
+
+At 30 sessions, JBash completed **588.58 listings/s** with a **53.24 ms p95** per process. Dash led at **691.08 listings/s**. The [parallel results](bench/results/glob-parallel.csv) include throughput and memory. The table compares median time per process.
 
 | Workload | JBash ms | vs macOS Bash | vs GNU Bash | Fastest rival ms | vs rival |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -189,7 +205,7 @@ In a directory with matching files, `printf '%s\n' src/*.rs` prints the matching
 | 4,096 files, 16 sessions | 26.25 | 2.37× | 53.21× | Dash 21.78 | 0.83× |
 | 4,096 files, 30 sessions | 47.26 | 2.39× | 55.36× | Dash 39.86 | 0.84× |
 
-The [single-session](bench/results/globs.csv) and [parallel](bench/results/glob-parallel.csv) runs include all five competing shells. A quarter of the visible files end in `.rs`. Each package contains eight visible files. Each source directory includes a hidden Rust file. See the [scripts, paired controls and memory results](docs/glob-traversal.md).
+The [single-session tests](bench/results/globs.csv) use the same five competitors. A quarter of the visible files end in `.rs`. Each package contains eight visible files. Each source directory includes a hidden Rust file. See the [benchmark scripts](docs/glob-traversal.md) and [GNU Bash differences](docs/compatibility.md) for `failglob` diagnostics, multibyte `?` matches and locale-specific sorting.
 
 ### Batching paths
 
