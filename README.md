@@ -8,7 +8,7 @@ On a 10-core M4, JBash extracted 1,024 filenames **6.57× faster than Dash** and
 
 **Experimental.** Try it alongside Bash. [Known differences](docs/compatibility.md) include job control, startup files, some builtins and expansion edge cases.
 
-[Quick start](#quick-start) · [Tested features](#what-runs-today) · [M4 benchmarks](#m4-benchmarks) · [Installation](#optional-user-installation) · [JTerm](#use-jbash-in-jterm) · [Verify](#verify)
+[Quick start](#quick-start) · [Agent skill](#agent-skill) · [Tested features](#what-runs-today) · [M4 benchmarks](#m4-benchmarks) · [Installation](#optional-user-installation) · [JTerm](#use-jbash-in-jterm) · [Verify](#verify)
 
 ## Quick start
 
@@ -46,6 +46,16 @@ env -i HOME="$PWD/target/demo" PATH=/usr/bin:/bin TERM=xterm-256color \
 ```
 
 JBash normally inherits its environment. Noninteractive startup can run `BASH_ENV`. Interactive shells may read `~/.bashrc` and login shells may read `/etc/profile` and a user profile. History defaults to `~/.jbash_history`. A startup file can override that setting.
+
+## Agent skill
+
+The [JBash skill](.agents/skills/jbash/SKILL.md) shows coding agents how to find JBash, pass arguments through a fixed shell and preserve a script’s chosen interpreter. It works with the [user installation](#optional-user-installation) or a local release build.
+
+In Codex, open this checkout and try the following prompt.
+
+> Use $jbash to print the JBash version and list the tracked Rust files under src.
+
+To use the skill in another project, copy the entire `.agents/skills/jbash/` directory into that project’s `.agents/skills/` directory. The skill contains instructions only. It leaves your default shell unchanged.
 
 ## What runs today
 
