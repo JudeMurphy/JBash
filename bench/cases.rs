@@ -202,6 +202,28 @@ done"#
             "x ".repeat(256),
             ("a".repeat(4096) + " ").repeat(4)
         ),
+        "progress-128" | "progress-1024" | "progress-4096" | "progress-8192" | "progress-12288"
+        | "queue-4096" | "distinct-4096" | "argc-4096" => {
+            let n = size();
+            let mut output = String::new();
+            for i in 0..n {
+                let (index, count) = match name {
+                    "queue-4096" => (i, i + 1),
+                    "distinct-4096" => (i / 2, i / 2 + 1),
+                    _ => (i, n),
+                };
+                let path = format!("src/project/module_{index:05}.rs");
+                writeln!(output, "{}/{count}: {path}", i + 1).unwrap();
+                params.push(path);
+            }
+            expected = Some(output.into_bytes());
+            match name {
+                "queue-4096" => r#"files=(); i=0; for p in "$@"; do files+=("$p"); printf '%s/%s: %s\n' "$((++i))" "${#files[@]}" "$p"; done"#,
+                "distinct-4096" => r#"declare -A seen; i=0; for p in "$@"; do seen["$p"]=1; printf '%s/%s: %s\n' "$((++i))" "${#seen[@]}" "$p"; done"#,
+                "argc-4096" => r#"i=0; for p in "$@"; do printf '%s/%s: %s\n' "$((++i))" "${#@}" "$p"; done"#,
+                _ => r#"files=("$@"); i=0; for p in "${files[@]}"; do printf '%s/%s: %s\n' "$((++i))" "${#files[@]}" "$p"; done"#,
+            }.into()
+        }
         "trim-64" | "trim-512" | "trim-1024" | "trim-2048" | "trim-4096" | "trim-tail-1024"
         | "trim-multi-1024" => {
             let mut log = String::from("BEGIN_DIAGNOSTICS\n");

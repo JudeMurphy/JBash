@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="725" viewBox="0 0 1000 725" role="img" aria-labelledby="title desc">
 <title id="title">JBash speed compared with macOS Bash, GNU Bash, Zsh, Dash and Ksh</title>
-<desc id="desc">Each cell divides the named shell’s time by JBash’s time. Above 1× favors JBash. Below 1× favors the named shell. macOS Bash took 84.90× as long for 128 queries over 32,768 log lines. GNU Bash took 109.38× as long for 128 queries over 32,768 log lines. Zsh took 121.50× as long for 128 queries over 32,768 log lines. Dash took 121.34× as long for 128 queries over 32,768 log lines. Ksh took 30.51× as long for 128 queries over 32,768 log lines. Trimming 2,048 diagnostic rows took JBash 4.35 ms and GNU Bash 1,420.45 ms, a 326.34× speedup measured over five interleaved runs.</desc>
-<!-- Sources: bench/results/basics.csv and bench/results/trim.csv (one session) -->
+<desc id="desc">Each cell divides the named shell’s time by JBash’s time. Above 1× favors JBash. Below 1× favors the named shell. macOS Bash took 84.81× as long for 128 queries over 32,768 log lines. GNU Bash took 109.27× as long for 128 queries over 32,768 log lines. Zsh took 121.38× as long for 128 queries over 32,768 log lines. Dash took 121.22× as long for 128 queries over 32,768 log lines. Ksh took 30.48× as long for 128 queries over 32,768 log lines. Reporting progress for 12,288 paths took JBash 42.47 ms and GNU Bash 51.65 ms, a 1.22× speedup over five interleaved runs.</desc>
+<!-- Sources: bench/results/basics.csv and bench/results/counts.csv (one session) -->
 <rect width="1000" height="725" rx="20" fill="#090e1b"/>
 <g font-family="Inter, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" fill="#f5f8ff" style="font-variant-numeric:tabular-nums">
 <text x="36" y="55" font-size="33" font-weight="700"><tspan fill="#ffbd60">JBash</tspan><tspan fill="#667998">  /  </tspan>Speedup by shell and task</text>
@@ -21,76 +21,76 @@
 </g></g>
 <g transform="translate(0 213)">
 <text x="36" y="7" font-size="21" font-weight="600" fill="#ffbd60">JBash median</text>
-<text x="301" y="8" font-size="21" text-anchor="middle" fill="#f5f8ff" font-weight="500">1.47 ms</text>
-<text x="448" y="8" font-size="21" text-anchor="middle" fill="#f5f8ff" font-weight="500">2.16 ms</text>
-<text x="595" y="8" font-size="21" text-anchor="middle" fill="#f5f8ff" font-weight="500">2.11 ms</text>
-<text x="742" y="8" font-size="21" text-anchor="middle" fill="#f5f8ff" font-weight="500">9.87 ms</text>
+<text x="301" y="8" font-size="21" text-anchor="middle" fill="#f5f8ff" font-weight="500">1.51 ms</text>
+<text x="448" y="8" font-size="21" text-anchor="middle" fill="#f5f8ff" font-weight="500">2.19 ms</text>
+<text x="595" y="8" font-size="21" text-anchor="middle" fill="#f5f8ff" font-weight="500">2.19 ms</text>
+<text x="742" y="8" font-size="21" text-anchor="middle" fill="#f5f8ff" font-weight="500">9.94 ms</text>
 <text x="889" y="8" font-size="21" text-anchor="middle" fill="#f5f8ff" font-weight="500">6.49 ms</text>
 </g>
 <g transform="translate(0 272)">
 <text x="36" y="7" font-size="21" font-weight="600" fill="#f5f8ff">macOS Bash<tspan dx="5" font-size="16" font-weight="400" fill="#b4c4db">3.2.57</tspan></text>
 <rect x="231" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="301" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.11×</text>
+<text x="301" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.08×</text>
 <rect x="378" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">27.32×</text>
+<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">26.90×</text>
 <rect x="525" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="595" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">23.59×</text>
+<text x="595" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">22.69×</text>
 <rect x="672" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">21.41×</text>
+<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">21.27×</text>
 <rect x="819" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">84.90×</text>
+<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">84.81×</text>
 </g>
 <g transform="translate(0 331)">
 <text x="36" y="7" font-size="21" font-weight="600" fill="#f5f8ff">GNU Bash<tspan dx="5" font-size="16" font-weight="400" fill="#b4c4db">5.3.20</tspan></text>
 <rect x="231" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="301" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">2.68×</text>
+<text x="301" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">2.61×</text>
 <rect x="378" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">5.17×</text>
+<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">5.09×</text>
 <rect x="525" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="595" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">4.27×</text>
+<text x="595" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">4.11×</text>
 <rect x="672" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">25.63×</text>
+<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">25.46×</text>
 <rect x="819" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">109.38×</text>
+<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">109.27×</text>
 </g>
 <g transform="translate(0 390)">
 <text x="36" y="7" font-size="21" font-weight="600" fill="#f5f8ff">Zsh<tspan dx="5" font-size="16" font-weight="400" fill="#b4c4db">5.9</tspan></text>
 <rect x="231" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="301" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.53×</text>
+<text x="301" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.48×</text>
 <rect x="378" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">2.02×</text>
+<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.99×</text>
 <rect x="525" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="595" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.78×</text>
+<text x="595" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.71×</text>
 <rect x="672" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">36.92×</text>
+<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">36.68×</text>
 <rect x="819" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">121.50×</text>
+<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">121.38×</text>
 </g>
 <g transform="translate(0 449)">
 <text x="36" y="7" font-size="21" font-weight="600" fill="#f5f8ff">Dash</text>
 <rect x="231" y="-25" width="140" height="50" rx="6" fill="#a3b6d4" fill-opacity=".08"/>
-<text x="301" y="8" font-size="24" text-anchor="middle" fill="#d5e3fa" font-weight="700">0.61×</text>
+<text x="301" y="8" font-size="24" text-anchor="middle" fill="#d5e3fa" font-weight="700">0.59×</text>
 <rect x="378" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.21×</text>
+<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.19×</text>
 <rect x="525" y="-25" width="140" height="50" rx="6" fill="#a3b6d4" fill-opacity=".08"/>
-<text x="595" y="8" font-size="24" text-anchor="middle" fill="#d5e3fa" font-weight="700">0.99×</text>
+<text x="595" y="8" font-size="24" text-anchor="middle" fill="#d5e3fa" font-weight="700">0.96×</text>
 <rect x="672" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">11.59×</text>
+<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">11.51×</text>
 <rect x="819" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">121.34×</text>
+<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">121.22×</text>
 </g>
 <g transform="translate(0 508)">
 <text x="36" y="7" font-size="21" font-weight="600" fill="#f5f8ff">Ksh<tspan dx="5" font-size="16" font-weight="400" fill="#b4c4db">93u+</tspan></text>
 <rect x="231" y="-25" width="140" height="50" rx="6" fill="#a3b6d4" fill-opacity=".08"/>
-<text x="301" y="8" font-size="24" text-anchor="middle" fill="#d5e3fa" font-weight="700">0.73×</text>
+<text x="301" y="8" font-size="24" text-anchor="middle" fill="#d5e3fa" font-weight="700">0.71×</text>
 <rect x="378" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.23×</text>
-<rect x="525" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".08"/>
-<text x="595" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.01×</text>
+<text x="448" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">1.22×</text>
+<rect x="525" y="-25" width="140" height="50" rx="6" fill="#a3b6d4" fill-opacity=".08"/>
+<text x="595" y="8" font-size="24" text-anchor="middle" fill="#d5e3fa" font-weight="700">0.97×</text>
 <rect x="672" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">19.97×</text>
+<text x="742" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">19.84×</text>
 <rect x="819" y="-25" width="140" height="50" rx="6" fill="#ffbd60" fill-opacity=".18"/>
-<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">30.51×</text>
+<text x="889" y="8" font-size="24" text-anchor="middle" fill="#ffbd60" font-weight="700">30.48×</text>
 </g>
 <path d="M36 544H964" stroke="#2b384d"/>
 <g font-size="19" font-weight="500">
@@ -108,9 +108,9 @@
 <text x="868" y="636" text-anchor="middle">JBash speedup</text>
 </g>
 <g font-size="30" font-weight="700" fill="#ffbd60">
-<text x="52" y="678" font-size="22">Trim 2,048 diagnostic rows</text>
-<text x="450" y="678" text-anchor="middle">4.35 ms</text>
-<text x="649" y="678" text-anchor="middle">1,420.45 ms</text>
-<text x="868" y="678" text-anchor="middle">326.34×</text>
+<text x="52" y="678" font-size="22">Report 12,288 file paths</text>
+<text x="450" y="678" text-anchor="middle">42.47 ms</text>
+<text x="649" y="678" text-anchor="middle">51.65 ms</text>
+<text x="868" y="678" text-anchor="middle">1.22×</text>
 </g>
 </g></svg>

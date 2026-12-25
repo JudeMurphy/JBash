@@ -1830,11 +1830,33 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 parameter,
                 indirect,
             } => {
-                if !indirect
-                    && let brush_parser::word::Parameter::Named(name) = &parameter
-                    && let Some(s) = string_parameter(self.shell, name)
-                {
-                    return Ok(Expansion::from(s.len().to_string()));
+                // Counting a list needs neither its values nor its subscripts.
+                // Read the live container so inserts, overwrites and unsets are
+                // reflected immediately, including holes in indexed arrays.
+                if !indirect {
+                    use brush_parser::word::{Parameter, SpecialParameter};
+                    let length = match &parameter {
+                        Parameter::Named(name) => string_parameter(self.shell, name).map(str::len),
+                        Parameter::NamedWithAllIndices { name, .. } => {
+                            self.shell.env().get(name).and_then(|(_, var)| {
+                                if var.is_treated_as_nameref() {
+                                    return None;
+                                }
+                                match var.value() {
+                                    ShellValue::IndexedArray(items) => Some(items.len()),
+                                    ShellValue::AssociativeArray(items) => Some(items.len()),
+                                    _ => None,
+                                }
+                            })
+                        }
+                        Parameter::Special(SpecialParameter::AllPositionalParameters {
+                            ..
+                        }) => Some(self.shell.current_shell_args().len()),
+                        _ => None,
+                    };
+                    if let Some(length) = length {
+                        return Ok(Expansion::from(length.to_string()));
+                    }
                 }
                 // In bash, ${#arr[i]} returns 0 for unset elements of a
                 // declared array even with `set -u`. But ${#unset_var} still

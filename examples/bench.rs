@@ -61,6 +61,8 @@ struct Options {
         "bounds-1024", "bounds-4096",
         "trim-64", "trim-512", "trim-1024", "trim-2048", "trim-4096",
         "trim-tail-1024", "trim-multi-1024",
+        "progress-128", "progress-1024", "progress-4096", "progress-8192", "progress-12288",
+        "queue-4096", "distinct-4096", "argc-4096",
         "first-launch", "long-words"
     ))]
     cases: Vec<String>,
@@ -99,6 +101,9 @@ impl Options {
                 if matches!(shell.as_str(), "jbash" | "gnu-bash" | "compare") {
                     continue;
                 }
+                if name == "distinct-4096" {
+                    return Err("distinct path counting needs Bash associative arrays");
+                }
                 if name.starts_with("append-") {
                     return Err("array assembly requires Bash with associative arrays");
                 }
@@ -112,6 +117,8 @@ impl Options {
                         );
                     }
                 } else if name.starts_with("manifest")
+                    || name.starts_with("progress-")
+                    || matches!(name.as_str(), "queue-4096" | "argc-4096")
                     || name.starts_with("uri")
                     || name.starts_with("records-")
                     || name.starts_with("bounds-")
@@ -486,6 +493,7 @@ mod tests {
             "--cases test-log --shells dash",
             "--cases records-128 --shells dash",
             "--cases trim-64 --shells dash",
+            "--cases distinct-4096 --shells mac-bash",
             "--cases manifest-large --shells mac-bash",
             "--cases uri --shells dash",
         ] {
@@ -536,6 +544,7 @@ mod tests {
             "concat-128",
             "records-128",
             "trim-64",
+            "progress-128",
             "names-small",
             "manifest-small",
             "uri-small",
@@ -544,7 +553,7 @@ mod tests {
         ])
         .unwrap();
         let dir = support::TempDir::new().unwrap();
-        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 8);
+        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 9);
         args.shells = vec!["compare".into()];
         for path in ["/usr/bin/true", "/usr/bin/false"] {
             let dir = support::TempDir::new().unwrap();

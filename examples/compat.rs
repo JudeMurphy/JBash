@@ -186,7 +186,7 @@ fn fixed() -> Vec<Case> {
         },
     ]);
     cases.push(trim_combinations());
-    assert_eq!(cases.len(), 228);
+    assert_eq!(cases.len(), 237);
     cases
 }
 
@@ -219,6 +219,7 @@ fn generated(count: usize) -> impl Iterator<Item = Case> {
         let patterns = ["a*b", "a*b*a", "*a*b", "a*b*", "a**b", "*b*a*", "aa*aa"];
         code.push_str(&format!("; p='{}'", patterns[i % patterns.len()]));
         code.push_str(r#"; u="a${v}b"; printf '<%s>' "${u#$p}" "${u##$p}" "${u%$p}" "${u%%$p}""#);
+        code.push_str(r#"; a=("$v" "$t"); a[${#v}]="$s"; printf '<%s:%s>' "${#a[@]}" "${#a[*]}""#);
         code.push_str(&format!(
             r#"; i={}; n={}; printf '<%s:%s>' "${{s:i:n}}" "${{#s}}"; [ -n "$v" ]"#,
             i % 95,
