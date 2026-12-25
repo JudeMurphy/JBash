@@ -21,6 +21,8 @@ pub mod expansion;
 mod extendedtests;
 pub mod extensions;
 pub mod functions;
+#[cfg(target_os = "macos")]
+mod fuse;
 pub mod history;
 pub mod int_utils;
 pub mod interfaces;

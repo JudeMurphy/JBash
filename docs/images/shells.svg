@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="725" viewBox="0 0 1000 725" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="840" viewBox="0 0 1000 840" role="img" aria-labelledby="title desc">
 <title id="title">JBash speed compared with macOS Bash, GNU Bash, Zsh, Dash and Ksh</title>
-<desc id="desc">Each cell divides the named shell’s time by JBash’s time. Above 1× favors JBash. Below 1× favors the named shell. JBash on Apple M4. The mixed file test took 5.24 ms against 6.31 ms for macOS Bash. For 128 searches across 32,768 log lines, the ratios were macOS Bash 69.11×, GNU Bash 89.56×, Zsh 97.99×, Dash 98.13×, Ksh 24.77×. Listing 4,096 visible files with a shell glob took JBash 5.26 ms and GNU Bash 193.89 ms, a 36.87× speedup.</desc>
+<desc id="desc">Each cell divides the named shell’s time by JBash’s time. Above 1× favors JBash. Below 1× favors the named shell. JBash on Apple M4. The mixed file test took 5.24 ms against 6.31 ms for macOS Bash. For 128 searches across 32,768 log lines, the ratios were macOS Bash 69.11×, GNU Bash 89.56×, Zsh 97.99×, Dash 98.13×, Ksh 24.77×. Listing 4,096 visible files with a shell glob took JBash 5.26 ms and GNU Bash 193.89 ms, a 36.87× speedup. At 30 sessions the 16-file count loop took 15.40 ms with --fuse, 17.37× faster than macOS Bash, 18.65× faster than GNU Bash and 16.20× faster than Dash.</desc>
 <!-- Sources: bench/results/agent-loops.csv, bench/results/basics.csv and bench/results/globs.csv (one session) -->
-<rect width="1000" height="725" rx="20" fill="#090e1b"/>
+<rect width="1000" height="840" rx="20" fill="#090e1b"/>
 <g font-family="Inter, -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif" fill="#f5f8ff" style="font-variant-numeric:tabular-nums">
 <text x="36" y="55" font-size="33" font-weight="700"><tspan fill="#ffbd60">JBash</tspan><tspan fill="#667998">  /  </tspan>Speedup by shell and task</text>
-<text x="36" y="89" font-size="20" fill="#becadc">One session  ·  13 interleaved runs  ·  Includes process startup</text>
+<text x="36" y="89" font-size="20" fill="#becadc">Grid at one session  ·  13 interleaved runs  ·  Includes process startup</text>
 <g transform="translate(819 27)">
 <rect width="145" height="34" rx="7" fill="#ffbd60" fill-opacity=".10"/>
 <text x="73" y="23" text-anchor="middle" font-size="16" letter-spacing="1.5" font-weight="700" fill="#ffbd60">APPLE M4</text>
@@ -114,5 +114,21 @@
 <text x="512" y="678" text-anchor="middle" fill="#d5e3fa">3.03 ms</text>
 <text x="672" y="678" text-anchor="middle">193.89 ms</text>
 <text x="868" y="678" text-anchor="middle">36.87×</text>
+</g>
+<!-- Source for 30 sessions: bench/results/fusion.csv, count-loop, median latency -->
+<rect x="28" y="717" width="944" height="99" rx="12" fill="#231f20"/>
+<g font-size="18" font-weight="600" fill="#c8d2e4">
+<text x="52" y="751">30 sessions, 9 batches</text>
+<text x="375" y="751" text-anchor="middle">JBash --fuse</text>
+<text x="519" y="751" text-anchor="middle">vs macOS Bash</text>
+<text x="686" y="751" text-anchor="middle">vs GNU Bash</text>
+<text x="868" y="751" text-anchor="middle">vs Dash</text>
+</g>
+<g font-size="30" font-weight="700" fill="#ffbd60">
+<text x="52" y="793" font-size="22">Count across 16 files</text>
+<text x="375" y="793" text-anchor="middle">15.40 ms</text>
+<text x="519" y="793" text-anchor="middle">17.37×</text>
+<text x="686" y="793" text-anchor="middle">18.65×</text>
+<text x="868" y="793" text-anchor="middle">16.20×</text>
 </g>
 </g></svg>

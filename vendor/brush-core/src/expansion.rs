@@ -607,7 +607,7 @@ pub(crate) async fn basic_expand_regex(
 
 // Only read ordinary strings. Defer unset variables, arrays, namerefs and
 // dynamic lookups to Brush before evaluating anything with side effects.
-fn string_parameter<'a>(
+pub(crate) fn string_parameter<'a>(
     shell: &'a Shell<impl extensions::ShellExtensions>,
     name: &str,
 ) -> Option<&'a str> {

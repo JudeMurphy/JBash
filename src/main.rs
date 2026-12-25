@@ -187,6 +187,7 @@ async fn execute(mut args: cli::Args) -> Result<u8> {
     if let Some(code) = startup(&mut shell, &args).await? {
         return Ok(code);
     }
+    shell.options_mut().fuse_pipelines = args.fuse && !args.interactive;
     if let Some(command) = args.command {
         return Ok(shell.run_dash_c_command(command).await?.exit_code.into());
     }

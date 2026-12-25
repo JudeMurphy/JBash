@@ -10,8 +10,8 @@ Use JBash when the task needs shell behavior or the project selects it as the co
 | Task | Choose |
 | --- | --- |
 | Branch on status, iterate over paths, redirect output or use `pipefail` | JBash for compatible Bash-style automation. |
-| Inspect known files, walk physical directories or combine simple reads | JUtils when adopted. Invoke it directly or inside JBash when the surrounding logic needs a shell. |
-| Open or inspect a visible Mac terminal | JTerm when requested. Use the command runner for exact stdout, stderr and exit status. |
+| Inspect known files, walk physical directories or combine simple reads | JUtils when adopted. Use the approved `jutils_read` tool for repeated independent reads within one project and permission boundary. Invoke JUtils inside JBash when the surrounding logic needs a shell. |
+| Open or inspect a visible Mac terminal | JTerm when requested. Use the command runner for exact stdout, stderr and exit status. For a required JTerm entry point without a terminal use `jterm-exec` with an absolute executable path. |
 | A shebang, explicit interpreter or project command specifies a shell | Run executable scripts directly or use the specified interpreter. |
 
 ## Run a command
@@ -45,6 +45,17 @@ jbash -o pipefail -c 'grep -F ERROR "$1" | wc -l' check "./build.log"
 ```
 
 Read the runner's exit status and stderr. If the script itself needs to report the status, immediately save `rc=$?`, log to stderr, then `exit "$rc"` so logging cannot mask the failure.
+
+## Fuse approved reads
+
+Use `--fuse` only on an opted-in macOS runner when each read may run in the shell itself. Check `jbash --help` for support. Require captured stdout and C byte semantics. Preserve individual program launches when required for sandboxing, auditing or approval. Do not enable this option globally.
+
+```sh
+LC_ALL=C jbash --fuse -c 'find src -name "*.rs" | sort | head -20'
+LC_ALL=C jbash --fuse -o pipefail -c 'grep -F ERROR "$1" | wc -l' check ./build.log
+```
+
+The same option works for repeated reads in a loop or command substitution. A grep miss still returns 1 with `pipefail`. Unsupported commands run normally and can have side effects. Only pass a trusted, approved script. See [the exact limits](https://github.com/JudeMurphy/JBash#fuse-read-only-pipelines).
 
 ## Enumerate files
 

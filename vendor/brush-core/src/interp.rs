@@ -562,6 +562,15 @@ async fn spawn_pipeline_processes(
     params: &ExecutionParameters,
 ) -> Result<Vec<ExecutionSpawnResult>, error::Error> {
     let pipeline_len = pipeline.seq.len();
+    #[cfg(target_os = "macos")]
+    if shell.options().fuse_pipelines
+        && let Some(statuses) = crate::fuse::run(pipeline, shell, params)
+    {
+        return Ok(statuses[..pipeline_len]
+            .iter()
+            .map(|&code| ExecutionSpawnResult::Completed(ExecutionResult::new(code)))
+            .collect());
+    }
     let mut pipe_readers = vec![];
     let mut pipe_writers = vec![];
     let mut spawn_results = Vec::with_capacity(pipeline_len);

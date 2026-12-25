@@ -65,6 +65,46 @@ pub fn prepare(name: &str, home: &Path) -> io::Result<Case> {
         }
         "pipeline" => r"printf 'b\na\n' | /usr/bin/sort | /usr/bin/tr a-z A-Z".into(),
         "external" => "/usr/bin/true && ".repeat(4) + "/bin/echo ok",
+        "find-head" => {
+            let mut output = String::new();
+            for i in 0..16 {
+                let dir = format!("modules/pkg{i:02}");
+                fs::create_dir_all(home.join(&dir))?;
+                for file in 0..64 {
+                    let ext = if file % 8 == 0 { "rs" } else { "txt" };
+                    let path = format!("{dir}/item{file:02}.{ext}");
+                    fs::write(home.join(&path), [])?;
+                    if ext == "rs" && i * 8 + file / 8 < 20 {
+                        writeln!(output, "{path}").unwrap();
+                    }
+                }
+            }
+            expected = Some(output.into_bytes());
+            "find modules -name '*.rs' | sort | head -20".into()
+        }
+        "count-loop" | "check-loop" => {
+            let mut output = String::new();
+            for i in 0..16 {
+                let file = format!("{name}-{i}.rs");
+                fs::write(home.join(&file), "fn x() {}\n// comment\n".repeat(128))?;
+                params.push(file.clone());
+                if name == "count-loop" {
+                    output.push_str("     128\n");
+                } else {
+                    writeln!(output, "{file}").unwrap();
+                }
+            }
+            expected = Some(output.into_bytes());
+            if name == "count-loop" {
+                r#"for f in "$@"; do grep -F 'fn ' "$f" | wc -l; done"#
+            } else {
+                r#"for f in "$@"; do
+    n=$(grep -F 'fn ' "$f" | wc -l) || exit 1
+    if [ "$n" -eq 128 ]; then echo "$f"; fi
+done"#
+            }
+            .into()
+        }
         "agent" => "test -f src/main.rs && grep -n 'fn ' src/main.rs | head -n 3 &&
         sed -n '1,8p' src/main.rs && find src -name '*.rs' | sort && wc -l src/main.rs"
             .into(),

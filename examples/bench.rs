@@ -44,7 +44,7 @@ struct Options {
     /// Additional local control binary, selected with --shells compare.
     #[arg(long)]
     compare: Option<PathBuf>,
-    #[arg(long, values=1.., default_fn=default_shells, choices("jbash","mac-bash","gnu-bash","zsh","dash","ksh","compare"))]
+    #[arg(long, values=1.., default_fn=default_shells, choices("jbash","fused","mac-bash","gnu-bash","zsh","dash","ksh","compare"))]
     shells: Vec<String>,
     #[arg(long, values=1.., default="1", default="8", default="16", default="30")]
     sessions: Vec<usize>,
@@ -52,6 +52,7 @@ struct Options {
     #[arg(long, values=1.., default_fn=standard, choices(
         "fresh-home", "warm", "warm-print", "builtins", "parse", "expand", "literals",
         "pipeline", "external", "large", "agent",
+        "find-head", "count-loop", "check-loop",
         "print-128", "print-4096", "print-8192", "print-loop",
         "echo-ready", "print-double", "echo-loop", "noop-loop", "test-loop", "cd-loop", "walk-loop",
         "paths-128", "paths-2048", "pairs-128", "pairs-2048", "pairs-8192",
@@ -106,7 +107,7 @@ impl Options {
                 if shell == "compare" && self.compare.is_none() {
                     return Err("specify --compare PATH");
                 }
-                if matches!(shell.as_str(), "jbash" | "gnu-bash" | "compare") {
+                if matches!(shell.as_str(), "jbash" | "fused" | "gnu-bash" | "compare") {
                     continue;
                 }
                 if name == "distinct-4096" {
@@ -143,7 +144,9 @@ impl Options {
 
     fn path(&self, shell: &str) -> io::Result<PathBuf> {
         Ok(match shell {
-            "jbash" => support::jbash(concat!(env!("CARGO_MANIFEST_DIR"), "/target/release/jbash")),
+            "jbash" | "fused" => {
+                support::jbash(concat!(env!("CARGO_MANIFEST_DIR"), "/target/release/jbash"))
+            }
             "mac-bash" => "/bin/bash".into(),
             "gnu-bash" => self
                 .bash
@@ -177,6 +180,8 @@ async fn prepare(args: &Options, home: &Path) -> io::Result<Vec<Vec<Task>>> {
             let mut cmd = support::shell(path, home);
             if shell == "zsh" {
                 cmd.arg("-f");
+            } else if shell == "fused" {
+                cmd.arg("--fuse");
             }
             cmd.args(&case.args).env("ZDOTDIR", home);
             if name != "first-launch" {

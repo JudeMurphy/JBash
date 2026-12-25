@@ -2,7 +2,8 @@ use brush_core::namedoptions::{ShellOptionDef, ShellOptionKind, options};
 use std::{env, io::IsTerminal, path::PathBuf};
 
 pub const VERSION: &str = concat!("JBash ", env!("CARGO_PKG_VERSION"));
-const USAGE: &str = "Usage: jbash [--noprofile] [--norc | --rcfile FILE] [--posix] [--noediting]
+const USAGE: &str =
+    "Usage: jbash [--noprofile] [--norc | --rcfile FILE] [--posix] [--noediting] [--fuse]
              [-ilseufnxvCB] [-o OPTION] [-O SHOPT] [-c COMMAND | SCRIPT] [ARG ...]";
 
 #[derive(Default)]
@@ -17,6 +18,7 @@ pub struct Args {
     pub no_profile: bool,
     pub no_rc: bool,
     pub no_editing: bool,
+    pub fuse: bool,
     pub rc: Option<PathBuf>,
     pub flags: Vec<(&'static ShellOptionDef, bool)>,
 }
@@ -54,6 +56,7 @@ pub fn parse() -> Result<Option<Args>, String> {
             "--norc" => args.no_rc = true,
             "--noprofile" => args.no_profile = true,
             "--noediting" => args.no_editing = true,
+            "--fuse" => args.fuse = true,
             "--posix" => args.posix = true,
             "--rcfile" | "--init-file" => args.rc = Some(operand()?.into()),
             _ if word.len() > 1 && word.starts_with(['-', '+']) => {
