@@ -152,7 +152,7 @@ async fn invoke<SE: extensions::ShellExtensions, B: Builtin<SE>>(
 }
 
 type FastBuiltin<SE> =
-    fn(&commands::ExecutionContext<'_, SE>, &[CommandArg]) -> Option<std::io::Result<u8>>;
+    fn(&mut commands::ExecutionContext<'_, SE>, &[CommandArg]) -> Option<Result<u8, error::Error>>;
 
 /// Encapsulates a registration for a built-in command.
 #[derive(Clone)]
@@ -214,20 +214,18 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
     /// * `args` - The arguments to the builtin, starting with its name.
     pub fn execute<'a>(
         &self,
-        context: commands::ExecutionContext<'a, SE>,
+        mut context: commands::ExecutionContext<'a, SE>,
         args: Vec<commands::CommandArg>,
-    ) -> BoxFuture<'a, Result<results::ExecutionResult, error::Error>> {
-        if let Some(result) = self.fast.and_then(|check| check(&context, &args)) {
+    ) -> impl Future<Output = Result<results::ExecutionResult, error::Error>> + Send + 'a + use<'a, SE> {
+        use futures::future::Either;
+
+        if let Some(result) = self.fast.and_then(|check| check(&mut context, &args)) {
             let result = result.map(results::ExecutionResult::new).map_err(|err| {
-                error::ErrorKind::BuiltinError(
-                    Box::new(error::Error::from(err)),
-                    context.command_name.clone(),
-                )
-                .into()
+                error::ErrorKind::BuiltinError(Box::new(err), context.command_name).into()
             });
-            return Box::pin(std::future::ready(result));
+            return Either::Left(std::future::ready(result));
         }
-        (self.execute)(context, args)
+        Either::Right((self.execute)(context, args))
     }
 
     /// Returns the builtin's help content of the given type.

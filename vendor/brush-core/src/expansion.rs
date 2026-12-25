@@ -793,6 +793,9 @@ fn simple_word(
     }
     let body = quoted.unwrap_or(word);
     let get = |name: &str| string_parameter(shell, name);
+    if let Some(value) = body.strip_prefix('$').and_then(get) {
+        return Some(value.to_owned());
+    }
     if quoted.is_some() && !body.contains(['"', '`']) {
         // Backslashes before ordinary characters survive double quotes, e.g. printf "%s\n".
         if body.contains('\\') {
@@ -805,9 +808,6 @@ fn simple_word(
         // A single double-quoted field cannot split or expand globs.
         if !body.contains('$') {
             return Some(body.to_owned());
-        }
-        if let Some(name) = body.strip_prefix('$').and_then(|s| get(s)) {
-            return Some(name.to_owned());
         }
         if !body.contains(['#', '%']) {
             return join_fields(shell, body);
@@ -983,7 +983,9 @@ pub(crate) async fn append_word<T: From<String>>(
     word: &str,
     fields: &mut Vec<T>,
 ) -> Result<(), error::Error> {
-    if crate::literal::literal(word.as_bytes()) {
+    // A bracket alone cannot form a character class. This matters for the
+    // ubiquitous [ -f "$path" ] syntax, even when nullglob is enabled.
+    if matches!(word, "[" | "]") || crate::literal::literal(word.as_bytes()) {
         fields.push(word.to_owned().into());
     } else if matches!(word, r#""$@""# | r#""${@}""#) {
         fields.extend(shell.current_shell_args().iter().cloned().map(T::from));

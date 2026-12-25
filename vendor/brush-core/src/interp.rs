@@ -1,7 +1,6 @@
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem};
 use itertools::Itertools;
 use std::borrow::Cow;
-use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -322,7 +321,7 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
         let mut child_params = params.clone();
         child_params.set_fd(OpenFiles::STDIN_FD, openfiles::null()?);
         let task = match spawn_pipeline_processes(pipeline, &mut sub, &child_params).await {
-            Ok(mut stages) => match stages.pop_front() {
+            Ok(stages) => match stages.into_iter().next() {
                 Some(ExecutionSpawnResult::StartedProcess(child)) => jobs::JobTask::External(child),
                 Some(ExecutionSpawnResult::StartedTask(task)) => jobs::JobTask::Internal(task),
                 Some(ExecutionSpawnResult::Completed(result)) =>
@@ -453,7 +452,21 @@ impl Execute for ast::Pipeline {
 
         // Spawn all the processes required for the pipeline, connecting outputs/inputs with pipes
         // as needed.
-        let spawn_results = spawn_pipeline_processes(self, shell, &params).await?;
+        // A single command runs in this shell, without a pipe, job group or
+        // heap-allocated queue. Keep the shared wait and status handling.
+        let (single, stages) = if let [command] = self.seq.as_slice() {
+            let context = PipelineExecutionContext {
+                shell: commands::ShellForCommand::ParentShell(shell),
+                process_group_id: None,
+            };
+            let result = command
+                .execute_in_pipeline(context, params.as_ref().clone())
+                .await?;
+            (Some(result), Vec::new())
+        } else {
+            (None, spawn_pipeline_processes(self, shell, &params).await?)
+        };
+        let spawn_results = single.into_iter().chain(stages);
 
         // Wait for the processes. This also has a side effect of updating pipeline status.
         let mut result =
@@ -547,11 +560,11 @@ async fn spawn_pipeline_processes(
     pipeline: &ast::Pipeline,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
-) -> Result<VecDeque<ExecutionSpawnResult>, error::Error> {
+) -> Result<Vec<ExecutionSpawnResult>, error::Error> {
     let pipeline_len = pipeline.seq.len();
     let mut pipe_readers = vec![];
     let mut pipe_writers = vec![];
-    let mut spawn_results = VecDeque::new();
+    let mut spawn_results = Vec::with_capacity(pipeline_len);
     let mut process_group_id: Option<i32> = None;
 
     // Create pipes to use between commands, but only bother doing so if there's more than one
@@ -645,7 +658,7 @@ async fn spawn_pipeline_processes(
             }
         }
 
-        spawn_results.push_back(spawn_result);
+        spawn_results.push(spawn_result);
     }
 
     Ok(spawn_results)
@@ -653,7 +666,7 @@ async fn spawn_pipeline_processes(
 
 async fn wait_for_pipeline_processes_and_update_status(
     pipeline: &ast::Pipeline,
-    mut process_spawn_results: VecDeque<ExecutionSpawnResult>,
+    process_spawn_results: impl Iterator<Item = ExecutionSpawnResult> + Send,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
@@ -664,11 +677,11 @@ async fn wait_for_pipeline_processes_and_update_status(
     // Clear our the pipeline status so we can start filling it out.
     shell.last_pipeline_statuses_mut().clear();
 
-    while let Some(child) = process_spawn_results.pop_front() {
-        let wait_result = if !stopped_children.is_empty() {
-            child.poll().await?
-        } else {
-            child.wait().await?
+    for child in process_spawn_results {
+        let wait_result = match child {
+            ExecutionSpawnResult::Completed(result) => ExecutionWaitResult::Completed(result),
+            child if !stopped_children.is_empty() => child.poll().await?,
+            child => child.wait().await?,
         };
 
         match wait_result {
@@ -1298,19 +1311,35 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
     ) -> Result<ExecutionSpawnResult, error::Error> {
         let prefix_iter = self.prefix.as_ref().map(|s| s.0.iter()).unwrap_or_default();
         let suffix_iter = self.suffix.as_ref().map(|s| s.0.iter()).unwrap_or_default();
-        let cmd_name_items = self
-            .word_or_name
-            .as_ref()
-            .map(|won| CommandPrefixOrSuffixItem::Word(won.clone()));
-
         let mut assignments = vec![];
         let mut args: Vec<CommandArg> =
-            Vec::with_capacity(cmd_name_items.iter().len() + suffix_iter.len());
+            Vec::with_capacity(self.word_or_name.iter().len() + suffix_iter.len());
         let mut command_takes_assignments = false;
 
         // Capture the status change count before expansion, so we can detect
         // if expansion (e.g., command substitution) set an exit status.
         let status_change_count_before_expansion = context.shell.last_exit_status_change_count();
+
+        // In the ordinary case the command name is already its final word.
+        // Avoid cloning the AST and re-expanding the literal. Aliases and
+        // prefix redirections or assignments follow the original order below.
+        let cmd_name_items = match self.word_or_name.as_ref() {
+            Some(word)
+                if self.prefix.is_none()
+                    && !context.shell.options().expand_aliases
+                    && (word.value == "[" || crate::literal::literal(word.value.as_bytes())) =>
+            {
+                args.push(CommandArg::String(word.value.clone()));
+                command_takes_assignments = context.shell.builtins().get(&word.value).is_some_and(
+                    |r| {
+                        r.is_enabled()
+                            && r.declaration_role() == builtins::DeclarationRole::Utility
+                    },
+                );
+                None
+            }
+            other => other.cloned().map(CommandPrefixOrSuffixItem::Word),
+        };
 
         for item in prefix_iter.chain(cmd_name_items.iter()).chain(suffix_iter) {
             match item {

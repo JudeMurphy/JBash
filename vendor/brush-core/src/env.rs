@@ -363,7 +363,7 @@ impl ShellEnvironment {
     /// * `updater` - A function to call to update the variable after assigning the value.
     /// * `lookup_policy` - The policy to use when looking up the variable.
     /// * `scope_if_creating` - The scope to create the variable in if it doesn't already exist.
-    pub fn update_or_add<N: Into<String>>(
+    pub fn update_or_add<N: AsRef<str> + Into<String>>(
         &mut self,
         name: N,
         value: variables::ShellValueLiteral,
@@ -371,10 +371,8 @@ impl ShellEnvironment {
         lookup_policy: EnvironmentLookup,
         scope_if_creating: EnvironmentScope,
     ) -> Result<(), error::Error> {
-        let name = name.into();
-
         let auto_export = self.export_variables_on_modification;
-        if let Some(var) = self.get_mut_using_policy(&name, lookup_policy) {
+        if let Some(var) = self.get_mut_using_policy(name.as_ref(), lookup_policy) {
             var.assign(value, false)?;
             if auto_export {
                 var.export();
@@ -539,13 +537,9 @@ impl ShellVariableMap {
 
 /// Checks if the given name is a valid variable name.
 pub fn valid_variable_name(s: &str) -> bool {
-    let mut cs = s.chars();
-    match cs.next() {
-        Some(c) if c.is_ascii_alphabetic() || c == '_' => {
-            cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
-        }
-        Some(_) | None => false,
-    }
+    let mut bytes = s.bytes();
+    matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z' | b'_'))
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 #[cfg(test)]

@@ -68,7 +68,7 @@ fn run(args: cli::Args) -> Result<u8> {
         match text.trim_matches([' ', '\t', '\n']) {
             "" | ":" | "true" => return Ok(0),
             "false" => return Ok(1),
-            command if command.starts_with("printf ") => {
+            command if command.starts_with("printf ") || command.starts_with("echo ") => {
                 if let Some(result) = printf::standalone(command, &args.params) {
                     return match result {
                         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(141),
@@ -148,7 +148,38 @@ async fn execute(mut args: cli::Args) -> Result<u8> {
         }
     }
     if let Some(builtin) = shell.builtins_mut().get_mut("printf") {
-        builtin.set_fast(printf::strings);
+        builtin.set_fast(|ctx, args| printf::strings(ctx, args).map(|r| r.map_err(Into::into)));
+    }
+    if let Some(builtin) = shell.builtins_mut().get_mut("echo") {
+        builtin.set_fast(|ctx, args| printf::echo(ctx, args).map(|r| r.map_err(Into::into)));
+    }
+    if let Some(builtin) = shell.builtins_mut().get_mut("cd") {
+        builtin.set_fast(|ctx, args| {
+            use brush_core::CommandArg::String as Word;
+            let [Word(name), Word(path)] = args else {
+                return None;
+            };
+            if name != "cd"
+                || path.is_empty()
+                || path.starts_with('-')
+                || ctx
+                    .shell
+                    .options()
+                    .do_not_resolve_symlinks_when_changing_dir
+                || ctx.shell.env().is_set("CDPATH")
+            {
+                return None;
+            }
+            // Use the shell's logical cd, including metadata, PWD and OLDPWD.
+            Some(ctx.shell.set_working_dir(path).map(|()| 0))
+        });
+    }
+    for name in [":", "true", "false"] {
+        if let Some(builtin) = shell.builtins_mut().get_mut(name) {
+            builtin.set_fast(|context, args| {
+                (args.len() == 1).then_some(Ok(u8::from(context.command_name == "false")))
+            });
+        }
     }
     for (option, value) in &args.flags {
         option.set(shell.options_mut(), *value);

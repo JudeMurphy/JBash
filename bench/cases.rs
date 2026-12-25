@@ -44,6 +44,10 @@ pub fn prepare(name: &str, home: &Path) -> io::Result<Case> {
     let script = match name {
         "fresh-home" | "warm" | "first-launch" => ":".to_owned(),
         "warm-print" => "printf ready".into(),
+        "echo-ready" => {
+            expected = Some(b"ready\n".to_vec());
+            "echo ready".into()
+        }
         "builtins" => r#"i=0; while [ "$i" -lt 100 ]; do :; i=$((i+1)); done; echo "$i""#.into(),
         "parse" | "large" => {
             args.clear();
@@ -64,19 +68,71 @@ pub fn prepare(name: &str, home: &Path) -> io::Result<Case> {
         "agent" => "test -f src/main.rs && grep -n 'fn ' src/main.rs | head -n 3 &&
         sed -n '1,8p' src/main.rs && find src -name '*.rs' | sort && wc -l src/main.rs"
             .into(),
-        "print-128" | "print-4096" | "print-8192" | "print-loop" => {
-            let looped = name == "print-loop";
-            let n = if looped { 1024 } else { size() };
-            params.extend((0..n).map(|i| format!("src/mod_{i:04}/test.rs")));
-            if looped {
-                r#"for p in "$@"; do printf '%s\n' "$p"; done"#
+        "echo-loop" | "noop-loop" | "test-loop" => {
+            params.extend((0..1024).map(|i| format!("src/module {i:04}/test.rs")));
+            if name == "echo-loop" {
+                expected = Some((params.join("\n") + "\n").into_bytes());
+                r#"for p in "$@"; do echo "$p"; done"#
             } else {
-                r#"printf '%s\n' "$@" "#
+                expected = Some(b"src/module 1023/test.rs\n".to_vec());
+                if name == "noop-loop" {
+                    r#"for p in "$@"; do :; done; printf '%s\n' "$p""#
+                } else {
+                    r#"for p in "$@"; do test -n "$p" || exit 1; done; printf '%s\n' "$p""#
+                }
+            }
+            .into()
+        }
+        "cd-loop" => {
+            params.resize(128, "src".into());
+            expected = Some(b"src\n".repeat(128));
+            r#"for d in "$@"; do
+    cd "$d" || exit 1
+    printf '%s\n' "${PWD##*/}"
+    cd .. || exit 1
+done
+test -f src/main.rs"#
+                .into()
+        }
+        "walk-loop" => {
+            params.extend(
+                ["main.rs", "missing file.rs", "", "."]
+                    .repeat(256)
+                    .into_iter()
+                    .map(str::to_owned),
+            );
+            expected = Some(b"src/main.rs\n".repeat(256));
+            r#"root=src
+cd "$root" || exit 1
+for f in "$@"; do
+    if test -n "$f" && [ -f "$f" ]; then printf '%s/%s\n' "$root" "$f"; fi
+done
+cd .. && test -f src/main.rs"#
+                .into()
+        }
+        "print-128" | "print-4096" | "print-8192" | "print-loop" | "print-double" => {
+            let n = match name {
+                "print-loop" => 1024,
+                "print-double" => 128,
+                _ => size(),
+            };
+            params.extend((0..n).map(|i| format!("src/mod_{i:04}/test.rs")));
+            expected = Some((params.join("\n") + "\n").into_bytes());
+            match name {
+                "print-loop" => r#"for p in "$@"; do printf '%s\n' "$p"; done"#,
+                "print-double" => r#"printf "%s\n" "$@" "#,
+                _ => r#"printf '%s\n' "$@" "#,
             }
             .into()
         }
         "paths-128" | "paths-2048" => {
             params.extend((0..size()).map(|i| format!("module_{i:04}")));
+            expected = Some(
+                params
+                    .iter()
+                    .flat_map(|s| format!("src/app/{s}.rs\n").into_bytes())
+                    .collect(),
+            );
             r#"root="src/app"; ext=rs; for p in "$@"; do echo "$root/$p.$ext"; done"#.into()
         }
         "pairs-128" | "pairs-2048" | "pairs-8192" => {
@@ -194,6 +250,7 @@ done"#
             }
         }
         "file-tests" => {
+            expected = Some(b"src/main.rs\nlarge.sh\n".repeat(256));
             params.extend(
                 ["src/main.rs", "src/absent", "src", "large.sh"]
                     .repeat(256)

@@ -58,15 +58,42 @@ fn malformed_input_and_invalid_cli_are_diagnosed() {
 }
 
 #[test]
-fn standalone_printf_reports_broken_pipes() {
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_jbash"))
-        .env_clear()
-        .args(["-c", "printf '%s\\n' \"$@\"", "test", "data"])
-        .stdout(writer)
-        .output()
-        .unwrap();
-    assert_eq!(result.status.code(), Some(141));
-    assert!(result.stderr.is_empty());
+fn standalone_printing_reports_broken_pipes() {
+    for script in [
+        r#"printf '%s\n' "$@""#,
+        r#"printf "%s\n" "$@""#,
+        "echo ready",
+    ] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_jbash"))
+            .env_clear()
+            .args(["-c", script, "test", "data"])
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(141), "{script}");
+        assert!(result.stderr.is_empty());
+    }
+}
+
+#[test]
+fn short_and_long_records_keep_their_suffix() {
+    for len in [0, 1, 510, 511, 512, 513, 8192] {
+        let value = "x".repeat(len);
+        for (script, suffix) in [
+            (r#"echo "$1""#, "\n"),
+            (r#"printf "%s\n" "$@""#, "\n"),
+            (r#"printf '%s\0' "$@""#, "\0"),
+            (r#"printf "%s" "$1""#, ""),
+        ] {
+            let result = std::process::Command::new(env!("CARGO_BIN_EXE_jbash"))
+                .env_clear()
+                .args(["-c", script, "test", &value])
+                .output()
+                .unwrap();
+            assert!(result.status.success() && result.stderr.is_empty());
+            assert_eq!(result.stdout, format!("{value}{suffix}").as_bytes());
+        }
+    }
 }

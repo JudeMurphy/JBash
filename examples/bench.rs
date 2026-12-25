@@ -35,6 +35,9 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 #[derive(Args)]
 struct Options {
+    /// Report aggregate wall and CPU time across measured batches.
+    #[arg(long)]
+    resources: bool,
     /// GNU Bash executable (defaults to target/oracle/bash53).
     #[arg(long)]
     bash: Option<PathBuf>,
@@ -50,6 +53,7 @@ struct Options {
         "fresh-home", "warm", "warm-print", "builtins", "parse", "expand", "literals",
         "pipeline", "external", "large", "agent",
         "print-128", "print-4096", "print-8192", "print-loop",
+        "echo-ready", "print-double", "echo-loop", "noop-loop", "test-loop", "cd-loop", "walk-loop",
         "paths-128", "paths-2048", "pairs-128", "pairs-2048", "pairs-8192",
         "names-small", "names", "names-large", "log-small", "log-medium", "log", "log-large",
         "case-128", "case-2048", "case-8192", "file-tests",
@@ -338,6 +342,7 @@ struct Stats {
     cpu: Vec<f64>,
     rss: Vec<f64>,
     rates: Vec<f64>,
+    elapsed: Duration,
 }
 
 fn median_p95(values: &mut [f64]) -> (f64, f64) {
@@ -353,6 +358,7 @@ impl Stats {
     fn add(&mut self, rows: &[Sample]) {
         let first = rows.iter().map(|s| s.start).min().unwrap();
         let last = rows.iter().map(|s| s.end).max().unwrap();
+        self.elapsed += last - first;
         self.rates
             .push(rows.len() as f64 / (last - first).as_secs_f64());
         for row in rows {
@@ -361,7 +367,12 @@ impl Stats {
             self.rss.push(row.rss);
         }
     }
-    fn report(&mut self, shell: &str, name: &str, n: usize) -> io::Result<()> {
+    fn resources(&self) -> (f64, f64, f64) {
+        let seconds = self.elapsed.as_secs_f64();
+        let cpu = self.cpu.iter().sum::<f64>() / 1000.;
+        (seconds, cpu, cpu / seconds)
+    }
+    fn report(&mut self, shell: &str, name: &str, n: usize, resources: bool) -> io::Result<()> {
         let mut out = io::stdout().lock();
         write!(
             out,
@@ -369,6 +380,10 @@ impl Stats {
             self.rates.len(),
             self.wall.len()
         )?;
+        if resources {
+            let (wall, cpu, cores) = self.resources();
+            return writeln!(out, ",{wall:.6},{cpu:.6},{cores:.4}");
+        }
         for values in [&mut self.wall, &mut self.cpu, &mut self.rss] {
             let (median, p95) = median_p95(values);
             write!(out, ",{median:.4},{p95:.4}")?;
@@ -390,9 +405,14 @@ fn shuffle(order: &mut [usize], rng: &mut Seed) {
 
 fn measure(args: &Options, tasks: &[Vec<Task>]) -> io::Result<()> {
     let mut rng = Seed::new(42);
+    let metrics = if args.resources {
+        "wall_seconds,cpu_seconds,busy_cores"
+    } else {
+        "median_ms,p95_ms,median_cpu_ms,p95_cpu_ms,median_rss_mib,p95_rss_mib,peak_rss_mib,sessions_per_sec"
+    };
     writeln!(
         io::stdout(),
-        "shell,case,sessions,batches,samples,median_ms,p95_ms,median_cpu_ms,p95_cpu_ms,median_rss_mib,p95_rss_mib,peak_rss_mib,sessions_per_sec"
+        "shell,case,sessions,batches,samples,{metrics}"
     )?;
     thread::scope(|scope| {
         let (send, recv) = mpsc::channel();
@@ -452,7 +472,7 @@ fn measure(args: &Options, tasks: &[Vec<Task>]) -> io::Result<()> {
                     }
                 }
                 for (shell, result) in args.shells.iter().zip(&mut stats) {
-                    result.report(shell, name, n)?;
+                    result.report(shell, name, n, args.resources)?;
                 }
             }
         }
@@ -538,6 +558,41 @@ mod tests {
         stats.add(&[sample(2, 3), sample(0, 4)]);
         assert_eq!(stats.rates, [400.]);
         assert_eq!(median_p95(&mut stats.wall), (3.5, 4.));
+        assert_eq!(stats.resources(), (0.005, 0.002, 0.4));
+        stats.add(&[sample(6, 5), sample(7, 4)]);
+        assert_eq!(stats.resources(), (0.01, 0.004, 0.4));
+        assert_eq!(median_p95(&mut stats.wall), (4., 5.));
+    }
+
+    #[tokio::test]
+    async fn portable_builtins_match_generated_output_in_system_shells() {
+        let args = Options::parse_from([
+            "--cases",
+            "echo-ready",
+            "print-double",
+            "echo-loop",
+            "noop-loop",
+            "test-loop",
+            "cd-loop",
+            "walk-loop",
+            "print-loop",
+            "file-tests",
+            "paths-2048",
+            "--shells",
+            "mac-bash",
+            "dash",
+            "zsh",
+            "ksh",
+        ])
+        .unwrap();
+        let dir = support::TempDir::new().unwrap();
+        for name in &args.cases {
+            assert!(cases::prepare(name, dir.path()).unwrap().expected.is_some());
+        }
+        assert_eq!(
+            prepare(&args, dir.path()).await.unwrap().len(),
+            args.cases.len()
+        );
     }
 
     #[tokio::test]

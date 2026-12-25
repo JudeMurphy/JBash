@@ -48,7 +48,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
         self.env.update_or_add(
             "OLDPWD",
-            variables::ShellValueLiteral::Scalar(oldpwd.to_string_lossy().to_string()),
+            variables::ShellValueLiteral::Scalar(
+                oldpwd
+                    .into_os_string()
+                    .into_string()
+                    .unwrap_or_else(|s| s.to_string_lossy().into_owned()),
+            ),
             |_| Ok(()),
             EnvironmentLookup::Anywhere,
             EnvironmentScope::Global,

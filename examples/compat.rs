@@ -186,7 +186,7 @@ fn fixed() -> Vec<Case> {
         },
     ]);
     cases.push(trim_combinations());
-    assert_eq!(cases.len(), 262);
+    assert_eq!(cases.len(), 274);
     cases
 }
 

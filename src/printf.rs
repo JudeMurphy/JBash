@@ -1,6 +1,19 @@
 use brush_core::{CommandArg, ExecutionContext};
 use std::io::{self, Write};
 
+// The unflagged, single-argument form can reuse printf's literal writer.
+// Flags, escapes and additional fields still use echo's own argument parser.
+pub fn echo(context: &ExecutionContext<'_>, args: &[CommandArg]) -> Option<io::Result<u8>> {
+    use CommandArg::String as Word;
+    let [Word(name), Word(value)] = args else {
+        return None;
+    };
+    if name != "echo" || value.starts_with('-') || value.contains('\\') {
+        return None;
+    }
+    emit(context.stdout(), "%s\\n", std::iter::once(value.as_str()))
+}
+
 // Arguments have already gone through expansion and builtin resolution.
 // Decide before writing so unsupported formats can use the regular parser.
 pub fn strings(context: &ExecutionContext<'_>, args: &[CommandArg]) -> Option<io::Result<u8>> {
@@ -19,29 +32,45 @@ pub fn strings(context: &ExecutionContext<'_>, args: &[CommandArg]) -> Option<io
 }
 
 // Called only for a standalone -c with no startup files, imported functions or options.
-// Accept a bare literal, or one single-quoted format followed by exactly "$@".
+// Accept a bare literal, or one inert quoted format followed by exactly "$@".
 // Reject concatenated quotes, substitutions and redirections before any I/O.
 pub fn standalone(text: &str, args: &[String]) -> Option<io::Result<u8>> {
-    let rest = text
-        .strip_prefix("printf ")?
-        .trim_start_matches([' ', '\t']);
+    let (command, rest) = text.split_once(' ')?;
+    let rest = rest.trim_start_matches([' ', '\t']);
+    if !matches!(command, "echo" | "printf") {
+        return None;
+    }
     if !rest.is_empty()
         && !rest.starts_with('-')
         && rest
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-+./:".contains(&b))
     {
-        let mut out = io::stdout().lock();
-        return Some(
-            out.write_all(rest.as_bytes())
-                .and_then(|_| out.flush())
-                .map(|_| 0),
-        );
+        let fmt = if command == "echo" { "%s\n" } else { "%s" };
+        return emit(io::stdout().lock(), fmt, std::iter::once(rest));
     }
-    let fmt = rest.strip_prefix('\'')?.strip_suffix("' \"$@\"")?;
-    if fmt.contains('\'') {
+    if command != "printf" {
         return None;
     }
+    let format = rest.strip_suffix(" \"$@\"")?;
+    let fmt = if let Some(fmt) = format.strip_prefix('\'') {
+        let fmt = fmt.strip_suffix('\'')?;
+        if fmt.contains('\'') {
+            return None;
+        }
+        fmt
+    } else {
+        // Only accept formats whose bytes cannot change inside double quotes.
+        let fmt = format.strip_prefix('"')?.strip_suffix('"')?;
+        if fmt.contains(['"', '$', '`'])
+            || fmt.contains("\\\\")
+            || fmt.contains("\\\n")
+            || fmt.ends_with('\\')
+        {
+            return None;
+        }
+        fmt
+    };
     emit(io::stdout().lock(), fmt, args.iter().map(String::as_str))
 }
 
@@ -60,10 +89,17 @@ fn emit<'a>(
     };
     Some((|| {
         if values.len() <= 1 {
-            if let Some(value) = values.next() {
-                out.write_all(value.as_bytes())?;
+            let value = values.next().unwrap_or_default().as_bytes();
+            // One write for a short record, even with redirected stdout.
+            if value.len() < 512 && !suffix.is_empty() {
+                let mut line = [0; 512];
+                line[..value.len()].copy_from_slice(value);
+                line[value.len()] = suffix[0];
+                out.write_all(&line[..=value.len()])?;
+            } else {
+                out.write_all(value)?;
+                out.write_all(suffix)?;
             }
-            out.write_all(suffix)?;
         } else {
             let mut buf = io::BufWriter::new(&mut out);
             for value in values {

@@ -342,7 +342,12 @@ fn format_command_args(args: &[CommandArg]) -> String {
         if i > 0 {
             result.push(' ');
         }
-        let _ = write!(result, "{arg}");
+        match arg {
+            CommandArg::String(word) => result.push_str(word),
+            CommandArg::Assignment(_) => {
+                let _ = write!(result, "{arg}");
+            }
+        }
     }
 
     result
@@ -477,7 +482,10 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     /// Extracts the owned string representation of the last argument of a
     /// command, suitable for recording into `$_`.
     fn take_last_arg(args: &[CommandArg]) -> Option<String> {
-        args.last().map(ToString::to_string)
+        args.last().map(|arg| match arg {
+            CommandArg::String(word) => word.clone(),
+            CommandArg::Assignment(_) => arg.to_string(),
+        })
     }
 
     async fn execute_via_builtin(
