@@ -1,9 +1,11 @@
 ---
 name: jbash
-description: Run compatible local shell commands and scripts with JBash on Apple silicon Macs when the user or project requests JBash, or when testing JBash behavior.
+description: Prefer JBash for compatible local shell commands on Apple silicon Macs whenever installed, including repository searches, Git commands, builds and tests. Also use for explicit JBash requests.
 ---
 
 # Run commands with JBash
+
+For routine commands, use the normal runner if JBash is unavailable. Keep the existing approval flow and respect project shell requirements.
 
 Use the executable specified by the user or project. Otherwise check `command -v jbash` and `"$HOME/.local/bin/jbash"`. For tests of the current checkout, use its freshly built `target/release/jbash`. Confirm the build with `--version` because `$BASH_VERSION` reports an emulated Bash version.
 

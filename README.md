@@ -49,13 +49,19 @@ JBash normally inherits its environment. Noninteractive startup can run `BASH_EN
 
 ## Agent skill
 
-The [JBash skill](.agents/skills/jbash/SKILL.md) shows coding agents how to find JBash, pass arguments through a fixed shell and preserve a script’s chosen interpreter. It works with the [user installation](#optional-user-installation) or a local release build.
+The [JBash skill](.agents/skills/jbash/SKILL.md) tells coding agents to prefer JBash for compatible local commands on Apple silicon Macs. It preserves explicit interpreters and falls back to the usual shell when JBash is unavailable.
 
-In Codex, open this checkout and try the following prompt.
+This checkout includes the skill. To make it available across projects, run the following command with Python 3 and Codex’s built-in skill installer.
 
-> Use $jbash to print the JBash version and list the tracked Rust files under src.
+```sh
+python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" --repo JudeMurphy/JBash --path .agents/skills/jbash
+```
 
-To use the skill in another project, copy the entire `.agents/skills/jbash/` directory into that project’s `.agents/skills/` directory. The skill contains instructions only. It leaves your default shell unchanged.
+The installer adds the skill to your Codex skills directory and stops if it already exists. [Install the JBash executable](#optional-user-installation) separately. Your login shell stays unchanged.
+
+Codex can select the skill automatically. To request it explicitly, try this prompt in a Git checkout.
+
+> Use $jbash to print the JBash version and list the tracked files.
 
 ## What runs today
 
