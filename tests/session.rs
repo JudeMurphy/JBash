@@ -130,6 +130,57 @@ async fn reject_before_side_effects_resync_and_isolate_protocol() {
 }
 
 #[tokio::test]
+async fn positional_or_malformed_frames_never_execute() {
+    let home = TempDir::new().unwrap();
+    let input = r#"[1,"touch bad"]
+{"id":2,"plan":[{"argv":["/usr/bin/touch","bad"]},[["/bin/echo","bad"]]]}
+{"id":3,"plan":[{"argv":["/bin/echo","bad"],"argv":["/usr/bin/touch","bad"]}]}
+{"id":4,"script":"touch bad"} trailing
+{"id":5,"script":"touch bad"
+{"id":6,"script":"touch bad\u0000"}
+{"id":7,"script":"printf ok"}
+"#;
+    let data = rows(run(&mut session(home.path()), input).await.unwrap(), 0);
+    assert_eq!(data.len(), 7);
+    for row in &data[..6] {
+        assert_eq!(row["status"], 2, "{row}");
+    }
+    assert_eq!(data[6]["stdout"], "ok");
+    assert!(!home.path().join("bad").exists());
+}
+
+#[tokio::test]
+async fn frame_limits_reject_bytes_and_recover_without_losing_status() {
+    use tokio::io::AsyncWriteExt;
+    let home = TempDir::new().unwrap();
+    let mut input = Vec::new();
+    for (width, script) in [
+        (65536, "false"),
+        (65537, "touch bad"),
+        (131072, "touch bad"),
+    ] {
+        let start = input.len();
+        serde_json::to_writer(&mut input, &json!({"id":width, "script":script})).unwrap();
+        input.resize(start + width - 1, b' ');
+        input.push(b'\n');
+    }
+    input.extend_from_slice(b"{\"id\":4,\"script\":\"touch bad #\xff\"}\n");
+    input.extend_from_slice(b"{\"id\":5,\"script\":\"echo $?\"}\n");
+    input.extend_from_slice(b"{\"id\":6,\"script\":\"touch bad\"}");
+    let mut child = session(home.path()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&input).await.unwrap();
+    let data = rows(support::finish(child, 5).await.unwrap(), 0);
+    assert_eq!(data.len(), 6);
+    assert_eq!(data[0]["status"], 1);
+    for i in [1, 2, 3, 5] {
+        assert_eq!(data[i]["status"], 2);
+        assert_eq!(data[i]["id"], Value::Null);
+    }
+    assert_eq!(data[4]["stdout"], "1\n");
+    assert!(!home.path().join("bad").exists());
+}
+
+#[tokio::test]
 async fn explicit_closures_match_bash_for_external_commands() {
     let home = TempDir::new().unwrap();
     fs::write(home.path().join("README.md"), "line\n").unwrap();
@@ -167,6 +218,59 @@ async fn explicit_closures_match_bash_for_external_commands() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn concurrent_streams_stay_ordered_under_descriptor_pressure() {
+    use nix::sys::resource::{Resource, setrlimit};
+    use tokio::io::AsyncWriteExt;
+    let home = TempDir::new().unwrap();
+    let payload = "Xλ".repeat(6147);
+    fs::write(home.path().join("fixture"), &payload).unwrap();
+    let agents = std::env::var("JBASH_STRESS_AGENTS")
+        .map(|s| s.parse::<usize>().unwrap().clamp(30, 100))
+        .unwrap_or(30);
+    let payload = &payload;
+    let dir = home.path();
+    let sessions = (0..agents).map(|id| async move {
+        let mut cmd = session(dir);
+        // SAFETY: only the test child receives this reduced limit before exec.
+        unsafe {
+            cmd.pre_exec(|| setrlimit(Resource::RLIMIT_NOFILE, 64, 64).map_err(Into::into));
+        }
+        let mut child = cmd.spawn().unwrap();
+        let mut request = String::new();
+        for n in 0..20 {
+            let script = format!(
+                "printf O{id}.{n}; printf E{id}.{n} >&2; /bin/cat fixture; \
+                 printf M; /bin/cat fixture >&2; printf Z; printf X >&2"
+            );
+            request.push_str(&format!("{}\n", json!({"id":n,"script":script})));
+        }
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(request.as_bytes()).await.unwrap();
+        drop(input);
+        let output = support::finish(child, 30).await.unwrap();
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        let mut lines = output.stdout.split(|b| *b == b'\n');
+        for n in 0..20 {
+            let row: Value = serde_json::from_slice(lines.next().unwrap()).unwrap();
+            assert_eq!(row["id"], n);
+            assert_eq!(row["status"], 0);
+            assert!(
+                row["stdout"] == format!("O{id}.{n}{payload}MZ"),
+                "stdout mismatch in agent {id}, request {n}"
+            );
+            assert!(
+                row["stderr"] == format!("E{id}.{n}{payload}X"),
+                "stderr mismatch in agent {id}, request {n}"
+            );
+        }
+        assert!(lines.next().unwrap().is_empty());
+        assert!(lines.next().is_none());
+    });
+    futures::future::join_all(sessions).await;
 }
 
 #[tokio::test]

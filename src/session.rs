@@ -7,11 +7,14 @@ use brush_core::{
     openfiles::{OpenFile, Stream},
 };
 use futures::{StreamExt, stream::FuturesUnordered};
-use serde::Deserialize;
+use serde::{
+    Deserialize,
+    de::{MapAccess, Visitor, value::MapAccessDeserializer},
+};
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, BufWriter, Read, Write},
     os::{
         fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
         unix::process::ExitStatusExt,
@@ -28,6 +31,26 @@ use tokio::{process::Command, task::JoinHandle};
 const FRAME: usize = 64 << 10;
 const CAP: usize = 128 << 10;
 
+// Serde also accepts positional arrays for named structs. Require JSON objects
+// on the wire without converting to Value (which would lose duplicate keys).
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Fields<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Fields<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        d.deserialize_map(Fields(std::marker::PhantomData))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -35,7 +58,7 @@ struct Request {
     #[serde(default, deserialize_with = "nonnull")]
     script: Option<String>,
     #[serde(default, deserialize_with = "nonnull")]
-    plan: Option<Vec<Step>>,
+    plan: Option<Vec<Object<Step>>>,
     #[serde(default, deserialize_with = "nonnull")]
     reads: Option<Vec<Vec<String>>>,
 }
@@ -285,9 +308,9 @@ async fn child(shell: &Shell, step: &Step) -> io::Result<Value> {
 }
 
 // Explicit edges only. Validate the entire plan before the first possible effect.
-async fn plan(shell: &Shell, steps: &[Step], width: usize) -> Value {
+async fn plan(shell: &Shell, steps: &[Object<Step>], width: usize) -> Value {
     if !(1..=32).contains(&steps.len())
-        || steps.iter().enumerate().any(|(i, step)| {
+        || steps.iter().enumerate().any(|(i, Object(step))| {
             !step
                 .argv
                 .first()
@@ -304,7 +327,7 @@ async fn plan(shell: &Shell, steps: &[Step], width: usize) -> Value {
     let mut started = vec![false; steps.len()];
     let mut running = FuturesUnordered::new();
     loop {
-        for (i, step) in steps.iter().enumerate() {
+        for (i, Object(step)) in steps.iter().enumerate() {
             if running.len() >= width {
                 break;
             }
@@ -343,7 +366,12 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
     // Reserve the host pipes with CLOEXEC. Commands and direct /dev/stdin
     // opens must not consume another frame, or print onto the wire.
     let mut input = BufReader::new(File::from(io::stdin().as_fd().try_clone_to_owned()?));
-    let mut output = File::from(io::stdout().as_fd().try_clone_to_owned()?);
+    // A large plan with control bytes can expand sixfold during JSON escaping.
+    // Buffer small responses in one write and stream large ones in bounded chunks.
+    let mut output = BufWriter::with_capacity(
+        FRAME,
+        File::from(io::stdout().as_fd().try_clone_to_owned()?),
+    );
     nix::unistd::dup2_stdin(File::open("/dev/null")?)?;
     nix::unistd::dup2_stdout(io::stderr())?;
     if let Some(exec) = shell.builtins_mut().get_mut("exec") {
@@ -359,7 +387,6 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
         });
     }
     let mut frame = Vec::new();
-    let mut wire = Vec::new();
     loop {
         frame.clear();
         let size = input
@@ -380,12 +407,12 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
             result
         } else if size > FRAME || !frame.ends_with(b"\n") {
             failed("expected a newline-terminated JSON request up to 64 KiB")
-        } else if let Ok(Request {
+        } else if let Ok(Object(Request {
             id,
             script: code,
             plan: steps,
             reads,
-        }) = serde_json::from_slice(&frame)
+        })) = serde_json::from_slice(&frame)
         {
             // Floating-point JSON numbers include out-of-range integers that
             // may already have rounded. Never acknowledge or act on those IDs.
@@ -417,13 +444,9 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
         if row.get("id").is_none() {
             row["id"] = Value::Null;
         }
-        wire.clear();
-        serde_json::to_writer(&mut wire, &row)?;
-        wire.push(b'\n');
-        output.write_all(&wire)?;
-        if wire.capacity() > 1 << 20 {
-            wire = Vec::new();
-        }
+        serde_json::to_writer(&mut output, &row)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
         if exit {
             return Ok(shell.last_exit_status());
         }

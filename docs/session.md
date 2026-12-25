@@ -8,7 +8,7 @@ Launch from the trusted project root with a controlled environment. Keep `BASH_E
 
 Send one newline-terminated UTF-8 JSON object at a time. The 64 KiB limit includes the newline. Provide an `id` and exactly one operation. Use a string ID for portability. JBash also accepts signed or unsigned 64-bit integers. Fractional, exponent and out-of-range numbers are rejected before execution with status 2 and a null ID.
 
-Read the full response line before the next request. Preserve the process stderr stream for startup and transport failures. A malformed frame returns status 2, usually with a null ID. Treat a broken connection as an unknown outcome and inspect effects before retrying.
+Use named JSON objects for both requests and plan steps. Positional arrays, duplicate fields, invalid UTF-8 and incomplete frames fail before execution. A malformed frame returns status 2, usually with a null ID. Read the full response line before the next request. Preserve the process stderr stream for startup and transport failures. Treat a broken connection as an unknown outcome and inspect effects before retrying.
 
 ```sh
 target/universal/jbash --session --jobs 2 <<'JSON'
@@ -67,3 +67,25 @@ cargo run --release --locked --example session_bench -- /trusted/dist
 ```
 
 The optional absolute directory argument runs additional single-line reads with the trusted `libjcore.dylib` and `jutils-agent` alongside the script tests. Omit it for scripts only. Run from the JBash root with the same checkout and a quiet machine. The [Rust driver](../examples/session_bench.rs) verifies each response, keeps one request outstanding per agent and rotates the order of the compared modes. It runs one warmup and five measured batches of 16 requests per agent at 1, 8, 16, 30 and 100 agents, using OS caches. Fresh processes receive one request each. Persistent processes start and stop once per batch per agent. Times include startup and shutdown. First latency includes launch, subsequent p95 includes shutdown for the last request. CPU and peak child RSS come from Darwin wait4. CPU per request excludes the driver. Average cores divide child CPU time by wall time. RSS is the largest individual child, excluding the driver and other concurrent processes.
+
+### Stream integrity and memory
+
+The [concurrency regression](../tests/session.rs) starts 30 independent shells by default. At 100 it checks 2,000 replies and 4,000 external child launches. Each shell runs with a 64-descriptor limit. The test compares both output streams byte for byte across alternating builtin and external writes, with distinct per-agent markers. The framing tests also cover the exact 64 KiB request boundary and recovery after oversized or invalid input.
+
+```sh
+JBASH="$PWD/target/universal/jbash" JBASH_STRESS_AGENTS=100 \
+  cargo test --locked --test session concurrent_streams
+```
+
+An output stress case uses 32 jobs returning 128 KiB of zero bytes each. JSON escaping expands the response to over 24 MiB. Streaming through a 64 KiB buffer reduced median peak RSS by **66.4%** to **12.66 MiB** on the M4 MacBook Air running macOS 26.6.2. We measured [five paired runs](../bench/results/session-memory.csv) with macOS `/usr/bin/time -l`, running the universal build at `f6c504e` first in each pair and checking both response digests separately. This case measures a large single response. Ordinary small replies need less memory.
+
+To reproduce the memory check, use `jq` to create the same frame and compare the reported maximum resident set sizes in bytes. The response SHA-256 for both builds was `093a4386cc339c883bd29cdaa3890196e424a22e35825d25944ec098396c4425`.
+
+```sh
+jq -nc '{id:101,plan:[range(0;32)|{argv:["/usr/bin/head","-c","131072","/dev/zero"]}]}' \
+  > target/plan-large.jsonl
+for run in 1 2 3 4 5; do
+  /usr/bin/time -l target/universal/jbash --session < target/plan-large.jsonl > /dev/null
+done
+target/universal/jbash --session < target/plan-large.jsonl | shasum -a 256
+```

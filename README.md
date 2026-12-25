@@ -59,7 +59,7 @@ Run a trusted script with `target/release/jbash path/to/script.sh arg1 arg2`. Us
 
 ### Keep an agent shell open
 
-Use `--session` when a trusted runner needs the same directory, functions or variables across several approved requests. At 30 agents, [reusing a shell](#persistent-agent-throughput) handled **11.85×** as many four-file checks per second as launching JBash for each request.
+Use `--session` when a trusted runner needs the same directory, functions or variables across several approved requests. At 30 agents, [reusing a shell](#persistent-agent-throughput) handled **11.67×** as many four-file checks per second as launching JBash for each request.
 
 ```sh
 target/universal/jbash --session --jobs 2 <<'JSON'
@@ -180,17 +180,19 @@ Times are medians in milliseconds, including process startup. Each speedup divid
 
 ### Persistent agent throughput
 
-Each agent checked four project files and printed their basenames 16 times, waiting for each response. The table gives completed requests per second, including shell startup and teardown. Persistent JBash uses JSON frames with separate output, status and diagnostics. Persistent macOS Bash and Dash stream the same script through `-s` with fixed, known output lengths. Dash led this test at 5 of the five concurrency levels.
+Each agent checked four project files and printed their basenames 16 times, waiting for each response. The table gives completed requests per second, including shell startup and teardown. Persistent JBash uses JSON frames with separate output, status and diagnostics. Persistent macOS Bash and Dash stream the same script through `-s` with fixed, known output lengths. Dash led at every concurrency level.
 
 | Agents | JBash `--session` | JBash `-c` | Reuse gain | Persistent macOS Bash | Persistent Dash |
 |---:|---:|---:|---:|---:|---:|
-| 1 | 4,591 | 422 | 10.89× | 5,550 | 11,809 |
-| 8 | 22,703 | 2,190 | 10.37× | 22,289 | 47,889 |
-| 16 | 25,916 | 2,332 | 11.11× | 24,147 | 57,938 |
-| 30 | 27,056 | 2,283 | 11.85× | 24,714 | 60,474 |
-| 100 | 25,913 | 2,136 | 12.13× | 26,235 | 56,379 |
+| 1 | 4,438 | 404 | 10.98× | 5,474 | 11,578 |
+| 8 | 21,966 | 2,072 | 10.60× | 21,585 | 44,944 |
+| 16 | 21,122 | 2,234 | 9.45× | 23,090 | 52,842 |
+| 30 | 26,137 | 2,240 | 11.67× | 25,278 | 59,005 |
+| 100 | 25,534 | 2,129 | 11.99× | 25,433 | 58,013 |
 
-At 30 agents, the median first JBash response took 10.64 ms and subsequent p95 was 0.77 ms. For separate one-line reads of `src/main.rs`, JBash with JCore reached 25,354 requests/s. A fresh `jutils-agent` per request reached 3,819/s and a persistent one reached 42,595/s. Prefer the dedicated worker for read-only workloads.
+At 30 agents, the median first JBash response took 11.03 ms and subsequent p95 was 0.80 ms. For separate one-line reads of `src/main.rs`, JBash with JCore reached 25,343 requests/s. A fresh `jutils-agent` per request reached 3,795/s and a persistent one reached 42,861/s. Prefer the dedicated worker for read-only workloads.
+
+The [100-agent stress test](docs/session.md#stream-integrity-and-memory) checked 2,000 replies and 4,000 external commands under a 64-descriptor limit per shell. A separate 32-job output test used **12.66 MiB** median peak RSS with a byte-identical response, down **66.4%** with bounded serialization.
 
 [Full data with CPU and peak RSS](bench/results/sessions.csv) · [Reproduction and methodology](docs/session.md#verification). These are local command rates on the M4. They exclude model and network latency. The other tables measure separate workloads with fresh processes.
 
