@@ -1,14 +1,19 @@
-# JBash
+<h1 align="center">
+  <img src="docs/images/jbash.webp" width="100%" alt="JBash — Rust shell for macOS by Jude Murphy">
+</h1>
 
-**A Rust shell for Apple Silicon and Intel Macs. One universal executable, no Rosetta required.**
+<p align="center">
+  <a href="#quick-start">Get started</a> ·
+  <a href="#agent-skill">Agent skill</a> ·
+  <a href="#m4-benchmarks">Benchmarks</a> ·
+  <a href="#verify">Verify</a>
+</p>
 
-JBash runs Bash-style scripts, interactive terminals and parallel coding-agent sessions. It parses and executes commands itself. GNU Bash serves as a test oracle.
+**JBash is a Rust shell for Intel and Apple Silicon Macs.** Run Bash-style scripts, use JBash interactively in [JTerm](#use-jbash-in-jterm) or give each coding agent its own shell session.
 
-On an M4 MacBook Air, JBash ran **128 searches across 32,768 log lines in 7.68 ms**. That’s **25.78×** as fast as Ksh, the quickest rival on this test, and **1.30×** the previous JBash speed. Filtering 8,192 paths ran **4.12×** as fast as the previous build. Ksh won that task and Dash led on startup. [Compare all 31 workloads](#m4-benchmarks).
+On an M4 MacBook Air, JBash ran **128 searches across 32,768 log lines in 7.68 ms**. That’s **25.78×** as fast as Ksh, the quickest rival on this test, and **1.30×** the previous JBash speed. [Compare all 31 workloads](#m4-benchmarks).
 
-**Experimental.** Try it alongside Bash. [Known differences](docs/compatibility.md) include job control, startup files, some builtins and expansion edge cases.
-
-[Quick start](#quick-start) · [Agent skill](#agent-skill) · [Tested features](#what-runs-today) · [M4 benchmarks](#m4-benchmarks) · [Installation](#optional-user-installation) · [JTerm](#use-jbash-in-jterm) · [Verify](#verify)
+**Experimental.** Try it alongside Bash. Check [tested features](#what-runs-today) and [known differences](docs/compatibility.md) before relying on it for a script.
 
 ## Quick start
 
@@ -37,7 +42,7 @@ printf '%s\n' 'echo "$1"' | target/release/jbash -s -- hello
 # hello
 ```
 
-Run a trusted script with `target/release/jbash path/to/script.sh arg1 arg2`. Use `-n` to check syntax without executing the script. Invoking a script directly still uses the interpreter named in its shebang.
+Run a trusted script with `target/release/jbash path/to/script.sh arg1 arg2`. Use `-n` to check syntax without executing the script. Scripts launched directly still use the interpreter named in their shebang. You can also [link JBash into `~/.local/bin`](#optional-user-installation).
 
 ### Try an interactive session
 
@@ -93,7 +98,9 @@ Both the universal build and the scalar scanner build matched GNU Bash 5.3.20 in
 
 ## M4 benchmarks
 
-**Filtering 8,192 source paths fell from 69.15 ms to 16.80 ms.** JBash now matches simple `case` patterns such as `src/*.rs` without compiling a regular expression. It also searches ordinary quoted variables in place. [508890d](https://github.com/JudeMurphy/JBash/commit/508890d) is the baseline throughout.
+![Single-session path filtering on an M4. Compared with 508890d, JBash ran 1.37× as fast with 128 paths, 3.14× with 2,048 paths and 4.12× with 8,192 paths.](docs/images/paths.svg)
+
+**Filtering 8,192 source paths took 16.80 ms, down from 69.15 ms.** Ksh won this task and Dash led on startup. JBash now matches simple `case` patterns such as `src/*.rs` without compiling a regular expression. It also searches ordinary quoted variables in place. [508890d](https://github.com/JudeMurphy/JBash/commit/508890d) is the baseline throughout.
 
 ### Single session
 
@@ -197,7 +204,7 @@ python3 bench/run.py --compare "$old/target/universal/jbash" \
 
 ## Inside JBash
 
-The interpreter embeds a patched [Brush core](vendor/brush-core), the [Brush](https://github.com/reubeno/brush) parser and builtins, and a VT terminal editor.
+JBash parses and executes commands itself. GNU Bash serves as a test oracle. The interpreter embeds a patched [Brush core](vendor/brush-core), the [Brush](https://github.com/reubeno/brush) parser and builtins, and a VT terminal editor.
 
 - **Rust SIMD.** The [literal scanner](vendor/brush-core/src/literal.rs) uses NEON on Apple Silicon and checks for SSSE3 on Intel. Short inputs and unsupported CPUs take a scalar path. Use `--features rust-scan` to force scalar scanning.
 - **Strings and paths.** [Simple printf formats](src/printf.rs) stream repeated string fields and separators through a bounded buffer after builtin lookup and redirection. A whole quoted `"$@"` preserves the original argument boundaries directly. The [expander](vendor/brush-core/src/expansion.rs) joins ordinary variables inside double quotes, reads positional arguments and trims literal prefixes or suffixes without building a pattern. Complex quoting, arrays, dynamic variables and side effects use the general expander.
@@ -262,3 +269,12 @@ cargo build --locked --release
 ```
 
 See the [previous benchmark notes](docs/performance.md) and [project history](docs/handoff.md) for the original M4 build.
+
+---
+
+<p align="center">
+  <a href="https://github.com/JudeMurphy">Jude Murphy</a> &nbsp; / &nbsp;
+  <a href="https://github.com/JudeMurphy/JTerm">JTerm</a> ·
+  <strong>JBash</strong> ·
+  <a href="https://github.com/JudeMurphy/JUtils">JUtils</a>
+</p>
