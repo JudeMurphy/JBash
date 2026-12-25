@@ -413,59 +413,31 @@ impl ShellVariable {
         let treat_as_int = self.is_treated_as_integer();
         let value = self.convert_value_str_for_assignment(value);
 
-        match &mut self.value {
+        let slot = match &mut self.value {
             ShellValue::IndexedArray(arr) => {
                 let key = get_key_for_indexed_array(arr, array_index.as_str())?;
-
-                if append {
-                    let existing_value = arr.get(&key).map_or("", |v| v.as_str());
-
-                    let mut new_value;
-                    if treat_as_int {
-                        new_value = existing_value
-                            .parse::<i64>()
-                            .unwrap_or(0)
-                            .wrapping_add(value.parse::<i64>().unwrap_or(0))
-                            .to_string();
-                    } else {
-                        new_value = existing_value.to_owned();
-                        new_value.push_str(value.as_str());
-                    }
-
-                    arr.insert(key, new_value);
-                } else {
-                    arr.insert(key, value);
-                }
-
-                Ok(())
+                arr.entry(key).or_default()
             }
-            ShellValue::AssociativeArray(arr) => {
-                if append {
-                    let existing_value = arr.get(array_index.as_str()).map_or("", |v| v.as_str());
-
-                    let mut new_value;
-                    if treat_as_int {
-                        new_value = existing_value
-                            .parse::<i64>()
-                            .unwrap_or(0)
-                            .wrapping_add(value.parse::<i64>().unwrap_or(0))
-                            .to_string();
-                    } else {
-                        new_value = existing_value.to_owned();
-                        new_value.push_str(value.as_str());
-                    }
-
-                    arr.insert(array_index, new_value.clone());
-                } else {
-                    arr.insert(array_index, value);
-                }
-                Ok(())
-            }
+            ShellValue::AssociativeArray(arr) => arr.entry(array_index).or_default(),
             _ => {
                 tracing::error!("assigning to index {array_index} of {:?}", self.value);
-                error::unimp("assigning to index of non-array variable")
+                return error::unimp("assigning to index of non-array variable");
             }
+        };
+
+        if !append {
+            *slot = value;
+        } else if treat_as_int {
+            *slot = slot
+                .parse::<i64>()
+                .unwrap_or(0)
+                .wrapping_add(value.parse::<i64>().unwrap_or(0))
+                .to_string();
+        } else {
+            // Reuse capacity across += operations instead of recopying the entire prefix.
+            slot.push_str(&value);
         }
+        Ok(())
     }
 
     fn convert_value_literal_for_assignment(&self, value: ShellValueLiteral) -> ShellValueLiteral {

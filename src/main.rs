@@ -63,11 +63,19 @@ fn run(args: cli::Args) -> Result<u8> {
             plain = false;
         }
     }
-    // Terminal status-only commands have no observable shell state to construct.
+    // Standalone commands with no observable shell state can skip interpreter setup.
     if plain && let Some(text) = args.command.as_deref() {
         match text.trim_matches([' ', '\t', '\n']) {
             "" | ":" | "true" => return Ok(0),
             "false" => return Ok(1),
+            command if command.starts_with("printf ") => {
+                if let Some(result) = printf::standalone(command, &args.params) {
+                    return match result {
+                        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(141),
+                        other => Ok(other?),
+                    };
+                }
+            }
             _ => (),
         }
     }

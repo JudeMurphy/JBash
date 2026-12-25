@@ -46,6 +46,10 @@ def cases():
         'literal-backslash': r"""x=yes; printf '%s\n' "\n" "\w\q" "\\n" "\$x" "\n$x" "a\"b" "x\
 y"; printf "%s\n" "one" "two" """,
         'pipeline-errexit': r"""set -e; ! false; false && echo skip; false || echo or; if false; then echo bad; fi; true && false; echo bad""",
+        'append-index': """a=([7]=c); a[2]+=a; a[2]+=b; a[-1]+=é; a[9]+=''; printf '<%s>' "${a[@]}"; a[7]=d; echo "${a[7]}" """,
+        'append-assoc': """declare -A h; k='two words'; h[$k]+=a; h[$k]+=β; h[file]=old; h[file]+=1; printf '%s:%s' "${h[$k]}" "${h[file]}" """,
+        'append-number': """declare -ai n; n[2]+=7; n[-1]+=-5; declare -Ai h; h[key]=17; h[key]+=3; echo "${n[2]}:${h[key]}" """,
+        'append-empty': """v=(); v[2]+=x; v[2]+="${v[2]}"; v[9]=''; v[9]+=z; printf '%s' "${v[@]}" """,
         'case-path': r"""for p in a.rs b.c sub/c.py a..b x 'x y'; do case "$p" in *.rs|*.c) echo source;; sub/*) echo dir;; *..*) echo dots;; *) echo other;; esac; done""",
         'case-overlap': r"""for v in aba abba src/file.rs src/a/b.rs src/.rs src/a.py; do case "$v" in ab*ba) echo both;; src/*.rs) echo rust;; src/*.[ph]*) echo other;; *) echo fallback;; esac; done""",
         'case-dynamic': r"""x='a[b]*?'; t='[b]*'; case "$x" in *"$t"*) echo yes;; esac; case "$x" in "$t"*) echo no;; esac; echo $?""",
@@ -182,6 +186,15 @@ y"; printf "%s\n" "one" "two" """,
     }
     for label, code in commands.items():
         yield label, ['-c', code, 'test', 'a b', '', 'c'], '', {}, {}
+    for i, fmt in enumerate(['%s', '%s\\n', '%s\\0', '%s\\t', '<%s:%s>\\n', '%d', '%%:%s', '%s\\\\n']):
+        for count in (0, 1, 3):
+            args = ['7', '8', '9'] if fmt == '%d' else ['a b*', '', 'é$(echo nope)']
+            yield f'print-{i}-{count}', ['-c', f""" printf '{fmt}' "$@" """, 's', *args[:count]], '', {}, {}
+    yield 'bare-print', ['-c', 'printf ready'], '', {}, {}
+    yield 'print-init', ['-c', 'printf ready'], '', {'init': 'printf(){ echo function; }\n'}, {'BASH_ENV':'./init'}
+    yield 'print-redirect', ['-c', 'printf ready >log'], '', {}, {}
+    yield 'print-quoted', ['-c', """printf 'a%s' 'x' '%s' "$@" """, 't', 'ok'], '', {}, {}
+    yield 'append-blocks', ['-c', 'declare -A a; for p in "$@"; do a[key]+="$p"; done; printf "%s" "${a[key]}"', 'test', *(['x' * 1024] * 256)], '', {}, {}
     yield 'read-large', ['-c', 'v=$(<report); printf "%s" "$v"'], '', {'report': 'src/é\r\n' * 32768}, {}
     yield 'pipe-large', ['-c', 'v=$(cat <report); printf "%s" "$v"'], '', {'report': 'a' * 262144}, {}
     yield 'stdin', ['-s', '--', 'one two'], 'echo "$1"\nif true; then\n echo yes\nfi\nexit 5\n', {}, {}

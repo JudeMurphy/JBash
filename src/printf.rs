@@ -11,28 +11,64 @@ pub fn strings(context: &ExecutionContext<'_>, args: &[CommandArg]) -> Option<io
     if name != "printf" || values.iter().any(|v| !matches!(v, Word(_))) {
         return None;
     }
-    let suffix: &[u8] = match fmt.as_str() {
+    let words = values.iter().map(|v| match v {
+        Word(s) => s.as_str(),
+        _ => unreachable!(),
+    });
+    emit(context.stdout(), fmt, words)
+}
+
+// Called only for a standalone -c with no startup files, imported functions or options.
+// Accept a bare literal, or one single-quoted format followed by exactly "$@".
+// Reject concatenated quotes, substitutions and redirections before any I/O.
+pub fn standalone(text: &str, args: &[String]) -> Option<io::Result<u8>> {
+    let rest = text
+        .strip_prefix("printf ")?
+        .trim_start_matches([' ', '\t']);
+    if !rest.is_empty()
+        && !rest.starts_with('-')
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-+./:".contains(&b))
+    {
+        let mut out = io::stdout().lock();
+        return Some(
+            out.write_all(rest.as_bytes())
+                .and_then(|_| out.flush())
+                .map(|_| 0),
+        );
+    }
+    let fmt = rest.strip_prefix('\'')?.strip_suffix("' \"$@\"")?;
+    if fmt.contains('\'') {
+        return None;
+    }
+    emit(io::stdout().lock(), fmt, args.iter().map(String::as_str))
+}
+
+fn emit<'a>(
+    mut out: impl Write,
+    fmt: &str,
+    mut values: impl ExactSizeIterator<Item = &'a str>,
+) -> Option<io::Result<u8>> {
+    let suffix: &[u8] = match fmt {
         "%s" => b"",
         "%s\\n" | "%s\n" => b"\n",
         "%s\\0" => b"\0",
         "%s\\t" => b"\t",
         "%s " => b" ",
-        _ => return repeated(context, fmt, values),
+        _ => return repeated(out, fmt, values),
     };
-    let mut out = context.stdout();
     Some((|| {
         if values.len() <= 1 {
-            if let Some(Word(value)) = values.first() {
+            if let Some(value) = values.next() {
                 out.write_all(value.as_bytes())?;
             }
             out.write_all(suffix)?;
         } else {
             let mut buf = io::BufWriter::new(&mut out);
             for value in values {
-                if let Word(s) = value {
-                    buf.write_all(s.as_bytes())?;
-                    buf.write_all(suffix)?;
-                }
+                buf.write_all(value.as_bytes())?;
+                buf.write_all(suffix)?;
             }
             buf.flush()?;
         }
@@ -42,10 +78,10 @@ pub fn strings(context: &ExecutionContext<'_>, args: &[CommandArg]) -> Option<io
 }
 
 // Only literal fragments and %s. Validate the entire format before any output.
-fn repeated(
-    context: &ExecutionContext<'_>,
+fn repeated<'a>(
+    output: impl Write,
     fmt: &str,
-    values: &[CommandArg],
+    mut values: impl ExactSizeIterator<Item = &'a str>,
 ) -> Option<io::Result<u8>> {
     if fmt.starts_with('-') {
         return None;
@@ -65,13 +101,12 @@ fn repeated(
     {
         return None;
     }
-    let mut values = values.iter();
     Some((|| {
-        let mut out = io::BufWriter::new(context.stdout());
+        let mut out = io::BufWriter::new(output);
         loop {
             out.write_all(first.as_bytes())?;
             for literal in parts.clone() {
-                if let Some(CommandArg::String(value)) = values.next() {
+                if let Some(value) = values.next() {
                     out.write_all(value.as_bytes())?;
                 }
                 out.write_all(literal.as_bytes())?;

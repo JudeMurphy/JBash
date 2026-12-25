@@ -56,3 +56,17 @@ fn malformed_input_and_invalid_cli_are_diagnosed() {
         assert!(output.stdout.is_empty() && !output.stderr.is_empty());
     }
 }
+
+#[test]
+fn standalone_printf_reports_broken_pipes() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_jbash"))
+        .env_clear()
+        .args(["-c", "printf '%s\\n' \"$@\"", "test", "data"])
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(141));
+    assert!(result.stderr.is_empty());
+}

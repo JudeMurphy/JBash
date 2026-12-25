@@ -83,6 +83,15 @@ for name in URIS:
 for name in MANIFESTS:
     CASES[name] = ['-c', r'''paths=$(<"$1"); printf '%s\n' "${paths//src/lib}"''', 'test', name]
 CASES['read-large'] = ['-c', r'''data=$(<report); printf '%s\n' "$data"''']
+# Assemble a report in a single bucket. Use one copy of the input block in argv.
+APPENDS = {}
+for kind, decl, index in [('indexed', 'a=()', '1'), ('assoc', 'declare -A a', 'unit')]:
+    for n in (128, 1024, 4096, 8192):
+        name = f'append-{kind}-{n}'
+        APPENDS[name] = n
+        CASES[name] = ['-c', decl + '; p=$1; shift; for x in "$@"; do a[' + index +
+                       ']+="$p"; done; printf "%s" "${a[' + index + ']}"',
+                       'test', 'x' * 1024, *(['1'] * n)]
 CASES['first-launch'] = ['-c', ':']
 CASES['long-words'] = ['-c', 'for x in ' + 'x '*256 + '; do : ' + ('a'*4096+' ')*4 + '; done']
 RECORD = struct.Struct('!QQddQi')
@@ -143,7 +152,9 @@ def measure(args, home):
     ids = {}
     expected = {}
     for case in args.cases:
-        if case in PATH_LISTS:
+        if case in APPENDS:
+            expected[case] = b'x' * (1024 * APPENDS[case])
+        elif case in PATH_LISTS:
             paths = [f'src/workspace/project{i:04d}/tests/model_test_{i:04d}.rs'
                      for i in range(PATH_LISTS[case])]
             Path(case).write_text(''.join(path + '\n' for path in paths))
@@ -251,6 +262,8 @@ if __name__ == '__main__':
         SHELLS['compare'] = args.compare.resolve()
     if 'compare' in args.shells and not args.compare:
         parser.error('specify --compare PATH')
+    if set(args.cases) & APPENDS.keys() and set(args.shells).difference(['jbash', 'gnu-bash', 'compare']):
+        parser.error('array assembly requires Bash with associative arrays')
     if set(args.cases) & (URIS.keys() | MANIFESTS.keys() | {'read-large'}):
         if set(args.shells).difference(['jbash', 'gnu-bash', 'mac-bash', 'compare']):
             parser.error('file expansion cases require Bash-compatible shells')
