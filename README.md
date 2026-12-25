@@ -11,7 +11,7 @@
 
 **JBash is a Rust shell for Intel and Apple Silicon Macs.** Run Bash-style scripts, use JBash interactively in [JTerm](#use-jbash-in-jterm) or give each coding agent its own shell session.
 
-On an M4 MacBook Air, JBash ran a standalone `printf ready` in **1.61 ms** and the agent script in **6.93 ms**. It assembled and printed an 8 MiB report in **12.18 ms** in an array stress test. [See all 39 workloads](#m4-benchmarks).
+On an M4 MacBook Air, JBash printed 8,192 paths in **2.52 ms**. That’s **4.48× the speed of GNU Bash** and **1.13× the speed of Ksh**, the closest competitor on this task. [Compare six shells](#single-session) or [see all 39 workloads](#m4-benchmarks).
 
 **Experimental.** Try it alongside Bash. Check [tested features](#what-runs-today) and [known differences](docs/compatibility.md) before relying on it for a script.
 
@@ -101,13 +101,13 @@ Both the universal build and the scalar scanner build matched GNU Bash 5.3.20 in
 
 The universal JBash binary ran natively on a 10-core M4 MacBook Air with 24 GiB of memory and macOS 26.6.2 (25G83) on December 25, 2026. The competing shells were macOS Bash 3.2.57, GNU Bash 5.3.20, Zsh 5.9, system Dash and Ksh 93u+ 2012-08-01.
 
-Times are medians in milliseconds, including process startup. Ratios divide the fastest competing shell’s time by JBash’s time on the same workload. Below 1× means JBash took longer.
+Times are medians in milliseconds, including process startup. Each speedup divides the named shell’s time by JBash’s time for the same task. Below 1× means the named shell finished first.
 
 ### Single session
 
-![Median time on Apple M4 for JBash and the fastest competing shell to print a literal, 8,192 paths or 4,096 pairs.](docs/images/printing.svg)
+![JBash speedups against five shells on Apple M4. Searching 32,768 log lines took macOS Bash 69.46×, GNU Bash 89.27×, Zsh 98.86×, Dash 98.12× and Ksh 24.81× as long as JBash. Dash and Ksh beat JBash on a single literal and on 4,096 pairs.](docs/images/shells.svg)
 
-JBash took **2.52 ms** to print 8,192 paths in one call. Ksh took 2.86 ms. For a single literal, Dash led at 0.92 ms to JBash’s 1.61 ms.
+For 128 searches across 32,768 log lines, JBash took **7.97 ms**. Ksh, the fastest competitor, took **197.71 ms**. Dash led on a single literal at 0.92 ms to JBash’s 1.61 ms. The chart shows all five competitors. The single-session and parallel tables use the fastest competitor for each workload and session count.
 
 <details>
 <summary>All 31 single-session workloads</summary>
