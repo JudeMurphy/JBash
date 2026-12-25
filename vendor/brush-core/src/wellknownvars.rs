@@ -503,7 +503,7 @@ pub(crate) fn init_well_known_vars(
         if !shell.env().is_set("PS1") {
             shell
                 .env_mut()
-                .set_global("PS1", ShellVariable::new(r"\s-\v\$ "))?;
+                .set_global("PS1", ShellVariable::new(r"\s-\v ${PWD}\$ "))?;
         }
 
         if !shell.env().is_set("PS2") {

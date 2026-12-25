@@ -113,6 +113,16 @@ impl Terminal {
 }
 
 #[tokio::test]
+async fn default_prompt_tracks_directory() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    fs::create_dir(tmp.path().join("my project"))?;
+    let mut t = Terminal::open(tmp.path())?;
+    t.until(tmp.path().as_os_str().as_bytes())?;
+    t.master.write_all(b"cd 'my project'\r")?;
+    t.until(tmp.path().join("my project").as_os_str().as_bytes())
+}
+
+#[tokio::test]
 async fn terminal() -> io::Result<()> {
     let tmp = TempDir::new()?;
     let home = tmp.path();
