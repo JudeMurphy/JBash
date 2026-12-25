@@ -1,0 +1,5 @@
+shell,case,sessions,batches,samples,median_ms,p95_ms,median_cpu_ms,p95_cpu_ms,median_rss_mib,p95_rss_mib,peak_rss_mib,sessions_per_sec
+jbash,literals,1,101,101,2.6165,3.1264,1.704,1.972,5.25,5.2969,5.3281,382.19
+compare,literals,1,101,101,2.6423,3.0835,1.707,1.966,5.2188,5.25,5.2656,378.45
+jbash,expand,1,101,101,3.2007,3.5647,2.304,2.398,6.6562,6.6875,6.6875,312.43
+compare,expand,1,101,101,3.2301,3.6343,2.305,2.432,6.6562,6.7344,6.75,309.59

@@ -1,0 +1,25 @@
+[package]
+name = "jbash"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "An experimental Bash-compatible shell for Apple M4 Macs"
+
+[features]
+rust-scan = ["brush-core/rust-scan"]
+
+[dependencies]
+brush-winnow-args-adapter = "0.1"
+winnow-args = { version = "0.6", default-features = false, features = ["derive", "help-text"] }
+futures = "0.3"
+brush-core = "0.6.0"
+brush-builtins = "0.3.0"
+brush-interactive = { version = "0.5.0", default-features = false, features = ["vt", "minimal"] }
+nix = { version = "0.31", features = ["user"] }
+tokio = { version = "1", features = ["rt", "signal"] }
+
+[profile.release]
+strip = "debuginfo"
+
+[patch.crates-io]
+brush-core = { path = "vendor/brush-core" }

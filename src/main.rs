@@ -1,0 +1,233 @@
+mod cli;
+mod wait;
+
+use brush_builtins::{BuiltinSet, ShellBuilderExt};
+use brush_core::{ErrorKind, ProfileLoadBehavior, RcLoadBehavior, Shell};
+use brush_interactive::{InteractiveShell, MinimalInputBackend, ShellRef, VtInputBackend};
+use std::{
+    env,
+    io::{self, IsTerminal},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn main() -> ExitCode {
+    // Never evaluate startup code or import functions with elevated credentials.
+    if nix::unistd::getuid() != nix::unistd::geteuid()
+        || nix::unistd::getgid() != nix::unistd::getegid()
+    {
+        eprintln!("jbash: refusing mismatched real and effective IDs");
+        return ExitCode::FAILURE;
+    }
+    let args = match cli::parse() {
+        Ok(Some(args)) => args,
+        Ok(None) => return ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("jbash: {e}");
+            return 2.into();
+        }
+    };
+    match run(args) {
+        Ok(code) => code.into(),
+        Err(err) => {
+            eprintln!("jbash: {err}");
+            if let Some(ErrorKind::FailedSourcingFile(_, cause)) =
+                err.downcast_ref::<brush_core::Error>().map(|e| e.kind())
+            {
+                return if cause.kind() == io::ErrorKind::NotFound {
+                    127
+                } else {
+                    126
+                }
+                .into();
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: cli::Args) -> Result<u8> {
+    let mut plain = !args.login && !args.interactive && !args.posix && args.flags.is_empty();
+    for (key, value) in env::vars_os() {
+        let key = key.to_str().ok_or("environment must be UTF-8")?;
+        value.to_str().ok_or("environment must be UTF-8")?;
+        if matches!(
+            key,
+            "BASH_ENV" | "ENV" | "SHELLOPTS" | "BASHOPTS" | "POSIXLY_CORRECT"
+        ) || key.starts_with("BASH_FUNC_")
+        {
+            plain = false;
+        }
+    }
+    // Terminal status-only commands have no observable shell state to construct.
+    if plain && let Some(text) = args.command.as_deref() {
+        match text.trim_matches([' ', '\t', '\n']) {
+            "" | ":" | "true" => return Ok(0),
+            "false" => return Ok(1),
+            _ => (),
+        }
+    }
+    if !args.interactive && !args.flags.is_empty() {
+        let mut opts = brush_core::options::RuntimeOptions {
+            posix_mode: args.posix,
+            extended_globbing: true,
+            ..Default::default()
+        };
+        for (flag, value) in &args.flags {
+            flag.set(&mut opts, *value);
+        }
+        if opts.do_not_execute_commands {
+            let mut syntax: Shell = Shell::default();
+            *syntax.options_mut() = opts;
+            let parsed = if let Some(command) = &args.command {
+                syntax.parse(command.as_bytes())
+            } else if let Some(path) = &args.script {
+                let file = std::fs::File::open(path).map_err(|e| {
+                    brush_core::Error::from(ErrorKind::FailedSourcingFile(path.into(), e))
+                })?;
+                syntax.parse(file)
+            } else {
+                syntax.parse(io::stdin().lock())
+            };
+            if let Err(error) = parsed {
+                eprintln!("jbash: {error}");
+                return Ok(2);
+            }
+            return Ok(0);
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(execute(args));
+    runtime.shutdown_background();
+    result
+}
+
+async fn execute(mut args: cli::Args) -> Result<u8> {
+    let stdin = args.script.is_none() && args.command.is_none();
+    let mut shell = Shell::builder()
+        .shell_name(args.name.clone())
+        .shell_version(env!("CARGO_PKG_VERSION").into())
+        .shell_product_display_str(cli::VERSION.into())
+        .command_string_mode(args.command.is_some())
+        .read_commands_from_stdin(stdin)
+        .interactive(args.interactive)
+        .login(args.login)
+        .posix(args.posix)
+        .no_editing(args.no_editing)
+        .profile(ProfileLoadBehavior::Skip)
+        .rc(RcLoadBehavior::Skip)
+        .shell_args(if args.script.is_none() {
+            std::mem::take(&mut args.params)
+        } else {
+            vec![]
+        })
+        .default_builtins(BuiltinSet::BashMode)
+        .builtin(
+            "wait",
+            brush_core::builtins::Registration::of::<wait::Wait>(),
+        )
+        .build()
+        .await?;
+    for (option, value) in &args.flags {
+        option.set(shell.options_mut(), *value);
+    }
+    if let Some(code) = startup(&mut shell, &args).await? {
+        return Ok(code);
+    }
+    if let Some(command) = args.command {
+        return Ok(shell.run_dash_c_command(command).await?.exit_code.into());
+    }
+    if let Some(script) = args.script {
+        return Ok(shell
+            .run_script(script, args.params.into_iter())
+            .await?
+            .exit_code
+            .into());
+    }
+    let shell = ShellRef::new(tokio::sync::Mutex::new(shell));
+    let opts = Default::default();
+    if args.interactive && !args.no_editing && io::stdin().is_terminal() {
+        let mut editor = VtInputBackend::default();
+        InteractiveShell::new(&shell, &mut editor, &opts)?
+            .run_interactively()
+            .await?;
+    } else {
+        InteractiveShell::new(&shell, &mut MinimalInputBackend, &opts)?
+            .run_interactively()
+            .await?;
+    }
+    Ok(shell.lock().await.last_exit_status())
+}
+
+async fn startup(shell: &mut Shell, args: &cli::Args) -> Result<Option<u8>> {
+    let params = shell.default_exec_params();
+    let mut files = Vec::new();
+    let posix = shell.options().posix_mode;
+    if args.login && !args.no_profile {
+        files.push(PathBuf::from("/etc/profile"));
+        if let Some(home) = env::var_os("HOME").map(PathBuf::from)
+            && let Some(profile) = [".bash_profile", ".bash_login", ".profile"]
+                .iter()
+                .map(|name| home.join(name))
+                .find(|p| p.is_file())
+        {
+            files.push(profile);
+        }
+    } else if args.interactive && !args.login && !args.no_rc && !posix {
+        files.extend(
+            args.rc
+                .clone()
+                .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".bashrc"))),
+        );
+    }
+    let env_file = match (args.interactive, posix) {
+        (false, false) => Some("BASH_ENV"),
+        (true, true) => Some("ENV"),
+        _ => None,
+    };
+    for path in files {
+        if source(shell, path).await? {
+            return Ok(Some(shell.last_exit_status()));
+        }
+    }
+    if let Some(value) = env_file
+        .and_then(|name| shell.env_str(name))
+        .filter(|p| !p.is_empty())
+        .map(|p| p.into_owned())
+    {
+        let path = shell.basic_expand_string(&params, value).await?;
+        if source(shell, path.into()).await? {
+            return Ok(Some(shell.last_exit_status()));
+        }
+    }
+    if args.interactive {
+        // History location may have changed in the startup files.
+        shell
+            .load_config(&ProfileLoadBehavior::Skip, &RcLoadBehavior::Skip)
+            .await?;
+    }
+    Ok(None)
+}
+
+async fn source(shell: &mut Shell, path: PathBuf) -> Result<bool> {
+    let mut params = shell.default_exec_params();
+    params.process_group_policy = brush_core::ProcessGroupPolicy::SameProcessGroup;
+    match shell
+        .source_script(path, std::iter::empty::<String>(), &params)
+        .await
+    {
+        Ok(r) if r.is_exit() => {
+            shell.on_exit().await?;
+            Ok(true)
+        }
+        Err(e) if matches!(e.kind(), ErrorKind::FailedSourcingFile(_, io) if io.kind() == io::ErrorKind::NotFound) => {
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
+        _ => Ok(false),
+    }
+}

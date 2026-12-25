@@ -1,0 +1,189 @@
+"""Darwin shell benchmark. All inputs are fixed and run in an isolated directory."""
+import argparse
+import csv
+import math
+import os
+from pathlib import Path
+import random
+import socket
+from statistics import median
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = ROOT / 'target'
+SHELLS = {
+    'jbash': TARGET / 'release/jbash',
+    'mac-bash': Path('/bin/bash'),
+    'gnu-bash': TARGET / 'oracle/bash53',
+    'zsh': Path('/bin/zsh'),
+    'dash': Path('/bin/dash'),
+    'ksh': Path('/bin/ksh'),
+}
+CASES = {
+    'fresh-home': ['-c', ':'],
+    'warm': ['-c', ':'],
+    'warm-print': ['-c', 'printf ready'],
+    'builtins': ['-c', 'i=0; while [ "$i" -lt 100 ]; do :; i=$((i+1)); done; echo "$i"'],
+    'parse': ['-n', 'large.sh'],
+    'expand': ['-c', 'v=alpha/beta; ' + 'printf "%s:%s " "${v#*/}" "${v%/*}"; ' * 48],
+    'literals': ['-c', 'printf "%s" ' + ('src/agent/session/example/repository/subfolder/file.rs ' * 128)],
+    'pipeline': ['-c', "printf 'b\\na\\n' | /usr/bin/sort | /usr/bin/tr a-z A-Z"],
+    'external': ['-c', '/usr/bin/true && ' * 4 + '/bin/echo ok'],
+    'large': ['large.sh'],
+    'agent': ['-c', """test -f src/main.rs && grep -n 'fn ' src/main.rs | head -n 3 &&
+        sed -n '1,8p' src/main.rs && find src -name '*.rs' | sort && wc -l src/main.rs"""],
+}
+STANDARD = list(CASES)
+CASES['first-launch'] = ['-c', ':']
+CASES['long-words'] = ['-c', 'for x in ' + 'x '*256 + '; do : ' + ('a'*4096+' ')*4 + '; done']
+RECORD = struct.Struct('!QQddQi')
+
+
+def worker(channel, tasks, env):
+    null = os.open('/dev/null', os.O_RDWR)
+    actions = [(os.POSIX_SPAWN_DUP2, null, fd) for fd in range(3)]
+    while True:
+        request = channel.recv(1)
+        if not request:
+            break
+        path, argv, case = tasks[request[0]]
+        child_env = env
+        if case == 'fresh-home':
+            child_env = dict(env, HOME=str(Path.cwd() / 'fresh'), ZDOTDIR=str(Path.cwd() / 'fresh'))
+        start = time.monotonic_ns()
+        pid = os.posix_spawn(path, argv, child_env, file_actions=actions)
+        _, status, usage = os.wait4(pid, 0)
+        end = time.monotonic_ns()
+        channel.sendall(RECORD.pack(start, end, usage.ru_utime, usage.ru_stime,
+                                    usage.ru_maxrss, status))
+
+
+def batch(lanes, task):
+    for channel in lanes:
+        channel.sendall(bytes([task]))
+    rows = [RECORD.unpack(c.recv(RECORD.size, socket.MSG_WAITALL)) for c in lanes]
+    if any(row[-1] for row in rows):
+        raise RuntimeError(f'task {task} failed: {rows}')
+    return rows
+
+
+def p95(values):
+    return sorted(values)[math.ceil(len(values) * .95) - 1]
+
+
+def report(writer, key, batches):
+    shell, case, n = key
+    samples = [row for group in batches for row in group]
+    wall = [(r[1]-r[0])/1e6 for r in samples]
+    cpu = [(r[2]+r[3])*1000 for r in samples]
+    rss = [r[4]/1048576 for r in samples]
+    rates = [n*1e9/(max(r[1] for r in group)-min(r[0] for r in group)) for group in batches]
+    writer.writerow([shell, case, n, len(batches), len(samples),
+                     *[round(num, 4) for metric in (wall, cpu, rss)
+                       for num in (median(metric), p95(metric))],
+                     round(max(rss), 4), round(median(rates), 2)])
+
+
+def measure(args, home):
+    env = dict(HOME=str(home), TMPDIR=str(home), PWD=str(home), PATH='/usr/bin:/bin',
+               LC_ALL='C', TERM='dumb', ZDOTDIR=str(home))
+    Path('large.sh').write_text('value=x\n' + 'value="${value}y"\n: "$value"\n' * 256 + 'echo "${#value}"\n')
+    Path('src').mkdir()
+    Path('src/main.rs').write_text('fn main() {}\nfn test() {}\n' * 32)
+    tasks = []
+    ids = {}
+    expected = {}
+    for name in args.shells:
+        path = SHELLS[name]
+        for case in args.cases:
+            flags = (['-f'] if name == 'zsh' else []) + CASES[case]
+            if case != 'first-launch':
+                p = subprocess.run([path, *flags], env=env, capture_output=True, timeout=10)
+                if p.returncode or p.stderr or p.stdout != expected.setdefault(case, p.stdout):
+                    raise RuntimeError(f'{name}/{case} preflight failed: {p.returncode}, {p.stderr[:150]!r}, {p.stdout[:100]!r}')
+            exe = path
+            ids[name, case] = len(tasks)
+            tasks.append((str(exe), [str(exe)] + flags, case))
+    lanes, workers = [], []
+    writer = csv.writer(sys.stdout, lineterminator='\n')
+    writer.writerow('shell case sessions batches samples median_ms p95_ms median_cpu_ms p95_cpu_ms median_rss_mib p95_rss_mib peak_rss_mib sessions_per_sec'.split())
+    sys.stdout.flush()
+    rng = random.Random(42)
+    try:
+        for _ in range(max(args.sessions)):
+            parent, child = socket.socketpair()
+            pid = os.fork()
+            if pid == 0:
+                parent.close()
+                for c in lanes:
+                    c.close()
+                try:
+                    worker(child, tasks, env)
+                except BaseException:
+                    import traceback
+                    traceback.print_exc()
+                    os._exit(1)
+                os._exit(0)
+            child.close()
+            parent.settimeout(30)
+            workers.append(pid)
+            lanes.append(parent)
+        for n in args.sessions:
+            for case in args.cases:
+                cold_start = case == 'fresh-home'
+                data = {name: [] for name in args.shells}
+                if case == 'first-launch':
+                    for name in data:
+                        report(writer, (name, case, n), [batch(lanes[:n], ids[name, case])])
+                    continue
+                repeats = args.cold if cold_start else args.repeats
+                for iteration in range(repeats + (0 if cold_start else 1)):
+                    order = list(data)
+                    rng.shuffle(order)
+                    for name in order:
+                        index = ids[name, case]
+                        if cold_start:
+                            Path('fresh').mkdir()
+                        rows = batch(lanes[:n], index)
+                        if cold_start:
+                            Path('fresh').rmdir()
+                        if cold_start or iteration:
+                            data[name].append(rows)
+                for name, groups in data.items():
+                    report(writer, (name, case, n), groups)
+                sys.stdout.flush()
+    finally:
+        for c in lanes:
+            c.close()
+        for pid in workers:
+            os.waitpid(pid, 0)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--bash', type=Path, default=SHELLS['gnu-bash'])
+    parser.add_argument('--compare', type=Path, help='additional local release build')
+    parser.add_argument('--shells', nargs='+', choices=[*SHELLS, 'compare'], default=list(SHELLS))
+    parser.add_argument('--sessions', type=int, nargs='+', default=[1, 8, 16, 30])
+    parser.add_argument('--cases', nargs='+', choices=list(CASES), default=STANDARD)
+    parser.add_argument('--repeats', type=int, default=21)
+    parser.add_argument('--cold', type=int, default=5)
+    args = parser.parse_args()
+    if sys.platform != 'darwin' or min(args.repeats, args.cold, *args.sessions) < 1:
+        parser.error('requires macOS and positive session and sample counts')
+    if 'first-launch' in args.cases and (len(args.cases) != 1 or len(args.sessions) != 1):
+        parser.error('first-launch requires a single session count and no other cases')
+    args.bash = args.bash.resolve()
+    SHELLS['gnu-bash'] = args.bash
+    if args.compare:
+        SHELLS['compare'] = args.compare.resolve()
+    if 'compare' in args.shells and not args.compare:
+        parser.error('specify --compare PATH')
+    with tempfile.TemporaryDirectory(dir=TARGET) as tmp:
+        os.chdir(tmp)
+        measure(args, Path(tmp))
+        os.chdir(ROOT)

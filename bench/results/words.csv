@@ -1,0 +1,3 @@
+shell,case,sessions,batches,samples,median_ms,p95_ms,median_cpu_ms,p95_cpu_ms,median_rss_mib,p95_rss_mib,peak_rss_mib,sessions_per_sec
+jbash,long-words,1,41,41,3.1969,3.5766,2.343,2.423,5.0,5.0156,5.0312,312.81
+compare,long-words,1,41,41,4.1739,4.5687,3.323,3.408,5.0312,5.0469,5.0625,239.58
