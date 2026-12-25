@@ -1,4 +1,5 @@
 mod cli;
+mod condition;
 mod wait;
 
 use brush_builtins::{BuiltinSet, ShellBuilderExt};
@@ -132,6 +133,11 @@ async fn execute(mut args: cli::Args) -> Result<u8> {
         )
         .build()
         .await?;
+    for name in ["test", "["] {
+        if let Some(builtin) = shell.builtins_mut().get_mut(name) {
+            builtin.set_fast_status(condition::evaluate);
+        }
+    }
     for (option, value) in &args.flags {
         option.set(shell.options_mut(), *value);
     }

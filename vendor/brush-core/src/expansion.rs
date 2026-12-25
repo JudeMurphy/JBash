@@ -864,6 +864,14 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
     /// unaffected. Without this, e.g. `x=${arr[*]}` under `IFS=:` would yield
     /// `a b c` instead of bash's `a:b:c`.
     fn fields_to_string(&self, expansion: Expansion) -> String {
+        if expansion.fields.len() <= 1 {
+            return expansion
+                .fields
+                .into_iter()
+                .next()
+                .map(String::from)
+                .unwrap_or_default();
+        }
         let joiner = if expansion.concatenate {
             self.shell.ifs_joiner()
         } else {
@@ -1164,6 +1172,21 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         // Perform basic expansion first.
         let basic_expansion = self.expand_word(word).await?;
 
+        // Fully quoted fields already have their final boundaries, including empty arguments.
+        if basic_expansion.fields.iter().all(|field| {
+            !field.0.is_empty()
+                && field
+                    .0
+                    .iter()
+                    .all(|part| matches!(part, ExpansionPiece::Unsplittable(_)))
+        }) {
+            return Ok(basic_expansion
+                .fields
+                .into_iter()
+                .map(String::from)
+                .collect());
+        }
+
         // Then split.
         let fields: Vec<WordField> = fieldsplit::split_fields(&self.shell.ifs(), basic_expansion);
 
@@ -1396,16 +1419,13 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 ..
             } = self.expand_word_piece(piece.piece, context).await?;
 
-            let fields_to_append = if concatenate {
+            let fields_to_append = if concatenate
+                && !matches!(this_fields.as_slice(), [field] if !field.0.is_empty())
+            {
                 #[expect(unstable_name_collisions)]
                 let mut concatenated: Vec<ExpansionPiece> = this_fields
                     .into_iter()
-                    .map(|WordField(pieces)| {
-                        pieces
-                            .into_iter()
-                            .map(|piece| piece.make_unsplittable())
-                            .collect()
-                    })
+                    .map(|WordField(pieces)| pieces)
                     .intersperse(vec![ExpansionPiece::Unsplittable(
                         concatenation_joiner.clone(),
                     )])
@@ -2202,7 +2222,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     } else {
                         let value = var.value().try_get_cow_str(self.shell);
                         if let Some(value) = value {
-                            Ok(Expansion::from(value.to_string()))
+                            Ok(Expansion::from(value.into_owned()))
                         } else {
                             self.undefined_expansion(parameter, allow_unset_vars)
                         }

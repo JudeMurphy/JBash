@@ -8,9 +8,28 @@ JBash runs familiar Bash syntax at an interactive prompt, in scripts, and across
 
 ## M4 benchmarks
 
-### File and text processing
+### Processing paths and searching build logs
 
-**From 1.64 seconds to 4.38 milliseconds.** This one line reads a data URI from a file and prints everything after the last comma. With a 64 KiB Base64 payload, JBash ran it **374× faster than macOS Bash** and **382× faster than GNU Bash 5.3**.
+**6.57× faster than Dash at extracting 1,024 filenames. 4.73× faster than Ksh at searching a 4,096-line build log.** Dash and Ksh were the fastest alternatives on those respective scripts. The new build also beat the previous JBash build by 2.11× and 5.13× on the same inputs.
+
+The path script splits a list at newlines and prints each basename. The log script checks 128 test names with `case` and prints the 64 matches. All six shells run the [same scripts](bench/run.py). Times are single-session medians in milliseconds, including startup. Lower is better.
+
+| Input | JBash | macOS Bash 3.2 | GNU Bash 5.3 | Zsh 5.9 | Dash | Ksh 93u+ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 paths | 4.19 | 4.31 | 6.74 | 4.29 | **2.90** | 3.06 |
+| 512 paths | **10.39** | 59.04 | 70.77 | 99.81 | 35.48 | 53.78 |
+| 1,024 paths | **17.58** | 213.49 | 253.61 | 375.15 | 115.54 | 202.76 |
+| 128 log lines | 4.65 | 6.32 | 9.34 | 7.02 | 5.50 | **3.84** |
+| 1,024 log lines | **4.89** | 21.17 | 28.37 | 28.92 | 26.82 | 9.68 |
+| 4,096 log lines | **6.18** | 72.80 | 93.27 | 102.16 | 100.10 | 29.25 |
+
+The [2× target](docs/performance.md#six-shell-performance-target) holds for three of these six inputs. Dash and Ksh win the smallest cases. None of the 11 standard workloads reached twice the speed of the fastest alternative.
+
+At [30 concurrent sessions](docs/performance.md#concurrent-throughput), JBash processed **3.43× as many 512-path lists as Dash** and searched **4.85× as many 4,096-line logs as Ksh** per second.
+
+### File and text processing in the previous build
+
+**From 1.64 seconds to 4.38 milliseconds.** This one line reads a data URI from a file and prints everything after the last comma. With a 64 KiB Base64 payload, [JBash at `25bce0b`](https://github.com/JudeMurphy/JBash/tree/25bce0b1567189d394ed949382d59bef608da3e2) ran it **374× faster than macOS Bash** and **382× faster than GNU Bash 5.3**.
 
 ```bash
 uri=$(<"$1"); printf '%s\n' "${uri##*,}"
@@ -27,16 +46,18 @@ JBash reads the file directly and searches backward for the comma once. Earlier 
 
 ### Coding-agent throughput
 
-**At 30 concurrent sessions, JBash completed 555 command sequences per second.** That’s 16% more than Zsh, 17% more than macOS Bash and 40% more than GNU Bash. Dash led with 565.
+**At 30 concurrent sessions, JBash completed 552 command sequences per second.** That’s 22% more than Zsh, 20% more than macOS Bash and 43% more than GNU Bash. Dash completed 548. The gap between JBash and Dash was under 1% at both 16 and 30 sessions.
 
 Each shell searched source code, printed selected lines, sorted file paths and counted lines in the same synthetic project. The table shows completed sequences per second across all sessions. Higher is better.
 
 | Sessions | JBash | macOS Bash 3.2 | GNU Bash 5.3 | Zsh 5.9 | Dash | Ksh 93u+ |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 136.60 | 129.57 | 98.03 | 132.71 | **168.01** | 157.25 |
-| 8 | 571.64 | 495.54 | 412.02 | 501.98 | **590.91** | 551.44 |
-| 16 | 585.31 | 490.76 | 414.46 | 495.94 | **585.46** | 548.72 |
-| 30 | 554.54 | 472.57 | 397.12 | 478.13 | **564.97** | 523.09 |
+| 1 | 137.06 | 128.98 | 96.75 | 128.72 | **166.87** | 154.47 |
+| 8 | 576.29 | 484.58 | 406.45 | 492.29 | **589.39** | 546.34 |
+| 16 | **578.70** | 487.30 | 403.24 | 488.91 | 577.22 | 533.67 |
+| 30 | **551.94** | 458.21 | 385.60 | 453.03 | 548.49 | 512.29 |
+
+In a [61-round repeat at 30 sessions](docs/performance.md#standard-suite-rerun), Dash finished slightly ahead at 497 sequences per second to JBash’s 492. The two runs show no consistent winner.
 
 ### Single-session latency
 
@@ -44,14 +65,14 @@ Elapsed time in milliseconds, including shell startup. Lower is better.
 
 | Workload | JBash | macOS Bash 3.2 | GNU Bash 5.3 | Zsh 5.9 | Dash | Ksh 93u+ |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Run `printf ready` | 2.43 | 1.65 | 3.98 | 1.92 | **0.91** | 1.13 |
-| Parse a 514-line script | 2.27 | 2.13 | 4.47 | 2.39 | **1.02** | 1.26 |
-| Execute the same script | 3.96 | 2.81 | 5.21 | 2.60 | **1.43** | 1.46 |
-| Run a three-stage pipeline | 3.85 | 3.49 | 6.16 | 3.81 | **2.51** | 2.80 |
-| Launch five external commands | 7.18 | 7.78 | 10.25 | 7.72 | **6.19** | 6.61 |
-| Complete one agent sequence | 7.32 | 7.72 | 10.20 | 7.54 | **5.95** | 6.36 |
+| Run `printf ready` | 2.52 | 1.70 | 4.01 | 1.92 | **0.91** | 1.16 |
+| Parse a 514-line script | 2.18 | 2.22 | 4.64 | 2.58 | **1.02** | 1.27 |
+| Execute the same script | 3.85 | 3.06 | 5.46 | 2.79 | **1.45** | 1.50 |
+| Run a three-stage pipeline | 3.76 | 3.65 | 6.27 | 3.91 | **2.50** | 2.81 |
+| Launch five external commands | 7.08 | 7.82 | 10.42 | 7.81 | **6.36** | 6.74 |
+| Complete one agent sequence | 7.30 | 7.75 | 10.34 | 7.77 | **5.99** | 6.47 |
 
-All tables show medians over 21 rounds on one 10-core M4. The [file benchmarks](bench/results/expansion.csv) cover JBash and both Bash versions. The [six-shell comparison](bench/results/m4-followup.csv) uses identical commands and checks output before timing. The [full results](docs/performance.md) include p95 latency, CPU time and peak memory across 88,935 standard launches, including an earlier JBash build as a control.
+All tables show medians over 21 rounds on one 10-core M4. The [file benchmarks](bench/results/expansion.csv) cover JBash and both Bash versions. The [standard suite](bench/results/m4-standard.csv), [path and log scripts](bench/results/m4-lists.csv) and [input size tests](bench/results/m4-sizes.csv) use identical commands across six shells and check output before timing. The [full results](docs/performance.md) include p95 latency, CPU time and peak memory across 88,935 standard launches, including an earlier JBash build as a control.
 
 ## What runs today
 
@@ -61,7 +82,7 @@ All tables show medians over 21 rounds on one 10-core M4. The [file benchmarks](
 | Bash scripts | Functions, indexed and associative arrays, loops, arithmetic, `[[ … ]]`, globbing and parameter expansion |
 | Automation | Pipelines, `pipefail`, redirection, heredocs, command and process substitution, traps and PID waits |
 
-**Experimental.** Both the M4 build and the Rust-only scanner build matched GNU Bash 5.3.20 in **1,125 comparisons** covering output, errors, exit status and filesystem changes. Job control, startup files, some builtins and expansion edge cases still differ. Use trusted scripts and check the [compatibility matrix](docs/compatibility.md) before relying on JBash.
+**Experimental.** Both the M4 build and the Rust-only scanner build matched GNU Bash 5.3.20 in **1,145 comparisons** covering output, errors, exit status and filesystem changes. Job control, startup files, some builtins and expansion edge cases still differ. Use trusted scripts and check the [compatibility matrix](docs/compatibility.md) before relying on JBash.
 
 ## Quick start
 

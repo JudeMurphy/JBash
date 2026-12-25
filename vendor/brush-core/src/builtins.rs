@@ -157,6 +157,9 @@ pub struct Registration<SE: extensions::ShellExtensions> {
     /// Runs the builtin.
     execute: ExecuteFn<SE>,
 
+    /// Optional status-only cases, after normal command resolution and redirection.
+    fast_status: Option<fn(&[CommandArg]) -> Option<u8>>,
+
     /// Gets the builtin's help.
     content: ContentFn,
 
@@ -177,6 +180,7 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
     pub const fn of<B: Builtin<SE>>() -> Self {
         Self {
             execute: execute_boxed::<SE, B>,
+            fast_status: None,
             content: B::content,
             enabled: true,
             special_builtin: false,
@@ -193,6 +197,12 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
         }
     }
 
+    /// Check expanded arguments (including the command name) before parsing.
+    /// Returning `None` delegates to the original builtin.
+    pub fn set_fast_status(&mut self, check: fn(&[CommandArg]) -> Option<u8>) {
+        self.fast_status = Some(check);
+    }
+
     /// Runs the builtin.
     ///
     /// # Arguments
@@ -204,6 +214,9 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
         context: commands::ExecutionContext<'a, SE>,
         args: Vec<commands::CommandArg>,
     ) -> BoxFuture<'a, Result<results::ExecutionResult, error::Error>> {
+        if let Some(code) = self.fast_status.and_then(|check| check(&args)) {
+            return Box::pin(std::future::ready(Ok(results::ExecutionResult::new(code))));
+        }
         (self.execute)(context, args)
     }
 

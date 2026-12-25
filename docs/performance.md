@@ -2,7 +2,87 @@
 
 On December 24, 2026 the test host was an Apple M4 with 10 logical cores, 24 GiB RAM and macOS 26.6.2 (25G83). Rust 1.100.0 targeted `aarch64-apple-darwin` with `target-cpu=apple-m4`. The system shells were Bash 3.2.57, Zsh 5.9, Dash as shipped in 25G83, and Ksh 93u+ 2012-08-01. GNU Bash 5.3.20 was a private, checksum-verified [Homebrew Tahoe bottle](https://formulae.brew.sh/formula/bash) linked to Homebrew readline, gettext and ncurses. Library loading and signing differences are part of the startup results.
 
-## Expansion follow-up
+## Six-shell performance target
+
+For one session, the speedup is the fastest competing median elapsed time divided by the JBash median. For concurrent sessions, it is JBash throughput divided by the highest competing throughput at that width. The competitors are macOS Bash, GNU Bash, Zsh, Dash and Ksh. The previous JBash binary (`compare`) is an additional control. A ratio of 2.00× meets the target for that workload and session count only.
+
+### Single-session results
+
+Wall times in milliseconds, 21 interleaved rounds. Ratios use the CSV values before rounding for display. See the [input sizes](../bench/results/m4-sizes.csv) and [concurrency runs](../bench/results/m4-lists.csv) for CPU, RSS and p95 measurements.
+
+| Input | JBash median | JBash p95 | Previous median | Fastest alternative | vs. alternative | vs. previous |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| 32 paths | 4.19 | 4.51 | 4.87 | Dash 2.90 | 0.69× | 1.16× |
+| 512 paths | 10.39 | 12.45 | 17.51 | Dash 35.48 | **3.41×** | 1.69× |
+| 1,024 paths | 17.58 | 20.97 | 37.16 | Dash 115.54 | **6.57×** | 2.11× |
+| 128 log lines | 4.65 | 4.89 | 9.52 | Ksh 3.84 | 0.83× | 2.05× |
+| 1,024 log lines | 4.89 | 5.49 | 14.72 | Ksh 9.68 | 1.98× | 3.01× |
+| 4,096 log lines | 6.18 | 9.65 | 31.74 | Ksh 29.25 | **4.73×** | 5.13× |
+
+Peak RSS for the 512-path script fell from 8.91 to 6.53 MiB. Dash used 2.09 MiB. On the 4,096-line log, JBash used 5.89 MiB versus 9.13 MiB in the previous build.
+
+### Concurrent throughput
+
+Median completed scripts per second over 21 rounds. At all three concurrency levels, both scripts exceeded twice the throughput of the fastest competing shell.
+
+| Input | Sessions | JBash | Previous | Fastest alternative | vs. alternative | vs. previous |
+| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| 512 paths | 8 | 419.80 | 221.68 | Dash 126.57 | 3.32× | 1.89× |
+| 4,096 log lines | 8 | 820.72 | 151.63 | Ksh 171.53 | 4.78× | 5.41× |
+| 512 paths | 16 | 482.74 | 256.97 | Dash 146.90 | 3.29× | 1.88× |
+| 4,096 log lines | 16 | 986.41 | 195.76 | Ksh 199.41 | 4.95× | 5.04× |
+| 512 paths | 30 | 473.99 | 258.11 | Dash 138.11 | 3.43× | 1.84× |
+| 4,096 log lines | 30 | 919.08 | 173.12 | Ksh 189.63 | 4.85× | 5.31× |
+
+### Standard suite rerun
+
+None of the 44 workload and session-count combinations in the [unchanged suite](../bench/results/m4-standard.csv) met the 2× target. Running the 514-line script improved from 4.26 to 3.85 ms and the builtin loop from 3.20 to 2.99 ms. Warm `printf ready` rose from 2.48 to 2.52 ms. Dash took 0.91 ms.
+
+At 30 sessions the initial agent run showed higher p95 latency for JBash. A [61-round repeat](../bench/results/agent-recheck.csv) of that workload alone reversed the ranking. Both Dash and the previous build came within 1% of JBash on throughput in each run. There is no consistent advantage on this workload.
+
+| Rounds | Shell | Sequences/s | Median ms | p95 ms |
+| ---: | --- | ---: | ---: | ---: |
+| 21 | JBash | 551.94 | 50.26 | 84.48 |
+| 21 | Previous JBash | 547.69 | 50.02 | 60.57 |
+| 21 | Dash | 548.49 | 51.08 | 64.40 |
+| 61 | JBash | 492.20 | 53.93 | 61.85 |
+| 61 | Previous JBash | 490.36 | 55.13 | 64.10 |
+| 61 | Dash | 497.05 | 54.78 | 65.96 |
+
+The external-command workload illustrates how much of the time goes to other processes. Matching twice Dash’s speed would require finishing in 3.18 ms. In a separate diagnostic, launching the same four `/usr/bin/true` calls and one `/bin/echo ok` directly from Python took a median 4.27 ms without starting a shell. This used serial `os.posix_spawn` and `os.waitpid` calls with the same environment and null streams, one warmup and 41 measured runs. Python adds some overhead, so this is only an estimate of launch costs.
+
+### What changed
+
+Darwin `sample` at 1 ms showed repeated copies in a loop splitting a colon-separated path list. Fully quoted fields can skip field splitting and pathname expansion, single scalar assignments avoid a join, and simple string and integer tests borrow their operands. In a separate profile of a loop searching a build log, the regex engine's forward search accounted for 615 samples. JBash now uses direct string operations for exact matches, single literal prefixes or suffixes, and literal text surrounded by stars. The general matcher handles complex patterns and case-insensitive matching.
+
+The top-level `-c` parser no longer clones the program into a cache just before exiting. The Darwin linker now emits chained fixups. In an isolated 41-round comparison, enabling chained fixups lowered median warm `:` startup from 1.48 to 1.37 ms. Removing exported symbols brought no consistent latency improvement, so the build keeps them.
+
+### Workloads and reproduction
+
+The [driver](../bench/run.py) retains all 11 standard workloads. Two additional scripts run unchanged under all six shells. Both read a synthetic file with `/bin/cat`. Each preflight checks exact output against an independent Python calculation, empty stderr and a successful exit. Timed runs include startup and redirect output to the null device.
+
+- `names` takes a newline-separated list of 512 paths, splits it with shell parameter expansion, and prints each basename. Controls use 32 and 1,024 entries. Repeatedly shortening a string still copies data, so this loop can scale poorly. A streaming implementation could behave differently.
+- `log` uses `case` to check 128 quoted test names against 4,096 synthetic test results and print the 64 matches. Controls use 128 and 1,024 lines. Every run performs the same number of lookups. Both workloads were selected after profiling, so read them alongside the unchanged suite.
+
+Set `GNU_BASH` to a trusted GNU Bash 5.3 binary. Run at the repository root. The control build comes from the previous commit and has its own Cargo configuration.
+
+```sh
+cargo build --release --locked
+base=$(mktemp -d "$PWD/target/previous.XXXXXXXX")
+git archive 25bce0b1567189d394ed949382d59bef608da3e2 | tar -x -C "$base"
+(cd "$base" && cargo build --release --locked)
+run_shell_comparison() {
+  /usr/bin/python3 bench/run.py --bash "$GNU_BASH" --repeats 21 --cold 21 \
+    --shells jbash mac-bash gnu-bash zsh dash ksh compare \
+    --compare "$base/target/release/jbash" "$@"
+}
+run_shell_comparison --sessions 1 8 16 30
+run_shell_comparison --sessions 1 --cases names-small names-large log-small log-medium
+run_shell_comparison --sessions 1 8 16 30 --cases names log
+run_shell_comparison --repeats 61 --sessions 30 --cases agent
+```
+
+## Expansion follow-up at `25bce0b`
 
 **Extracting a 64 KiB payload took 4.38 ms in JBash, 1,635.30 ms in macOS Bash and 1,673.49 ms in GNU Bash 5.3.20.** On this input the median speedup was 374× and 382× respectively, or 146× against the initial JBash release. With a 1 KiB payload macOS Bash finished first. The 100× target depends on the operation and input size.
 

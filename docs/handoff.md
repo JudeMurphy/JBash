@@ -2,6 +2,14 @@
 
 The first checkpoint is a native M4 executable with exact regression tests, a PTY exercise, and measured workload baselines. It remains experimental. See the [case matrix](compatibility.md) and [measurement record](performance.md). No default shell, system executable or existing Bash installation was changed.
 
+## Six-shell comparison
+
+The reference build for this pass is `25bce0b`. Its source still matches the executable measured in the expansion follow-up. The updated M4 release has SHA-256 `1aa4de77acae03c388cdebccefbdb76ab78a112006050116bb4a861044d23224`. Both it and the scalar build passed 1,145 exact comparisons, three native tests and seven Darwin system tests.
+
+A clean offline rebuild produced a byte-identical executable and passed 377 exact comparisons and all seven system tests. The [performance record](performance.md#six-shell-performance-target) separates the path and log gains from the 11 standard workloads. Startup remains a priority. The two agent runs disagree on the p95 ranking.
+
+When updating Brush, preserve the quoted field handling in `expansion.rs`, the guarded string matches in `patterns.rs` and the one-shot parse in `shell/execution.rs`. The optional registration hook in `builtins.rs` lets [condition.rs](../src/condition.rs) borrow resolved `test` and `[` operands. JBash installs the hook before startup files run. Keep function lookup, redirects, traps and builtin enablement ahead of this check. The Darwin linker uses chained fixups in [Cargo configuration](../.cargo/config.toml).
+
 ## Expansion follow-up
 
 Preserve three more patches when updating Brush. In `patterns.rs` a plain delimiter next to a single wildcard uses a forward or reverse search. In `expansion.rs` unanchored, case-sensitive literal replacements use Rust string operations after word expansion. In `commands.rs` a parsed, standalone stdin file redirect reads directly in a blocking task with cloned shell state. Other command substitutions still drain a pipe concurrently. Failed file opens return a substitution status so the outer command can handle the error.

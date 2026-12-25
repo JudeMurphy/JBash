@@ -134,16 +134,19 @@ impl Pattern {
 
     // A single unquoted star next to plain text reduces to one delimiter search.
     fn star_delimiter(&self, leading_star: bool) -> Option<&str> {
-        let [PatternPiece::Pattern(s)] = self.pieces.as_slice() else {
-            return None;
-        };
         if self.case_insensitive || !self.multiline {
             return None;
         }
-        let delimiter = if leading_star {
-            s.strip_prefix('*')?
-        } else {
-            s.strip_suffix('*')?
+        use PatternPiece::{Literal, Pattern};
+        let delimiter = match (leading_star, self.pieces.as_slice()) {
+            (true, [Pattern(star), Literal(text)]) | (false, [Literal(text), Pattern(star)])
+                if star == "*" && !text.is_empty() =>
+            {
+                return Some(text);
+            }
+            (true, [Pattern(s)]) => s.strip_prefix('*')?,
+            (false, [Pattern(s)]) => s.strip_suffix('*')?,
+            _ => return None,
         };
         crate::literal::literal(delimiter.as_bytes()).then_some(delimiter)
     }
@@ -468,6 +471,32 @@ impl Pattern {
     ///
     /// * `value` - The string to check for a match.
     pub fn exactly_matches(&self, value: &str) -> Result<bool, error::Error> {
+        use PatternPiece::{Literal, Pattern};
+        if let Some(text) = self.literal_text() {
+            return Ok(value == text);
+        }
+        if let Some(text) = self.star_delimiter(true) {
+            return Ok(value.ends_with(text));
+        }
+        if let Some(text) = self.star_delimiter(false) {
+            return Ok(value.starts_with(text));
+        }
+        if !self.case_insensitive && self.multiline {
+            match self.pieces.as_slice() {
+                [Pattern(s)] if s == "*" => return Ok(true),
+                [Pattern(left), Literal(text), Pattern(right)] if left == "*" && right == "*" => {
+                    return Ok(value.contains(text));
+                }
+                [Pattern(s)] => {
+                    if let Some(text) = s.strip_prefix('*').and_then(|s| s.strip_suffix('*'))
+                        && crate::literal::literal(text.as_bytes())
+                    {
+                        return Ok(value.contains(text));
+                    }
+                }
+                _ => {}
+            }
+        }
         let re = self.to_regex(true, true)?;
         Ok(re.is_match(value)?)
     }
@@ -516,6 +545,9 @@ pub(crate) fn remove_largest_matching_prefix<'a>(
     pattern: Option<&Pattern>,
 ) -> Result<&'a str, error::Error> {
     if let Some(pattern) = pattern {
+        if let Some(text) = pattern.literal_text() {
+            return Ok(s.strip_prefix(text).unwrap_or(s));
+        }
         if let Some(delimiter) = pattern.star_delimiter(true) {
             return Ok(s.rsplit_once(delimiter).map_or(s, |(_, rest)| rest));
         }
@@ -550,6 +582,9 @@ pub(crate) fn remove_smallest_matching_prefix<'a>(
     pattern: Option<&Pattern>,
 ) -> Result<&'a str, error::Error> {
     if let Some(pattern) = pattern {
+        if let Some(text) = pattern.literal_text() {
+            return Ok(s.strip_prefix(text).unwrap_or(s));
+        }
         if let Some(delimiter) = pattern.star_delimiter(true) {
             return Ok(s.split_once(delimiter).map_or(s, |(_, rest)| rest));
         }
@@ -588,6 +623,9 @@ pub(crate) fn remove_largest_matching_suffix<'a>(
     pattern: Option<&Pattern>,
 ) -> Result<&'a str, error::Error> {
     if let Some(pattern) = pattern {
+        if let Some(text) = pattern.literal_text() {
+            return Ok(s.strip_suffix(text).unwrap_or(s));
+        }
         if let Some(delimiter) = pattern.star_delimiter(false) {
             return Ok(s.split_once(delimiter).map_or(s, |(rest, _)| rest));
         }
@@ -617,6 +655,9 @@ pub(crate) fn remove_smallest_matching_suffix<'a>(
     pattern: Option<&Pattern>,
 ) -> Result<&'a str, error::Error> {
     if let Some(pattern) = pattern {
+        if let Some(text) = pattern.literal_text() {
+            return Ok(s.strip_suffix(text).unwrap_or(s));
+        }
         if let Some(delimiter) = pattern.star_delimiter(false) {
             return Ok(s.rsplit_once(delimiter).map_or(s, |(rest, _)| rest));
         }

@@ -46,6 +46,11 @@ def cases():
         'quotes': r'''v='a  b'; printf '<%s>\n' "$v" '$v' "" x\ y a"$v"z ''',
         'escape': r'''printf '%s' $'tab\tline\n' "a\$b"''',
         'arguments': 'printf "[%s]" "$0" "$#" "$@" "$*"',
+        'quoted-list': r'''IFS=:; set -- "" "a:b" "*" "" "x y"; printf "<%s>" "$@" "$*" "L$@R"''',
+        'quoted-empty': r'''set --; printf "<%s>" x "$@" "$*" "" "$unset" y''',
+        'quoted-mixed': r'''touch file; shopt -s nullglob; v="a *"; printf "<%s>" "$v" "$v"f* "$v"* $v "f"*''',
+        'quoted-array': r'''a=("" "a b" "" "*" ""); IFS=:; printf "[%s]" "${a[@]}" "${a[*]}" "L${a[@]}R"''',
+        'quoted-side-effect': r'''v=old; printf "[%s]" "$v${a:=a}$((i+=1))" "$a" "$i"''',
         'split': 'IFS=:; v="a:b c"; printf "<%s>" $v "$v"',
         'parameters': 'v=abcdef; printf "%s " "${v:1:3}" "${v#abc}" "${v%ef}" "${#v}" "${v/b/!}"',
         'trim-path': 'v=src/a/test.rs; printf "[%s]" "${v#*/}" "${v##*/}" "${v%/*}" "${v%%/*}"',
@@ -53,6 +58,10 @@ def cases():
         'trim-edges': 'for v in "" , a, ,b c a,b,c; do printf "[%s]" "${v#*,}" "${v##*,}" "${v%,*}" "${v%%,*}"; done',
         'trim-multiline': r'''v=$'é:\nβ:😀'; printf "[%s]" "${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}"''',
         'trim-pattern': r'''v='*x1.x2'; printf "[%s]" "${v##\*x}" "${v##*[0-9].}" "${v#*}" "${v%?2}"''',
+        'trim-delimiters': r'''v='ab*cd*ef'; d='*'; printf "[%s]" "${v#*"$d"}" "${v##*"$d"}" "${v%"$d"*}" "${v%%"$d"*}"''',
+        'trim-empty-delimiter': r'''v=abc; d=; printf "[%s]" "${v#*"$d"}" "${v##*"$d"}" "${v%"$d"*}" "${v%%"$d"*}"''',
+        'trim-exact': r'''v='[a]src/foo[ab]'; printf "[%s]" "${v#"[a]"}" "${v##"[a]"}" "${v%"[ab]"}" "${v%%"[ab]"}"''',
+        'trim-lines': r'''nl=$'\n'; rest=$'one/a b\ntwo/*\nthree/c\n'; while [ -n "$rest" ]; do entry=${rest%%"$nl"*}; rest=${rest#*"$nl"}; printf "%s\n" "${entry##*/}"; done''',
         'replace-literal': r'''v=aaaaa; r='$1'; printf "[%s]" "${v/aa/$r}" "${v//aa/$r}" "${v//aa/}" "${v//xyz/z}"''',
         'replace-array': 'a=(src "src src" "" ab); n=src; r="new dir"; printf "[%s]" "${a[@]//$n/$r}"',
         'replace-quoted': r'''v='a*b*c'; printf "[%s]" "${v//"*"/x}" "${v//\*/y}" "${v//[ab]/.}"''',
@@ -68,9 +77,20 @@ def cases():
         'function': 'x=out; f(){ local x=in; echo "$x:$1"; return 9; }; f ok; echo "$?:$x"',
         'arithmetic': 'x=2; ((x+=3)); echo "$((x**2)) $((1<<4)) $((7%4))"',
         'conditional': 'if [[ abc == a* && 3 -gt 1 ]]; then echo ok; else echo bad; fi',
+        'test-strings': r'''for v in "" "a b" "*" "!" "]"; do [ -n "$v" ]; echo $?; test -z "$v"; echo $?; [ "$v" = "*" ]; echo $?; test "$v" != "!"; echo $?; done''',
+        'test-numbers': r'''for op in -eq -ne -lt -le -gt -ge; do for x in -12 +9 009 10; do [ "$x" "$op" 9 ]; echo $?; test 9 "$op" "$x"; echo $?; done; done''',
+        'test-errors': r'''{ test 1 -gt xyz; echo $?; [ -z ""; echo $?; test -n; echo $?; } 2>/dev/null''',
+        'test-resolution': r'''test() { echo custom; return 9; }; test -n ok; echo $?; builtin test -n ok; echo $?; [ -z x ] || echo no''',
+        'test-redirect': r'''test -z x > f; echo $?; [ -n x ] | cat; echo "${PIPESTATUS[*]}"; test -f f''',
+        'test-logic': r'''[ ! -n "" ] && test x == x && test -n x -a -z "" && echo ok''',
         'regex': '[[ word42 =~ ([a-z]+)([0-9]+) ]] && echo "${BASH_REMATCH[2]}"',
         'loops': 'for i in 1 2 3; do [ "$i" = 2 ] && continue; echo "$i"; done; i=0; while ((i<2)); do ((++i)); done; echo "$i"',
         'case': 'case hello in x) exit 8;; h*) echo match;; esac',
+        'case-log': r'''v=$'a\n[x]*?\nz'; for t in "" "[x]" "*" "?" "x*" "a" "z" $'\n'; do case "$v" in *"$t"*) printf '<%s>' "$t";; esac; done''',
+        'case-stars': r'''for v in abc abcd xabc xabcx axc xyz ""; do case "$v" in abc) echo exact;; abc*) echo head;; *abc) echo tail;; *abc*) echo middle;; a?c) echo pattern;; *) echo any;; esac; done''',
+        'case-quoted': r'''v="a*b"; case "$v" in "a*"*) echo prefix;; esac; case "$v" in *"*b") echo suffix;; esac; case "$v" in 'a*b') echo literal;; esac''',
+        'case-nocase': r'''shopt -s nocasematch; v=App.RS; t=PP; case "$v" in *.rs) echo ok;; esac; [[ $v == *"$t"* ]] && echo yes''',
+        'case-fallback': r'''for v in "a.b" "acb" "a*b"; do [[ $v == *"."* ]] && echo dot; [[ $v == a[bc]b ]] && echo class; [[ $v == a\*b ]] && echo star; done''',
         'subshell': 'x=old; (x=new; echo "$x"; exit 8); echo "$?:$x"',
         'substitution': r'''a=$(printf 'a\n\n'); echo "$a:$(echo "$(printf b)")"''',
         'read-sub': r'''f='a b'; printf '  a\nb \n\n' > "$f"; v=$(<"$f"); printf '[%s][%s]' "$?" "$v"''',
@@ -149,7 +169,9 @@ def generated(count):
         value = ''.join(rng.choices('ab $*?{}"()<>!;|#~:\\-\t\n', k=rng.randrange(75)))
         expression = rng.choice(['"$v"', '"${v:-no}"', '"${#v}"', '"${v//a/z}"', '"${v%?}"', '$v'])
         trims = '"${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}" "${v//ab/xy}"'
-        yield f'quoted-{i}', ['-c', f"""v='{value}'; printf '<%s>\\n' {expression}; printf '[%s]' {trims}"""], '', {}, {}
+        code = f"""v='{value}'; printf '<%s>\\n' {expression}; printf '[%s]' {trims}"""
+        code += r'''; t=${v:0:3}; case "$v" in *"$t"*) printf hit;; esac; [ -n "$v" ]'''
+        yield f'quoted-{i}', ['-c', code], '', {}, {}
 
 
 def check(oracle, case):

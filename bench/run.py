@@ -39,6 +39,26 @@ CASES = {
         sed -n '1,8p' src/main.rs && find src -name '*.rs' | sort && wc -l src/main.rs"""],
 }
 STANDARD = list(CASES)
+PATH_LISTS = {'names-small': 32, 'names': 512, 'names-large': 1024}
+for name in PATH_LISTS:
+    CASES[name] = ['-c', r'''lines=$(/bin/cat "$1") || exit 1
+nl='
+'
+rest=$lines$nl
+while [ -n "$rest" ]; do
+    entry=${rest%%"$nl"*}
+    rest=${rest#*"$nl"}
+    printf '%s\n' "${entry##*/}"
+done''', 'test', name]
+LOGS = {'log-small': 128, 'log-medium': 1024, 'log': 4096}
+for name, lines in LOGS.items():
+    # Query 64 test names present in the log and 64 absent, in order.
+    terms = [f'test_package_{i:04d}' for i in range(0, lines * 2, lines // 64)]
+    CASES[name] = ['-c', r'''log=$(/bin/cat "$1") || exit 1
+shift
+for term in "$@"; do
+    case "$log" in *"$term"*) printf '%s\n' "$term";; esac
+done''', 'test', name, *terms]
 URIS = {'uri-small': 3, 'uri': 192}
 MANIFESTS = {'manifest-small': 64, 'manifest': 320, 'manifest-large': 32768}
 for name in URIS:
@@ -106,7 +126,18 @@ def measure(args, home):
     ids = {}
     expected = {}
     for case in args.cases:
-        if case in URIS:
+        if case in PATH_LISTS:
+            paths = [f'src/workspace/project{i:04d}/tests/model_test_{i:04d}.rs'
+                     for i in range(PATH_LISTS[case])]
+            Path(case).write_text(''.join(path + '\n' for path in paths))
+            expected[case] = ''.join(Path(path).name + '\n' for path in paths).encode()
+        elif case in LOGS:
+            count = LOGS[case]
+            Path(case).write_text(''.join(f'check test_package_{i:04d} ... ok\n'
+                                          for i in range(count)))
+            expected[case] = ''.join(f'test_package_{i:04d}\n'
+                                     for i in range(0, count, count // 64)).encode()
+        elif case in URIS:
             payload = b64encode(bytes(range(256)) * URIS[case])
             Path(case).write_bytes(b'data:application/octet-stream;base64,' + payload)
             expected[case] = payload + b'\n'
