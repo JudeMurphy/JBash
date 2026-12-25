@@ -1,5 +1,7 @@
 # Extracting fields from fixed-width records
 
+This experiment used [build fc694ec](https://github.com/JudeMurphy/JBash/tree/fc694ec421fcb4bfd703ec249dbe6387b4ed3da5). See [current measurements](../README.md#reading-fixed-width-records).
+
 The [Rust benchmark](../bench/cases.rs) creates an ASCII manifest of 512-byte records. Each starts with an eight-digit identifier followed by a path, spaces and a newline. The shell reads the manifest once. Each argument after the path gives the offset of a record. The script prints one ID per line.
 
 ```sh
@@ -43,7 +45,7 @@ The [raw data](../bench/results/records.csv) comes from the M4 MacBook Air descr
 
 The 16,384-row case extracted eight characters from each record in an 8 MiB manifest. It finished in **45.01 ms** versus 7,289.67 ms (**161.96×**). The nine other controls ranged from 0.97× to 1.02×. The largest slowdown was on the 8 MiB array append. These small changes warrant repeat measurements before drawing conclusions.
 
-The [GNU Bash comparison](../bench/results/records-gnu.csv) uses a separate set of five interleaved rounds. In a larger pilot, GNU Bash 5.3.20 exceeded the 10-second preflight deadline on `records-4096`. No GNU Bash ratio is reported at that size.
+The [GNU Bash comparison](https://github.com/JudeMurphy/JBash/blob/fc694ec421fcb4bfd703ec249dbe6387b4ed3da5/bench/results/records-gnu.csv) uses a separate set of five interleaved rounds. In a larger pilot, GNU Bash 5.3.20 exceeded the 10-second preflight deadline on `records-4096`. No GNU Bash ratio is reported at that size.
 
 ## Reproduce
 

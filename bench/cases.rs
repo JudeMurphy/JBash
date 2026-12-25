@@ -202,6 +202,39 @@ done"#
             "x ".repeat(256),
             ("a".repeat(4096) + " ").repeat(4)
         ),
+        "trim-64" | "trim-512" | "trim-1024" | "trim-2048" | "trim-4096" | "trim-tail-1024"
+        | "trim-multi-1024" => {
+            let mut log = String::from("BEGIN_DIAGNOSTICS\n");
+            for i in 0..size() {
+                writeln!(log, "test module {i:04}: 000 warnings").unwrap();
+            }
+            log.push_str("SUMMARY\nEND_DIAGNOSTICS");
+            params.push(name.into());
+            let script = match name {
+                "trim-tail-1024" => {
+                    log.insert_str(0, "build passed\n");
+                    r#"report=$(<"$1") || exit 1
+printf '%s' "${report%BEGIN_DIAGNOSTICS*END_DIAGNOSTICS}""#
+                }
+                "trim-multi-1024" => {
+                    log.push_str("\nbuild passed");
+                    r#"report=$(<"$1") || exit 1
+printf '%s' "${report#BEGIN_DIAGNOSTICS*SUMMARY*END_DIAGNOSTICS}""#
+                }
+                _ => {
+                    log.push_str("\nbuild passed");
+                    r#"report=$(<"$1") || exit 1
+printf '%s' "${report#BEGIN_DIAGNOSTICS*END_DIAGNOSTICS}""#
+                }
+            };
+            fs::write(home.join(name), log)?;
+            expected = Some(if name == "trim-tail-1024" {
+                b"build passed\n".to_vec()
+            } else {
+                b"\nbuild passed".to_vec()
+            });
+            script.into()
+        }
         "records-128" | "records-1024" | "records-4096" | "records-8192" | "records-16384"
         | "bounds-1024" | "bounds-4096" => {
             // A fixed-width manifest. Each row starts with an eight-digit ID.

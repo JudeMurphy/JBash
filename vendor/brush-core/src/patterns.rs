@@ -151,6 +151,61 @@ impl Pattern {
         crate::literal::literal(delimiter.as_bytes()).then_some(delimiter)
     }
 
+    // For a pattern made of literals and stars, consume interior literals in
+    // order from the anchored edge. Each earliest match leaves the most room
+    // for the next one. Only the last search depends on shortest vs longest.
+    fn star_parts(&self) -> Option<(&str, std::str::Split<'_, char>, &str)> {
+        if self.case_insensitive || !self.multiline {
+            return None;
+        }
+        use PatternPiece::{Literal, Pattern};
+        let raw = match self.pieces.as_slice() {
+            [Pattern(raw)] => raw,
+            [Literal(left), Pattern(star), Literal(right)] if star == "*" => {
+                return Some((left, "".split('*'), right));
+            }
+            _ => return None,
+        };
+        let mut parts = raw.split('*');
+        if !parts
+            .clone()
+            .all(|p| p.is_empty() || crate::literal::literal(p.as_bytes()))
+        {
+            return None;
+        }
+        let left = parts.next()?;
+        let right = parts.next_back()?;
+        Some((left, parts, right))
+    }
+
+    fn trim_star_prefix<'a>(&self, s: &'a str, longest: bool) -> Option<&'a str> {
+        let (left, mut parts, right) = self.star_parts()?;
+        let rest = s.strip_prefix(left).and_then(|rest| {
+            let rest = parts.try_fold(rest, |s, part| Some(s.split_once(part)?.1))?;
+            if longest {
+                rest.rsplit_once(right)
+            } else {
+                rest.split_once(right)
+            }
+        });
+        Some(rest.map_or(s, |(_, keep)| keep))
+    }
+
+    fn trim_star_suffix<'a>(&self, s: &'a str, longest: bool) -> Option<&'a str> {
+        let (left, parts, right) = self.star_parts()?;
+        let rest = s.strip_suffix(right).and_then(|rest| {
+            let rest = parts
+                .rev()
+                .try_fold(rest, |s, part| Some(s.rsplit_once(part)?.0))?;
+            if longest {
+                rest.split_once(left)
+            } else {
+                rest.rsplit_once(left)
+            }
+        });
+        Some(rest.map_or(s, |(keep, _)| keep))
+    }
+
     /// Enables (or disables) extended globbing support for this pattern.
     ///
     /// # Arguments
@@ -551,6 +606,9 @@ pub(crate) fn remove_largest_matching_prefix<'a>(
         if let Some(delimiter) = pattern.star_delimiter(true) {
             return Ok(s.rsplit_once(delimiter).map_or(s, |(_, rest)| rest));
         }
+        if let Some(keep) = pattern.trim_star_prefix(s, true) {
+            return Ok(keep);
+        }
         let re = pattern.to_regex(true, true)?;
         let indices = s.char_indices().rev();
         let mut last_idx = s.len();
@@ -587,6 +645,9 @@ pub(crate) fn remove_smallest_matching_prefix<'a>(
         }
         if let Some(delimiter) = pattern.star_delimiter(true) {
             return Ok(s.split_once(delimiter).map_or(s, |(_, rest)| rest));
+        }
+        if let Some(keep) = pattern.trim_star_prefix(s, false) {
+            return Ok(keep);
         }
         let re = pattern.to_regex(true, true)?;
 
@@ -629,6 +690,9 @@ pub(crate) fn remove_largest_matching_suffix<'a>(
         if let Some(delimiter) = pattern.star_delimiter(false) {
             return Ok(s.split_once(delimiter).map_or(s, |(rest, _)| rest));
         }
+        if let Some(keep) = pattern.trim_star_suffix(s, true) {
+            return Ok(keep);
+        }
         let re = pattern.to_regex(true, true)?;
         #[allow(
             clippy::string_slice,
@@ -660,6 +724,9 @@ pub(crate) fn remove_smallest_matching_suffix<'a>(
         }
         if let Some(delimiter) = pattern.star_delimiter(false) {
             return Ok(s.rsplit_once(delimiter).map_or(s, |(rest, _)| rest));
+        }
+        if let Some(keep) = pattern.trim_star_suffix(s, false) {
+            return Ok(keep);
         }
         let re = pattern.to_regex(true, true)?;
 

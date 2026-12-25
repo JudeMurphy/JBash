@@ -50,6 +50,7 @@ Read the runner's exit status and stderr. If the script itself needs to report t
 
 - Use `jbash -n script.sh` for syntax only and `jbash script.sh arg` for a trusted JBash script. A syntax check cannot establish runtime compatibility.
 - For fixed-width ASCII data already in a variable, `"${data:offset:width}"` reads a field. JBash counts bytes for `${#data}`. Use GNU Bash when a script depends on locale-aware character counts.
+- For a string that starts with a marked block, `"${text#BEGIN*END}"` strips through the first matching `END`. Use `##` for the last match. A missing match leaves the string unchanged.
 - Noninteractive startup can execute `BASH_ENV`. For an isolated test without that hook, use `env -u BASH_ENV jbash …`. Keep requested startup behavior intact. An interactive `jbash -i` may read `~/.bashrc` and save history.
 - JBash requires UTF-8 arguments and environment values. Choose the required interpreter for exact GNU Bash behavior, persistent jobs or advanced job control. See the [compatibility matrix](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md). JBash has no automatic Bash fallback.
 - If unavailable, use the project's usual runner for routine work. Report the limitation for a JBash-specific task. After a failure, check for partial effects before retrying. Leave startup files and the login shell unchanged unless setup was requested.

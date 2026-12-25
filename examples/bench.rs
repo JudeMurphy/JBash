@@ -59,6 +59,8 @@ struct Options {
         "concat-128", "concat-1024", "concat-4096", "concat-8192", "test-log", "test-log-large",
         "records-128", "records-1024", "records-4096", "records-8192", "records-16384",
         "bounds-1024", "bounds-4096",
+        "trim-64", "trim-512", "trim-1024", "trim-2048", "trim-4096",
+        "trim-tail-1024", "trim-multi-1024",
         "first-launch", "long-words"
     ))]
     cases: Vec<String>,
@@ -113,6 +115,7 @@ impl Options {
                     || name.starts_with("uri")
                     || name.starts_with("records-")
                     || name.starts_with("bounds-")
+                    || name.starts_with("trim-")
                     || name == "read-large"
                 {
                     return Err("file expansion cases require Bash-compatible shells");
@@ -482,6 +485,7 @@ mod tests {
             "--cases append-indexed-128 --shells mac-bash",
             "--cases test-log --shells dash",
             "--cases records-128 --shells dash",
+            "--cases trim-64 --shells dash",
             "--cases manifest-large --shells mac-bash",
             "--cases uri --shells dash",
         ] {
@@ -531,6 +535,7 @@ mod tests {
             "test-log",
             "concat-128",
             "records-128",
+            "trim-64",
             "names-small",
             "manifest-small",
             "uri-small",
@@ -539,7 +544,7 @@ mod tests {
         ])
         .unwrap();
         let dir = support::TempDir::new().unwrap();
-        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 7);
+        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 8);
         args.shells = vec!["compare".into()];
         for path in ["/usr/bin/true", "/usr/bin/false"] {
             let dir = support::TempDir::new().unwrap();

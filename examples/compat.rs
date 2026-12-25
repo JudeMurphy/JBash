@@ -48,6 +48,28 @@ fn case(label: &str, args: &[&str]) -> Case {
     }
 }
 
+// Enumerate every short star pattern over two letters, including the empty
+// pattern. Keep generated words quoted so the filesystem cannot expand them.
+fn trim_combinations() -> Case {
+    fn words(alphabet: &str, depth: usize) -> Vec<String> {
+        let mut all = vec![String::new()];
+        if depth > 0 {
+            for word in words(alphabet, depth - 1) {
+                all.extend(alphabet.chars().map(|c| format!("{word}{c}")));
+            }
+        }
+        all
+    }
+    let script = format!(
+        r#"for p in '{}'; do for v in '{}'; do
+printf '<%s>' "${{v#$p}}" "${{v##$p}}" "${{v%$p}}" "${{v%%$p}}"
+done; done"#,
+        words("ab*", 4).join("' '"),
+        words("ab", 5).join("' '"),
+    );
+    case("trim-combinations", &["-c", &script])
+}
+
 fn fixed() -> Vec<Case> {
     let mut cases: Vec<_> = commands::COMMANDS
         .iter()
@@ -163,7 +185,8 @@ fn fixed() -> Vec<Case> {
             ..case("startup-func", &["-c", "true"])
         },
     ]);
-    assert_eq!(cases.len(), 217);
+    cases.push(trim_combinations());
+    assert_eq!(cases.len(), 228);
     cases
 }
 
@@ -193,6 +216,9 @@ fn generated(count: usize) -> impl Iterator<Item = Case> {
         let mut code = format!("v='{value}'; printf '<%s>\\n' {expression}");
         code.push_str(r#"; printf '[%s]' "${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}" "${v//ab/xy}"; t=${v:0:3}; case "$v" in *"$t"*) printf hit;; esac; printf '<%s:%s>\n' "$v/$t" "$t${v}end" "$v""#);
         code.push_str(r#"; s=$v; s="$s$t:$s"; [[ $s == *"$t"* ]] && printf '<%s>' "$s""#);
+        let patterns = ["a*b", "a*b*a", "*a*b", "a*b*", "a**b", "*b*a*", "aa*aa"];
+        code.push_str(&format!("; p='{}'", patterns[i % patterns.len()]));
+        code.push_str(r#"; u="a${v}b"; printf '<%s>' "${u#$p}" "${u##$p}" "${u%$p}" "${u%%$p}""#);
         code.push_str(&format!(
             r#"; i={}; n={}; printf '<%s:%s>' "${{s:i:n}}" "${{#s}}"; [ -n "$v" ]"#,
             i % 95,
