@@ -8,6 +8,14 @@ description = "An experimental Bash-compatible shell for Intel and Apple Silicon
 [features]
 rust-scan = ["brush-core/rust-scan"]
 
+[[example]]
+name = "bench"
+test = true
+
+[[example]]
+name = "compat"
+test = true
+
 [dependencies]
 brush-winnow-args-adapter = "0.1"
 winnow-args = { version = "0.6", default-features = false, features = ["derive", "help-text"] }
@@ -25,3 +33,9 @@ codegen-units = 1
 
 [patch.crates-io]
 brush-core = { path = "vendor/brush-core" }
+
+[dev-dependencies]
+base64 = "0.22"
+nix = { version = "0.31", features = ["event", "feature", "fs", "poll", "process", "resource", "signal", "term"] }
+rand_mt = { version = "6.1", default-features = false }
+tokio = { version = "1", features = ["io-util", "macros", "process", "time"] }

@@ -1,0 +1,227 @@
+//! Shell workloads and independently generated output for the file and array cases.
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+use std::{fmt::Write, fs, io, path::Path};
+
+pub const STANDARD: [&str; 11] = [
+    "fresh-home",
+    "warm",
+    "warm-print",
+    "builtins",
+    "parse",
+    "expand",
+    "literals",
+    "pipeline",
+    "external",
+    "large",
+    "agent",
+];
+
+pub fn fixtures(home: &Path) -> io::Result<()> {
+    fs::write(
+        home.join("large.sh"),
+        format!(
+            "value=x\n{}echo \"${{#value}}\"\n",
+            "value=\"${value}y\"\n: \"$value\"\n".repeat(256)
+        ),
+    )?;
+    fs::create_dir(home.join("src"))?;
+    fs::write(
+        home.join("src/main.rs"),
+        "fn main() {}\nfn test() {}\n".repeat(32),
+    )
+}
+
+pub struct Case {
+    pub args: Vec<String>,
+    pub expected: Option<Vec<u8>>,
+}
+
+pub fn prepare(name: &str, home: &Path) -> io::Result<Case> {
+    let mut expected = None;
+    let mut params = Vec::new();
+    let mut args = vec!["-c".into()];
+    let size = || name.rsplit_once('-').unwrap().1.parse::<usize>().unwrap();
+    let script = match name {
+        "fresh-home" | "warm" | "first-launch" => ":".to_owned(),
+        "warm-print" => "printf ready".into(),
+        "builtins" => r#"i=0; while [ "$i" -lt 100 ]; do :; i=$((i+1)); done; echo "$i""#.into(),
+        "parse" | "large" => {
+            args.clear();
+            if name == "parse" {
+                args.push("-n".into());
+            }
+            "large.sh".into()
+        }
+        "expand" => {
+            "v=alpha/beta; ".to_owned() + &r#"printf "%s:%s " "${v#*/}" "${v%/*}"; "#.repeat(48)
+        }
+        "literals" => {
+            "printf \"%s\" ".to_owned()
+                + &"src/agent/session/example/repository/subfolder/file.rs ".repeat(128)
+        }
+        "pipeline" => r"printf 'b\na\n' | /usr/bin/sort | /usr/bin/tr a-z A-Z".into(),
+        "external" => "/usr/bin/true && ".repeat(4) + "/bin/echo ok",
+        "agent" => "test -f src/main.rs && grep -n 'fn ' src/main.rs | head -n 3 &&
+        sed -n '1,8p' src/main.rs && find src -name '*.rs' | sort && wc -l src/main.rs"
+            .into(),
+        "print-128" | "print-4096" | "print-8192" | "print-loop" => {
+            let looped = name == "print-loop";
+            let n = if looped { 1024 } else { size() };
+            params.extend((0..n).map(|i| format!("src/mod_{i:04}/test.rs")));
+            if looped {
+                r#"for p in "$@"; do printf '%s\n' "$p"; done"#
+            } else {
+                r#"printf '%s\n' "$@" "#
+            }
+            .into()
+        }
+        "paths-128" | "paths-2048" => {
+            params.extend((0..size()).map(|i| format!("module_{i:04}")));
+            r#"root="src/app"; ext=rs; for p in "$@"; do echo "$root/$p.$ext"; done"#.into()
+        }
+        "pairs-128" | "pairs-2048" | "pairs-8192" => {
+            params.extend((0..size()).map(|i| format!("item_{i:04}")));
+            r#"printf '%s:%s\n' "$@" "#.into()
+        }
+        "names-small" | "names" | "names-large" => {
+            let n = match name {
+                "names-small" => 32,
+                "names" => 512,
+                _ => 1024,
+            };
+            let mut paths = String::new();
+            let mut basenames = String::new();
+            for i in 0..n {
+                writeln!(
+                    paths,
+                    "src/workspace/project{i:04}/tests/model_test_{i:04}.rs"
+                )
+                .unwrap();
+                writeln!(basenames, "model_test_{i:04}.rs").unwrap();
+            }
+            fs::write(home.join(name), paths)?;
+            expected = Some(basenames.into_bytes());
+            params.push(name.into());
+            r#"lines=$(/bin/cat "$1") || exit 1
+nl='
+'
+rest=$lines$nl
+while [ -n "$rest" ]; do
+    entry=${rest%%"$nl"*}
+    rest=${rest#*"$nl"}
+    printf '%s\n' "${entry##*/}"
+done"#
+                .into()
+        }
+        "log-small" | "log-medium" | "log" | "log-large" => {
+            let n = match name {
+                "log-small" => 128,
+                "log-medium" => 1024,
+                "log" => 4096,
+                _ => 32768,
+            };
+            let mut log = String::new();
+            for i in 0..n {
+                writeln!(log, "check test_package_{i:04} ... ok").unwrap();
+            }
+            fs::write(home.join(name), log)?;
+            let mut hits = String::new();
+            for i in (0..n).step_by(n / 64) {
+                writeln!(hits, "test_package_{i:04}").unwrap();
+            }
+            expected = Some(hits.into_bytes());
+            params.push(name.into());
+            params.extend(
+                (0..2 * n)
+                    .step_by(n / 64)
+                    .map(|i| format!("test_package_{i:04}")),
+            );
+            r#"log=$(/bin/cat "$1") || exit 1
+shift
+for term in "$@"; do
+    case "$log" in *"$term"*) printf '%s\n' "$term";; esac
+done"#
+                .into()
+        }
+        "case-128" | "case-2048" | "case-8192" => {
+            params.extend(
+                (0..size()).map(|i| format!("src/module_{i:04}.{}", ["rs", "py", "txt"][i % 3])),
+            );
+            r#"for f in "$@"; do case "$f" in src/*.rs|src/*.py) printf "%s\n" "$f";; esac; done"#
+                .into()
+        }
+        "file-tests" => {
+            params.extend(
+                ["src/main.rs", "src/absent", "src", "large.sh"]
+                    .repeat(256)
+                    .into_iter()
+                    .map(str::to_owned),
+            );
+            r#"for f in "$@"; do if [ -f "$f" ]; then echo "$f"; fi; done"#.into()
+        }
+        "uri" | "uri-small" => {
+            let n = if name == "uri" { 192 } else { 3 };
+            let payload = BASE64.encode((0..=255).collect::<Vec<u8>>().repeat(n));
+            fs::write(
+                home.join(name),
+                format!("data:application/octet-stream;base64,{payload}"),
+            )?;
+            expected = Some((payload + "\n").into_bytes());
+            params.push(name.into());
+            r#"uri=$(<"$1"); printf '%s\n' "${uri##*,}""#.into()
+        }
+        "manifest" | "manifest-small" | "manifest-large" | "read-large" => {
+            let n = match name {
+                "manifest" => 320,
+                "manifest-small" => 64,
+                _ => 32768,
+            };
+            let mut data = String::new();
+            for i in 0..n {
+                writeln!(data, "src/project{i:05}/tests/model_test.rs: OK\r").unwrap();
+            }
+            if name == "read-large" {
+                fs::write(home.join("report"), &data)?;
+                expected = Some(data.into_bytes());
+                r#"data=$(<report); printf '%s\n' "$data""#.into()
+            } else {
+                fs::write(home.join(name), &data)?;
+                expected = Some(data.replace("src", "lib").into_bytes());
+                params.push(name.into());
+                r#"paths=$(<"$1"); printf '%s\n' "${paths//src/lib}""#.into()
+            }
+        }
+        "long-words" => format!(
+            "for x in {}; do : {}; done",
+            "x ".repeat(256),
+            ("a".repeat(4096) + " ").repeat(4)
+        ),
+        _ => {
+            let (decl, index, n) = match name.rsplit_once('-') {
+                Some((
+                    kind @ ("append-assoc" | "append-indexed"),
+                    "128" | "1024" | "4096" | "8192",
+                )) => {
+                    if kind == "append-indexed" {
+                        ("a=()", "1", size())
+                    } else {
+                        ("declare -A a", "unit", size())
+                    }
+                }
+                _ => return Err(io::Error::other(format!("unknown benchmark {name}"))),
+            };
+            expected = Some(vec![b'x'; 1024 * n]);
+            params.push("x".repeat(1024));
+            params.resize(n + 1, "1".into());
+            format!(
+                r#"{decl}; p=$1; shift; for x in "$@"; do a[{index}]+="$p"; done; printf "%s" "${{a[{index}]}}""#
+            )
+        }
+    };
+    args.push(script);
+    if !params.is_empty() {
+        args.push("test".into());
+        args.extend(params);
+    }
+    Ok(Case { args, expected })
+}

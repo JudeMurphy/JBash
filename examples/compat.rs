@@ -1,0 +1,290 @@
+//! Black-box differential checks. Use trusted binaries with the synthetic fixtures below.
+#[path = "../tests/support/commands.rs"]
+mod commands;
+#[path = "../tests/support/seed.rs"]
+mod seed;
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+use futures::{StreamExt, stream};
+use seed::Seed;
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::{ExitCode, Output},
+};
+use support::{TempDir, run, shell};
+use winnow_args::Args;
+
+#[derive(Args)]
+struct Options {
+    /// Trusted GNU Bash oracle (default target/oracle/bash53).
+    #[arg(long)]
+    bash: Option<PathBuf>,
+    /// Number of deterministic generated cases (default 256).
+    #[arg(long)]
+    fuzz: Option<usize>,
+    /// Number of concurrent pairs, each running one instance of both shells.
+    #[arg(long)]
+    jobs: Option<usize>,
+}
+
+#[derive(Default)]
+struct Case {
+    label: String,
+    args: Vec<String>,
+    stdin: &'static str,
+    file: Option<(&'static str, String)>,
+    env: Option<(&'static str, &'static str)>,
+}
+
+fn case(label: &str, args: &[&str]) -> Case {
+    Case {
+        label: label.into(),
+        args: args.iter().map(|s| s.to_string()).collect(),
+        ..Case::default()
+    }
+}
+
+fn fixed() -> Vec<Case> {
+    let mut cases: Vec<_> = commands::COMMANDS
+        .iter()
+        .map(|(name, code)| case(name, &["-c", code, "test", "a b", "", "c"]))
+        .collect();
+    let formats = [
+        "%s",
+        r"%s\n",
+        r"%s\0",
+        r"%s\t",
+        r"<%s:%s>\n",
+        "%d",
+        "%%:%s",
+        r"%s\\n",
+    ];
+    for (i, fmt) in formats.iter().enumerate() {
+        let args = if *fmt == "%d" {
+            ["7", "8", "9"]
+        } else {
+            ["a b*", "", "é$(echo nope)"]
+        };
+        for n in [0, 1, 3] {
+            let mut print = case(
+                &format!("print-{i}-{n}"),
+                &["-c", &format!(" printf '{fmt}' \"$@\" "), "s"],
+            );
+            print.args.extend(args[..n].iter().map(|s| s.to_string()));
+            cases.push(print);
+        }
+    }
+    let mut append = case(
+        "append-blocks",
+        &[
+            "-c",
+            r#"declare -A a; for p in "$@"; do a[key]+="$p"; done; printf "%s" "${a[key]}""#,
+            "test",
+        ],
+    );
+    append
+        .args
+        .extend(std::iter::repeat_n("x".repeat(1024), 256));
+    cases.extend([
+        case("bare-print", &["-c", "printf ready"]),
+        Case {
+            file: Some(("init", "printf(){ echo function; }\n".into())),
+            env: Some(("BASH_ENV", "./init")),
+            ..case("print-init", &["-c", "printf ready"])
+        },
+        case("print-redirect", &["-c", "printf ready >log"]),
+        case(
+            "print-quoted",
+            &["-c", r#"printf 'a%s' 'x' '%s' "$@" "#, "t", "ok"],
+        ),
+        append,
+        Case {
+            file: Some(("report", "src/é\r\n".repeat(32768))),
+            ..case("read-large", &["-c", r#"v=$(<report); printf "%s" "$v""#])
+        },
+        Case {
+            file: Some(("report", "a".repeat(262144))),
+            ..case(
+                "pipe-large",
+                &["-c", r#"v=$(cat <report); printf "%s" "$v""#],
+            )
+        },
+        Case {
+            stdin: "echo \"$1\"\nif true; then\n echo yes\nfi\nexit 5\n",
+            ..case("stdin", &["-s", "--", "one two"])
+        },
+        Case {
+            file: Some(("test.sh", "#!/bin/bash\necho \"$0:$1\"\nexit 9\n".into())),
+            ..case("script", &["test.sh", "one two"])
+        },
+        case("posix", &["--posix", "-c", r#"f(){ echo "$1"; }; f hi"#]),
+        case(
+            "options",
+            &["-eu", "-o", "pipefail", "-c", "false | true; echo BAD"],
+        ),
+        case("parse-only", &["-n", "-c", "echo BAD > f"]),
+        Case {
+            file: Some(("init", "x=read\n".into())),
+            env: Some(("BASH_ENV", "$HOME/init")),
+            ..case("startup", &["-c", "echo \"$x\""])
+        },
+        Case {
+            file: Some(("init", "exit 17\n".into())),
+            env: Some(("BASH_ENV", "./init")),
+            ..case("startup-exit", &["-c", "echo bad"])
+        },
+        Case {
+            stdin: "read x\ninput\necho \"$x\"\n",
+            ..case("stdin-read", &["-s"])
+        },
+        Case {
+            file: Some(("check.sh", "printf bad > side\n".into())),
+            ..case("parse-script", &["-n", "check.sh"])
+        },
+        case("noexec-loop", &["-n", "-c", "while true; do :; done"]),
+        Case {
+            env: Some(("BASH_FUNC_true%%", "() { echo overridden; }")),
+            ..case("startup-override", &["-c", "true"])
+        },
+        Case {
+            file: Some(("init", "true(){ echo custom; }\n".into())),
+            env: Some(("BASH_ENV", "./init")),
+            ..case("startup-func", &["-c", "true"])
+        },
+    ]);
+    assert_eq!(cases.len(), 189);
+    cases
+}
+
+fn generated(count: usize) -> impl Iterator<Item = Case> {
+    // Only data inside single quotes varies. Never generate executable shell code.
+    let chars = b"ab $*?{}\"()<>!;|#~:\\-\t\n";
+    let expressions = [
+        r#""$v""#,
+        r#""${v:-no}""#,
+        r#""${#v}""#,
+        r#""${v//a/z}""#,
+        r#""${v%?}""#,
+        "$v",
+    ];
+    let mut rng = Seed::new(481516);
+    (0..count).map(move |i| {
+        // The original generator used 53-bit fractions to sample with replacement.
+        let value: String = (0..rng.below(75))
+            .map(|_| {
+                let hi = u64::from(rng.0.next_u32() >> 5);
+                let lo = u64::from(rng.0.next_u32() >> 6);
+                let x = ((hi << 26) | lo) as f64 / (1u64 << 53) as f64;
+                chars[(x * chars.len() as f64) as usize] as char
+            })
+            .collect();
+        let expression = expressions[rng.below(expressions.len())];
+        let mut code = format!("v='{value}'; printf '<%s>\\n' {expression}");
+        code.push_str(r#"; printf '[%s]' "${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}" "${v//ab/xy}"; t=${v:0:3}; case "$v" in *"$t"*) printf hit;; esac; printf '<%s:%s>\n' "$v/$t" "$t${v}end" "$v"; [ -n "$v" ]"#);
+        case(&format!("quoted-{i}"), &["-c", &code])
+    })
+}
+
+#[test]
+fn seeded_quoted_input() {
+    let first = generated(1).next().unwrap();
+    assert!(first.args[1].starts_with(
+        r#"v=' #;:-\|\|
+?{:a~-b}";:(:)! {b:;" ~'; printf '<%s>\n' "${v%?}";"#
+    ));
+}
+
+type Files = BTreeMap<PathBuf, (u32, Vec<u8>)>;
+
+fn snapshot(home: &Path, dir: &Path, files: &mut Files) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let meta = path.symlink_metadata()?;
+        let bytes = if meta.is_file() {
+            fs::read(&path)?
+        } else if meta.is_symlink() {
+            fs::read_link(&path)?.into_os_string().into_encoded_bytes()
+        } else {
+            if meta.is_dir() {
+                snapshot(home, &path, files)?;
+            }
+            Vec::new()
+        };
+        files.insert(
+            path.strip_prefix(home).unwrap().to_owned(),
+            (meta.mode(), bytes),
+        );
+    }
+    Ok(())
+}
+
+async fn check(exe: &Path, c: &Case) -> io::Result<(Output, Files)> {
+    let home = TempDir::new()?;
+    if let Some((name, data)) = &c.file {
+        fs::write(home.path().join(name), data)?;
+    }
+    let mut cmd = shell(exe, home.path());
+    if let Some((key, value)) = c.env {
+        cmd.env(key, value);
+    }
+    let output = run(cmd.args(&c.args), c.stdin).await?;
+    let mut files = Files::new();
+    snapshot(home.path(), home.path(), &mut files)?;
+    Ok((output, files))
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> io::Result<ExitCode> {
+    let options = Options::parse();
+    let bash = options
+        .bash
+        .unwrap_or_else(|| PathBuf::from("target/oracle/bash53"))
+        .canonicalize()?;
+    let jbash = support::jbash("target/release/jbash");
+    let cases = fixed();
+    let fuzz = options.fuzz.unwrap_or(256);
+    let total = cases
+        .len()
+        .checked_add(fuzz)
+        .ok_or_else(|| io::Error::other("too many cases"))?;
+    let parallel = options.jobs.unwrap_or_else(|| {
+        std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))
+    });
+    if !(1..=8).contains(&parallel) {
+        return Err(io::Error::other(
+            "--jobs accepts one to eight concurrent pairs",
+        ));
+    }
+    let mut results = stream::iter(cases.into_iter().chain(generated(fuzz)))
+        .map(|c| {
+            let (bash, jbash) = (&bash, &jbash);
+            async move {
+                let (expected, actual) = tokio::join!(check(bash, &c), check(jbash, &c));
+                if matches!((&expected, &actual), (Ok(a), Ok(b)) if a == b) {
+                    true
+                } else {
+                    eprintln!(
+                        "{}: {:.350} != {:.350}",
+                        c.label,
+                        format!("{expected:?}"),
+                        format!("{actual:?}")
+                    );
+                    false
+                }
+            }
+        })
+        .buffer_unordered(parallel);
+    let mut passed = 0;
+    while let Some(ok) = results.next().await {
+        passed += usize::from(ok);
+    }
+    println!(
+        "{passed}/{total} exact matches ({} cases, {fuzz} generated)",
+        total - fuzz
+    );
+    Ok(ExitCode::from(u8::from(passed != total)))
+}

@@ -2,6 +2,8 @@
 
 > Historical M4-only build. See the [current universal build and measurements](../README.md#m4-benchmarks).
 
+These measurements used Python worker processes. The commands below use the [Rust driver](../examples/bench.rs) to repeat the same [workloads](../bench/cases.rs) with persistent worker threads. Both use the same seeded shell shuffle, clock boundaries and CSV columns. For comparisons, measure all shells with the same driver. The [Python driver](https://github.com/JudeMurphy/JBash/blob/fa6b90aaf25be69d971ae33f06e242d888d48f7b/bench/run.py) remains available in Git history.
+
 On December 24, 2026 the test host was an Apple M4 with 10 logical cores, 24 GiB RAM and macOS 26.6.2 (25G83). Rust 1.100.0 targeted `aarch64-apple-darwin` with `target-cpu=apple-m4`. The system shells were Bash 3.2.57, Zsh 5.9, Dash as shipped in 25G83, and Ksh 93u+ 2012-08-01. GNU Bash 5.3.20 was a private, checksum-verified [Homebrew Tahoe bottle](https://formulae.brew.sh/formula/bash) linked to Homebrew readline, gettext and ncurses. Library loading and signing differences are part of the startup results.
 
 ## Six-shell performance target
@@ -61,7 +63,7 @@ The top-level `-c` parser no longer clones the program into a cache just before 
 
 ### Workloads and reproduction
 
-The [driver](../bench/run.py) retains all 11 standard workloads. Two additional scripts run unchanged under all six shells. Both read a synthetic file with `/bin/cat`. Each preflight checks exact output against an independent Python calculation, empty stderr and a successful exit. Timed runs include startup and redirect output to the null device.
+The driver retains all 11 standard workloads. Two additional scripts run unchanged under all six shells. Both read a synthetic file with `/bin/cat`. Each preflight checks exact output against an independent calculation, empty stderr and a successful exit. Timed runs include startup and redirect output to the null device.
 
 - `names` takes a newline-separated list of 512 paths, splits it with shell parameter expansion, and prints each basename. Controls use 32 and 1,024 entries. Repeatedly shortening a string still copies data, so this loop can scale poorly. A streaming implementation could behave differently.
 - `log` uses `case` to check 128 quoted test names against 4,096 synthetic test results and print the 64 matches. Controls use 128 and 1,024 lines. Every run performs the same number of lookups. Both workloads were selected after profiling, so read them alongside the unchanged suite.
@@ -70,11 +72,12 @@ Set `GNU_BASH` to a trusted GNU Bash 5.3 binary. Run at the repository root. The
 
 ```sh
 cargo build --release --locked
+cargo build --locked --release --example bench
 base=$(mktemp -d "$PWD/target/previous.XXXXXXXX")
 git archive 25bce0b1567189d394ed949382d59bef608da3e2 | tar -x -C "$base"
 (cd "$base" && cargo build --release --locked)
 run_shell_comparison() {
-  /usr/bin/python3 bench/run.py --bash "$GNU_BASH" --repeats 21 --cold 21 \
+  target/release/examples/bench --bash "$GNU_BASH" --repeats 21 --cold 21 \
     --shells jbash mac-bash gnu-bash zsh dash ksh compare \
     --compare "$base/target/release/jbash" "$@"
 }
@@ -124,16 +127,17 @@ Use the same compiler and host for both release builds. The `compare` rows in th
 
 ```sh
 cargo build --locked --release
+cargo build --locked --release --example bench
 base=$(mktemp -d "$PWD/target/initial.XXXXXXXX")
 git archive d136d0956efeca1eba5c14376f83fd1ac29dd620 | tar -x -C "$base"
 (cd "$base" && cargo build --locked --release)
 initial="$base/target/release/jbash"
-/usr/bin/python3 bench/run.py --bash "$GNU_BASH" --sessions 1 --repeats 21 \
+target/release/examples/bench --bash "$GNU_BASH" --sessions 1 --repeats 21 \
   --shells jbash mac-bash gnu-bash compare --compare "$initial" \
   --cases uri-small uri manifest-small manifest read-large
-/usr/bin/python3 bench/run.py --bash "$GNU_BASH" --sessions 1 --repeats 21 \
+target/release/examples/bench --bash "$GNU_BASH" --sessions 1 --repeats 21 \
   --shells jbash gnu-bash compare --compare "$initial" --cases manifest-large
-/usr/bin/python3 bench/run.py --bash "$GNU_BASH" --sessions 1 8 16 30 --repeats 21 --cold 21 \
+target/release/examples/bench --bash "$GNU_BASH" --sessions 1 8 16 30 --repeats 21 --cold 21 \
   --shells jbash mac-bash gnu-bash zsh dash ksh compare --compare "$initial"
 ```
 
@@ -172,7 +176,7 @@ The shell tests for a synthetic source file, searches for functions, reads selec
 
 ## Method
 
-1. [The driver](../bench/run.py) preflights identical inputs for status zero, matching stdout and empty stderr. It uses a temporary working directory, a controlled environment, `LC_ALL=C`, system tools and no user startup files. Zsh gets `-f`. Timed runs redirect standard streams to the null device.
+1. The driver preflights identical inputs for status zero, matching stdout and empty stderr. It uses a temporary working directory, a controlled environment, `LC_ALL=C`, system tools and no user startup files. Zsh gets `-f`. Timed runs redirect standard streams to the null device.
 2. Persistent Python worker processes launch one native shell each with `os.posix_spawn` and collect it with `wait4`. The parent releases each batch over local sockets. The clock starts just before spawn and ends after reap. Launches can be staggered by the OS. Session count is the requested batch width.
 3. Each case has 21 timed batches per shell and width, 76,230 timed shells in total. A seeded shuffle changes shell order every round. Warm cases discard one additional batch. Per-session medians and nearest-rank p95 pool all observations for a cell. Throughput is the median of batch size divided by time from earliest start to last completion.
 4. CPU is Darwin's reported user plus system time for the reaped PID. RSS is the reported maximum resident size in bytes converted to MiB. Child accounting and replacement of the shell by the final command can affect these figures. They do not measure simultaneous process-tree memory. No background-load correction, thermal control or confidence intervals were applied.
@@ -193,11 +197,12 @@ Use a trusted GNU Bash executable and run from the repository root. Preserve the
 cargo build --locked --release --features rust-scan
 cp target/release/jbash target/scalar
 cargo build --locked --release
-/usr/bin/python3 bench/run.py --bash "$GNU_BASH" --repeats 21 --cold 21 >target/results.csv
-/usr/bin/python3 bench/run.py --shells jbash compare --compare target/scalar \
+cargo build --locked --release --example bench
+target/release/examples/bench --bash "$GNU_BASH" --repeats 21 --cold 21 >target/results.csv
+target/release/examples/bench --shells jbash compare --compare target/scalar \
   --sessions 1 --cases long-words --repeats 41
 rustc --edition 2024 -C opt-level=3 -C target-cpu=apple-m4 bench/scan.rs -o target/scan
 target/scan
 ```
 
-For a targeted run select `--cases warm warm-print agent --sessions 1 30`. The harness uses only standard Python libraries. The historical baseline and ThinLTO experiments are separate from the six-shell comparison.
+For a targeted run select `--cases warm warm-print agent --sessions 1 30`. Run `cargo test --locked --example bench` to check the driver. The historical baseline and ThinLTO experiments are separate from the six-shell comparison.

@@ -78,13 +78,14 @@ mkdir -p "$HOME/.claude/skills" && ln -s "$PWD/.agents/skills/jbash" "$HOME/.cla
 
 ### Codex across projects
 
-Run this command with Python 3 and Codex’s built-in skill installer.
+From the checkout root, link the same skill into your Codex skills folder. Keep this checkout in place.
 
 ```sh
-python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" --repo JudeMurphy/JBash --path .agents/skills/jbash
+skills="${CODEX_HOME:-$HOME/.codex}/skills"
+mkdir -p "$skills" && ln -s "$PWD/.agents/skills/jbash" "$skills/"
 ```
 
-The installer stops if the skill already exists.
+Skip the link if you already have a `jbash` skill there.
 
 ## What runs today
 
@@ -94,7 +95,7 @@ The installer stops if the skill already exists.
 | Bash scripts | Functions, indexed and associative arrays, loops, arithmetic, `[[ … ]]`, globbing and parameter expansion |
 | Automation | Pipelines, `pipefail`, redirection, heredocs, command and process substitution, traps and PID waits |
 
-Both the universal build and the scalar scanner build matched GNU Bash 5.3.20 in **1,213 comparisons each**. The [test suite](tests/compat.py) checks stdout, stderr, exit status and filesystem changes across 189 fixed cases and 1,024 generated cases. See the [compatibility matrix](docs/compatibility.md) before relying on JBash for a script.
+Both the universal build and the scalar scanner build matched GNU Bash 5.3.20 in **1,213 comparisons each**. The [Rust test suite](examples/compat.rs) checks stdout, stderr, exit status and filesystem changes across 189 fixed cases and 1,024 generated cases. See the [compatibility matrix](docs/compatibility.md) before relying on JBash for a script.
 
 ## M4 benchmarks
 
@@ -185,7 +186,9 @@ The array tests compare JBash with GNU Bash 5.3.20. The system Bash 3.2 lacks as
 
 When refreshing results, replace the headline timings, tables and chart together using only the current release and its matched competitors.
 
-The [runner](bench/run.py) checks output, diagnostics and status before timing. It shuffles the shell order each round with OS caches enabled. Outside the array stress tests, each warm test has one warm-up and 13 measured batches at one session or nine at higher concurrency. Fresh-home runs use five new home directories without a warm-up. CSVs include p95 latency, CPU time and peak RSS.
+The published CSVs came from the [original driver](https://github.com/JudeMurphy/JBash/blob/fa6b90aaf25be69d971ae33f06e242d888d48f7b/bench/run.py). The [Rust runner](examples/bench.rs) uses the same [workloads](bench/cases.rs), seeded shell order and CSV fields. It uses persistent worker threads to launch shells with `posix_spawn` and collect resource usage with `wait4`. Driver overhead can affect timings, so measure all shells together.
+
+The runner checks output, diagnostics and exit status before timing and shuffles shell order each round with OS caches enabled. Outside the array stress tests, each warm test has one warm-up and 13 measured batches at one session or nine at higher concurrency. Fresh-home runs use five new home directories without a warm-up. CSVs include p95 latency, CPU time and peak RSS.
 
 Each shell gets the same scripts and fixtures. The agent script checks, searches and reads source, enumerates paths, sorts and counts lines. The three argument tests call `printf '%s\n' "$@"` once. The loop calls it once per path. The build tests expand `"$root/$p.$ext"` inside a loop. Pair formatting uses `printf '%s:%s\n' "$@"` with two arguments per record. The filters use `case` to select Rust and Python source paths, then print each match. File tests check 1,024 existing and missing paths. Log searches make 128 literal queries per file with 64 hits and 64 misses. Timed output goes to `/dev/null`, so these numbers exclude terminal rendering.
 
@@ -195,17 +198,18 @@ Each shell gets the same scripts and fixtures. The agent script checks, searches
 Build the universal release above and provide a trusted GNU Bash 5.3.20 at `target/oracle/bash53`.
 
 ```sh
+cargo build --locked --release --example bench
 export JBASH=target/universal/jbash
-python3 bench/run.py \
+target/release/examples/bench \
   --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 1 --repeats 13 \
   --cases fresh-home warm warm-print builtins parse expand literals pipeline external large \
   agent names-small names names-large log-small log-medium log print-128 print-4096 print-8192 print-loop \
   paths-128 paths-2048 pairs-128 pairs-2048 pairs-8192 \
   case-128 case-2048 case-8192 file-tests log-large >target/single.csv
-python3 bench/run.py \
+target/release/examples/bench \
   --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 8 16 30 --repeats 9 \
   --cases warm warm-print print-128 print-8192 pairs-2048 pairs-8192 agent case-2048 >target/parallel.csv
-python3 bench/run.py \
+target/release/examples/bench \
   --shells jbash gnu-bash --sessions 1 --repeats 5 \
   --cases append-indexed-128 append-indexed-1024 append-indexed-4096 append-indexed-8192 \
   append-assoc-128 append-assoc-1024 append-assoc-4096 append-assoc-8192 >target/assembly.csv
@@ -223,7 +227,7 @@ JBash parses and executes commands itself. GNU Bash serves as a test oracle. The
 - **Strings and paths.** [Simple printf formats](src/printf.rs) stream repeated string fields and separators through a bounded buffer after builtin lookup and redirection. A whole quoted `"$@"` preserves the original argument boundaries directly. The [expander](vendor/brush-core/src/expansion.rs) joins ordinary variables inside double quotes, reads positional arguments and trims literal prefixes or suffixes without building a pattern. Complex quoting, arrays, dynamic variables and side effects use the general expander.
 - **Faster decisions.** The [interpreter](vendor/brush-core/src/interp.rs) reads ordinary quoted `case` variables without copying the value. It checks simple patterns such as `src/*.rs` directly. Compound patterns, case folding and fallthrough use the general matcher. [File tests](src/condition.rs) check the filesystem after builtin resolution, without reusing old results.
 - **Fewer process launches.** Builtins run inside the shell. Eligible external commands use macOS `posix_spawnp`. Commands that need descriptor remapping or foreground terminal control follow the general execution path.
-- **Behavior checked against Bash.** The [test harness](tests/compat.py) gives both shells identical synthetic inputs in separate directories. [Native tests](tests/native.rs) exercise 10,000 parser inputs and compare the two scanners byte by byte. [Terminal tests](tests/system.py) exercise job control, cancellation and descriptor cleanup.
+- **Behavior checked against Bash.** The [test harness](examples/compat.rs) gives both shells identical synthetic inputs in separate directories. [Native tests](tests/native.rs) exercise 10,000 parser inputs and compare the two scanners byte by byte. [System tests](tests/system.rs) exercise job control, cancellation and descriptor cleanup.
 
 ## Optional user installation
 
@@ -264,20 +268,20 @@ To switch new tabs back to Zsh, remove the line referencing `jterm.zsh` from `~/
 
 ## Verify
 
-Build the universal binary first. Set `GNU_BASH` to a trusted, current GNU Bash 5.3 executable. The Python harnesses default to `target/oracle/bash53` when `--bash` is omitted. The tests use temporary directories inside `target`, controlled environments and synthetic inputs. Run them without elevated privileges.
+Build the universal binary first. Set `GNU_BASH` to a trusted GNU Bash 5.3 executable, or omit `--bash "$GNU_BASH"` to use `target/oracle/bash53`. The Rust tests use temporary directories inside `target`, controlled environments and synthetic inputs. Run them without elevated privileges. On a busy machine, add `--jobs 1` to compare one pair of shells at a time.
 
 ```sh
 cargo fmt --check
 cargo clippy --locked --release --all-targets -- -D warnings
-cargo test --locked --release
 export JBASH=target/universal/jbash
-/usr/bin/python3 tests/compat.py --bash "$GNU_BASH" --fuzz 1024
-/usr/bin/python3 tests/system.py
+cargo test --locked --release
+cargo build --locked --release --example compat
+target/release/examples/compat --bash "$GNU_BASH" --fuzz 1024
 
 # Check the same cases with the portable scanner.
 cargo test --locked --release --features rust-scan --test native
 cargo build --locked --release --features rust-scan
-JBASH=target/release/jbash /usr/bin/python3 tests/compat.py --bash "$GNU_BASH" --fuzz 1024
+JBASH=target/release/jbash target/release/examples/compat --bash "$GNU_BASH" --fuzz 1024
 cargo build --locked --release
 ```
 
