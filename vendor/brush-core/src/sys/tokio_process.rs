@@ -70,13 +70,23 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
     cmd.env_clear();
     cmd.envs(command.env);
 
-    // A closed standard stream gets the null device.
-    // TODO(redirection): close it instead, as bash does (e.g., with a `pre_exec`
-    // on Unix), so that the process fails to use it.
     let mut open_files = command.open_files;
-    cmd.stdin(take_stdio(&mut open_files, OpenFiles::STDIN_FD)?);
-    cmd.stdout(take_stdio(&mut open_files, OpenFiles::STDOUT_FD)?);
-    cmd.stderr(take_stdio(&mut open_files, OpenFiles::STDERR_FD)?);
+    let mut closed = 0u8;
+    cmd.stdin(take_stdio(
+        &mut open_files,
+        OpenFiles::STDIN_FD,
+        &mut closed,
+    )?);
+    cmd.stdout(take_stdio(
+        &mut open_files,
+        OpenFiles::STDOUT_FD,
+        &mut closed,
+    )?);
+    cmd.stderr(take_stdio(
+        &mut open_files,
+        OpenFiles::STDERR_FD,
+        &mut closed,
+    )?);
 
     cmd.inject_fds(open_files.iter_fds().map(|(fd, file)| (fd, file.clone())))
         .map_err(std::io::Error::other)?;
@@ -96,14 +106,34 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
         ProcessGroup::NewSession => cmd.lead_session(),
     }
 
+    // Keep posix_spawn available for ordinary commands. On explicit closures,
+    // release reserved standard descriptors after other child mappings are set.
+    #[cfg(unix)]
+    if closed != 0 {
+        // SAFETY: The child only performs async-signal-safe close calls and
+        // captures the error number on failure. No heap or locking operations.
+        unsafe {
+            cmd.pre_exec(move || {
+                for fd in 0..=2 {
+                    if closed & (1 << fd) != 0 && libc::close(fd) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                Ok(())
+            });
+        }
+    }
     Ok(cmd)
 }
 
 /// Takes the file for standard stream `fd` out of `open_files`, for the process
-/// to have as that stream: the null device if it's closed.
-fn take_stdio(open_files: &mut OpenFiles, fd: ShellFd) -> std::io::Result<Stdio> {
+/// to have as that stream. Reserve closed slots until child setup completes.
+fn take_stdio(open_files: &mut OpenFiles, fd: ShellFd, closed: &mut u8) -> std::io::Result<Stdio> {
     match open_files.remove_fd(fd) {
         Some(file) => commands::stdio_for(file),
-        None => Ok(Stdio::null()),
+        None => {
+            *closed |= 1 << fd;
+            Ok(Stdio::null())
+        }
     }
 }

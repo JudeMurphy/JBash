@@ -23,8 +23,11 @@ futures = "0.3"
 brush-core = "0.6.0"
 brush-builtins = "0.3.0"
 brush-interactive = { version = "0.5.0", default-features = false, features = ["vt", "minimal"] }
-nix = { version = "0.31", features = ["user"] }
-tokio = { version = "1", features = ["rt", "signal"] }
+nix = { version = "0.31", features = ["fs", "poll", "user"] }
+tokio = { version = "1", features = ["rt", "signal", "process"] }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 strip = "symbols"
@@ -35,7 +38,6 @@ codegen-units = 1
 brush-core = { path = "vendor/brush-core" }
 
 [dev-dependencies]
-base64 = "0.22"
 nix = { version = "0.31", features = ["event", "feature", "fs", "poll", "process", "resource", "signal", "term"] }
 rand_mt = { version = "6.1", default-features = false }
 tokio = { version = "1", features = ["io-util", "macros", "process", "time"] }

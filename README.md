@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="#quick-start">Get started</a> ·
+  <a href="#keep-an-agent-shell-open">Agent sessions</a> ·
   <a href="#fuse-read-only-pipelines">Fuse pipelines</a> ·
   <a href="#listing-files">List files</a> ·
   <a href="#checking-paths-in-a-loop">Check paths</a> ·
@@ -55,6 +56,22 @@ printf '%s\n' 'echo "$1"' | target/release/jbash -s -- hello
 ```
 
 Run a trusted script with `target/release/jbash path/to/script.sh arg1 arg2`. Use `-n` to check syntax without executing the script. Scripts launched directly still use the interpreter named in their shebang. You can also [link JBash into `~/.local/bin`](#optional-user-installation).
+
+### Keep an agent shell open
+
+Use `--session` when a trusted runner needs the same directory, functions or variables across several approved requests. At 30 agents, [reusing a shell](#persistent-agent-throughput) handled **11.85×** as many four-file checks per second as launching JBash for each request.
+
+```sh
+target/universal/jbash --session --jobs 2 <<'JSON'
+{"id":1,"script":"cd src && export FILE=main.rs"}
+{"id":2,"script":"test -f \"$FILE\" && echo \"$FILE\""}
+{"id":3,"plan":[{"argv":["/bin/test","-f","main.rs"]},{"argv":["/bin/test","-f","cli.rs"]},{"argv":["/usr/bin/head","-n","1","main.rs"],"after":[0,1]}]}
+JSON
+```
+
+The first two jobs can run together. The third waits for both to succeed. Shell programs always run in order. Each reply reports statuses and captured output. Add `--jcore /trusted/dist/libjcore.dylib` at startup to use [JUtils](https://github.com/JudeMurphy/JUtils) reads and source context inside JBash.
+
+Keep one private worker per task and permission scope. Approve each operation before sending it. Commands have empty stdin and bounded output. Use standalone execution for job control or complete large streams. See the [session protocol](docs/session.md) for diagnostics, limits and shutdown, and [map suggested tests to approved commands](docs/session.md#choose-a-focused-test-with-a-trusted-runner) before running full verification.
 
 ### Fuse read-only pipelines
 
@@ -160,6 +177,22 @@ The universal JBash binary ran natively on a 10-core M4 MacBook Air with 24 GiB 
 Times are medians in milliseconds, including process startup. Each speedup divides the named shell’s time by JBash’s time for the same task. Below 1× means the named shell finished first.
 
 ![JBash on Apple M4. The mixed file test took 5.24 ms against 6.31 ms for macOS Bash. For 128 searches across 32,768 log lines, the ratios were macOS Bash 69.11×, GNU Bash 89.56×, Zsh 97.99×, Dash 98.13×, Ksh 24.77×. Listing 4,096 visible files with a shell glob took JBash 5.26 ms and GNU Bash 193.89 ms, a 36.87× speedup. At 30 sessions the 16-file count loop took 15.40 ms with --fuse, 17.37× faster than macOS Bash, 18.65× faster than GNU Bash and 16.20× faster than Dash.](docs/images/shells.svg)
+
+### Persistent agent throughput
+
+Each agent checked four project files and printed their basenames 16 times, waiting for each response. The table gives completed requests per second, including shell startup and teardown. Persistent JBash uses JSON frames with separate output, status and diagnostics. Persistent macOS Bash and Dash stream the same script through `-s` with fixed, known output lengths. Dash led this test at 5 of the five concurrency levels.
+
+| Agents | JBash `--session` | JBash `-c` | Reuse gain | Persistent macOS Bash | Persistent Dash |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 4,591 | 422 | 10.89× | 5,550 | 11,809 |
+| 8 | 22,703 | 2,190 | 10.37× | 22,289 | 47,889 |
+| 16 | 25,916 | 2,332 | 11.11× | 24,147 | 57,938 |
+| 30 | 27,056 | 2,283 | 11.85× | 24,714 | 60,474 |
+| 100 | 25,913 | 2,136 | 12.13× | 26,235 | 56,379 |
+
+At 30 agents, the median first JBash response took 10.64 ms and subsequent p95 was 0.77 ms. For separate one-line reads of `src/main.rs`, JBash with JCore reached 25,354 requests/s. A fresh `jutils-agent` per request reached 3,819/s and a persistent one reached 42,595/s. Prefer the dedicated worker for read-only workloads.
+
+[Full data with CPU and peak RSS](bench/results/sessions.csv) · [Reproduction and methodology](docs/session.md#verification). These are local command rates on the M4. They exclude model and network latency. The other tables measure separate workloads with fresh processes.
 
 ### Pipeline fusion at 1 to 30 sessions
 

@@ -1,6 +1,8 @@
 mod cli;
 mod condition;
+mod core;
 mod printf;
+mod session;
 mod wait;
 
 use brush_builtins::{BuiltinSet, ShellBuilderExt};
@@ -188,6 +190,9 @@ async fn execute(mut args: cli::Args) -> Result<u8> {
         return Ok(code);
     }
     shell.options_mut().fuse_pipelines = args.fuse && !args.interactive;
+    if args.session {
+        return session::serve(shell, args).await;
+    }
     if let Some(command) = args.command {
         return Ok(shell.run_dash_c_command(command).await?.exit_code.into());
     }
