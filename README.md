@@ -51,17 +51,31 @@ JBash normally inherits its environment. Noninteractive startup can run `BASH_EN
 
 The [JBash skill](.agents/skills/jbash/SKILL.md) tells coding agents to prefer JBash for compatible local commands on Apple silicon Macs. It preserves explicit interpreters and falls back to the usual shell when JBash is unavailable.
 
-This checkout includes the skill. To make it available across projects, run the following command with Python 3 and Codex’s built-in skill installer.
+Codex and [Claude Code](https://code.claude.com/docs/en/skills) share the same instructions in this checkout. Both can select the skill automatically. To request it explicitly, use `$jbash` in Codex or type the following in Claude Code.
+
+```text
+/jbash Print the JBash version and list the tracked files.
+```
+
+[Install the JBash executable](#optional-user-installation) separately. The skill leaves your login shell unchanged.
+
+### Claude Code across projects
+
+From the checkout root, link the skill into your personal skills folder. Keep this checkout in place so the link stays valid.
+
+```sh
+mkdir -p "$HOME/.claude/skills" && ln -s "$PWD/.agents/skills/jbash" "$HOME/.claude/skills/"
+```
+
+### Codex across projects
+
+Run this command with Python 3 and Codex’s built-in skill installer.
 
 ```sh
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/.system/skill-installer/scripts/install-skill-from-github.py" --repo JudeMurphy/JBash --path .agents/skills/jbash
 ```
 
-The installer adds the skill to your Codex skills directory and stops if it already exists. [Install the JBash executable](#optional-user-installation) separately. Your login shell stays unchanged.
-
-Codex can select the skill automatically. To request it explicitly, try this prompt in a Git checkout.
-
-> Use $jbash to print the JBash version and list the tracked files.
+The installer stops if the skill already exists.
 
 ## What runs today
 
