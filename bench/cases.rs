@@ -202,6 +202,24 @@ done"#
             "x ".repeat(256),
             ("a".repeat(4096) + " ").repeat(4)
         ),
+        "batch-128" | "batch-1024" | "batch-4096" | "batch-8192" | "batch-16384"
+        | "batch-args-4096" | "batch-wide-4096" | "batch-join-4096" => {
+            let n = size();
+            let mut output = String::new();
+            for i in 0..n {
+                let path = format!("src/project/module_{i:05}.rs");
+                output.push_str(&path);
+                output.push(if i % 2 == 0 { ':' } else { '\n' });
+                params.push(path);
+            }
+            expected = Some(output.into_bytes());
+            match name {
+                "batch-args-4096" => r#"for ((i=1;i<=$#;i+=2)); do printf '%s:%s\n' "${@:i:2}"; done"#,
+                "batch-wide-4096" => r#"files=("$@"); for ((i=0;i<${#files[@]};i+=16)); do printf '%s:%s\n' "${files[@]:i:16}"; done"#,
+                "batch-join-4096" => r#"files=("$@"); IFS=:; for ((i=0;i<${#files[@]};i+=2)); do printf '%s\n' "${files[*]:i:2}"; done"#,
+                _ => r#"files=("$@"); for ((i=0;i<${#files[@]};i+=2)); do printf '%s:%s\n' "${files[@]:i:2}"; done"#,
+            }.into()
+        }
         "progress-128" | "progress-1024" | "progress-4096" | "progress-8192" | "progress-12288"
         | "queue-4096" | "distinct-4096" | "argc-4096" => {
             let n = size();

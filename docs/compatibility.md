@@ -4,7 +4,7 @@ The [Rust comparator](../examples/compat.rs) uses a separate GNU Bash 5.3.20 pro
 
 The comparator runs one pair of shells per two available CPUs, with a minimum of one and a maximum of four pairs by default. Use `--jobs 1` on a shared machine or set up to eight pairs explicitly. Each shell has a five-second deadline. A timeout fails the case and terminates the shell’s process group. Use `--fuzz 0` for the fixed suite alone or `--fuzz 1024` to reproduce the full comparison.
 
-**237 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+**246 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
 
 Thirty-three cases cover indexed and associative appends, integer addition, negative indices, concatenated quotes, startup overrides, redirection and standalone string formatting with zero, one or three arguments. A native test checks exit status 141 when the reader closes a pipe.
 
@@ -25,6 +25,10 @@ The string tests cover repeated references to the same variable, inherited and a
 Substring tests vary offset, length, quoting, field splitting and scope. They exercise replacement and append across ASCII and UTF-8 values, indirect expansion, negative and octal indices, arithmetic side effects and out-of-range reads. Every generated case also takes a substring at a varying position and reports the length of the updated value.
 
 Nine count tests cover empty elements, sparse indices, overwrites, unsets, indexed and associative arrays, positional arguments, local variables, `set -u` and subscript side effects. Generated inputs also assign to an index derived from the input length, then compare both `${#a[@]}` and `${#a[*]}`.
+
+Nine list-slice tests cover sparse keys, quoted empty elements, Unicode, custom field separators, function arguments, local variables, shifts, unsets, bounds, arithmetic side effects, negative offsets and octal lengths. Generated cases also take two slices of an indexed array with varying start keys and lengths.
+
+Seventeen additional list-slice probes matched `4fe4349` on stdout, stderr and status. Four differed from GNU Bash 5.3.20. They involved a nameref, spaces from a positional `*` slice after a shift, a trailing empty field with an unquoted `@` slice under `IFS=:`, and diagnostics for a negative length. These probes are outside the exact-match count. Use GNU Bash when a script depends on those details.
 
 Thirteen additional count probes matched build `54399af` on stdout, stderr and exit status. Two also exposed existing differences from GNU Bash 5.3.20. With a nameref `w` pointing to a two-element array, `${#w[@]}` returned 1 in JBash and 2 in GNU Bash. With `set -u` and an undeclared variable, `echo "${#missing[@]}"` printed 0 and succeeded in JBash. GNU Bash reported an unbound variable and exited with status 1. These probes are outside the exact-match count.
 

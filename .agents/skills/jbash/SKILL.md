@@ -51,6 +51,7 @@ Read the runner's exit status and stderr. If the script itself needs to report t
 - For fixed-width ASCII data already in a variable, `"${data:offset:width}"` reads a field. JBash counts bytes for `${#data}`. Use GNU Bash when a script depends on locale-aware character counts.
 - For a string that starts with a marked block, `"${text#BEGIN*END}"` strips through the first matching `END`. Use `##` for the last match. A missing match leaves the string unchanged.
 - For a declared array, `${#files[@]}` counts stored elements, including empty values. For sparse arrays, iterate over `"${!files[@]}"` to get the actual indices. Use `$#` for the number of positional arguments. Choose GNU Bash for counts through namerefs or scripts that rely on `set -u` rejecting undeclared arrays.
+- To pass a batch of paths as separate arguments, quote `"${files[@]:i:n}"` for an indexed array or `"${@:i:n}"` for positional arguments. Dense arrays start at 0 and positional arguments at 1. In a sparse array the offset is a key, so stepping by the batch size can repeat entries.
 
 ## Know the limits
 

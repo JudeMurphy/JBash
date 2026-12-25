@@ -645,6 +645,31 @@ fn simple_index(shell: &Shell<impl extensions::ShellExtensions>, expr: &str) -> 
     usize::try_from(digits.parse::<i64>().ok()?).ok()
 }
 
+// A resolved list slice no longer needs its subscripts. Preserve the original
+// list's empty-field markers even when the slice ends before the list does.
+fn list_slice<'a>(
+    values: impl Iterator<Item = &'a String>,
+    count: usize,
+    concatenate: bool,
+) -> Expansion {
+    let mut values = values.peekable();
+    let mut fields = Vec::new();
+    while fields.len() < count
+        && let Some(value) = values.next()
+    {
+        fields.push(WordField::from(ExpansionPiece::list_element(
+            value.clone(),
+            values.peek().is_some(),
+        )));
+    }
+    Expansion {
+        fields,
+        concatenate,
+        kind: ExpansionKind::ElementList,
+        undefined: false,
+    }
+}
+
 // A scalar operand in case or [[ ]] cannot undergo splitting or globbing.
 pub(crate) fn scalar_parameter<'a>(
     shell: &'a Shell<impl extensions::ShellExtensions>,
@@ -1953,17 +1978,46 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 // before evaluating it so the general path keeps its original order.
                 if !indirect
                     && !self.shell.options().print_commands_and_arguments
-                    && let brush_parser::word::Parameter::Named(name) = &parameter
-                    && let Some((_, var)) = self.shell.env().get(name)
                     && let Some(start) = simple_index(self.shell, &offset.value)
                     && let Some(count) = length.as_ref().map_or(Some(usize::MAX), |expr| {
                         simple_index(self.shell, &expr.value)
                     })
-                    && let Some(s) = var.ascii_string()
                 {
-                    let start = start.min(s.len());
-                    let end = start.saturating_add(count).min(s.len());
-                    return Ok(Expansion::from(s[start..end].to_owned()));
+                    use brush_parser::word::{Parameter, SpecialParameter};
+                    match &parameter {
+                        Parameter::Named(name) => {
+                            if let Some((_, var)) = self.shell.env().get(name)
+                                && let Some(s) = var.ascii_string()
+                            {
+                                let start = start.min(s.len());
+                                let end = start.saturating_add(count).min(s.len());
+                                return Ok(Expansion::from(s[start..end].to_owned()));
+                            }
+                        }
+                        Parameter::NamedWithAllIndices { name, concatenate } => {
+                            if start < i64::MAX as usize
+                                && let Some((_, var)) = self.shell.env().get(name)
+                                && !var.is_treated_as_nameref()
+                                && let ShellValue::IndexedArray(items) = var.value()
+                            {
+                                // Offsets refer to keys, lengths count stored elements.
+                                let values = items.range(start as u64..).map(|(_, value)| value);
+                                return Ok(list_slice(values, count, *concatenate));
+                            }
+                        }
+                        Parameter::Special(SpecialParameter::AllPositionalParameters {
+                            concatenate,
+                        }) if start > 0 => {
+                            // Offset zero includes $0 and uses the general evaluator.
+                            let args = self.shell.current_shell_args();
+                            return Ok(list_slice(
+                                args.iter().skip(start - 1),
+                                count,
+                                *concatenate,
+                            ));
+                        }
+                        _ => {}
+                    }
                 }
                 let mut expanded_parameter =
                     self.expand_parameter(&parameter, indirect, context).await?;

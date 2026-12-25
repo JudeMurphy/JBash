@@ -20,15 +20,15 @@
 <path d="M676 155V366" stroke="#273246"/><text x="676" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">2.4</text>
 <path d="M796 155V366" stroke="#273246"/><text x="796" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">3</text>
 <text x="34" y="192" font-size="21" font-weight="600">Literal</text>
-<rect x="196" y="163" width="302.10" height="18" rx="4" fill="#FFBD60"/><text x="508.10" y="179" font-size="18">1.51</text>
+<rect x="196" y="163" width="317.58" height="18" rx="4" fill="#FFBD60"/><text x="523.58" y="179" font-size="18">1.59</text>
 <rect x="196" y="189" width="178.84" height="18" rx="4" fill="#8596b1"/><text x="384.84" y="205" font-size="18">Dash 0.89</text>
-<text x="966" y="193" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">0.59×</text>
+<text x="966" y="193" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">0.56×</text>
 <text x="34" y="266" font-size="21" font-weight="600">8,192 paths</text>
 <rect x="196" y="237" width="438.88" height="18" rx="4" fill="#FFBD60"/><text x="644.88" y="253" font-size="18">2.19</text>
 <rect x="196" y="263" width="524.24" height="18" rx="4" fill="#8596b1"/><text x="730.24" y="279" font-size="18">Dash 2.62</text>
 <text x="966" y="267" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">1.19×</text>
 <text x="34" y="340" font-size="21" font-weight="600">4,096 pairs</text>
-<rect x="196" y="311" width="437.94" height="18" rx="4" fill="#FFBD60"/><text x="643.94" y="327" font-size="18">2.19</text>
+<rect x="196" y="311" width="486.22" height="18" rx="4" fill="#FFBD60"/><text x="692.22" y="327" font-size="18">2.43</text>
 <rect x="196" y="337" width="418.56" height="18" rx="4" fill="#8596b1"/><text x="624.56" y="353" font-size="18">Dash 2.09</text>
-<text x="966" y="341" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">0.96×</text>
+<text x="966" y="341" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">0.86×</text>
 </g></svg>

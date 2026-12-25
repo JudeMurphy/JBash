@@ -63,6 +63,8 @@ struct Options {
         "trim-tail-1024", "trim-multi-1024",
         "progress-128", "progress-1024", "progress-4096", "progress-8192", "progress-12288",
         "queue-4096", "distinct-4096", "argc-4096",
+        "batch-128", "batch-1024", "batch-4096", "batch-8192", "batch-16384",
+        "batch-args-4096", "batch-wide-4096", "batch-join-4096",
         "first-launch", "long-words"
     ))]
     cases: Vec<String>,
@@ -118,6 +120,7 @@ impl Options {
                     }
                 } else if name.starts_with("manifest")
                     || name.starts_with("progress-")
+                    || name.starts_with("batch-")
                     || matches!(name.as_str(), "queue-4096" | "argc-4096")
                     || name.starts_with("uri")
                     || name.starts_with("records-")
@@ -545,6 +548,7 @@ mod tests {
             "records-128",
             "trim-64",
             "progress-128",
+            "batch-128",
             "names-small",
             "manifest-small",
             "uri-small",
@@ -553,7 +557,7 @@ mod tests {
         ])
         .unwrap();
         let dir = support::TempDir::new().unwrap();
-        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 9);
+        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 10);
         args.shells = vec!["compare".into()];
         for path in ["/usr/bin/true", "/usr/bin/false"] {
             let dir = support::TempDir::new().unwrap();
