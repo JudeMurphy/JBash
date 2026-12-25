@@ -11,7 +11,7 @@
 
 **JBash is a Rust shell for Intel and Apple Silicon Macs.** Run Bash-style scripts, use JBash interactively in [JTerm](#use-jbash-in-jterm) or give each coding agent its own shell session.
 
-On an M4 MacBook Air, appending 8,192 chunks to one associative array entry fell from **4.39 s to 12.18 ms**. That’s **360.12×** the previous speed for that 8 MiB report. A standalone `printf ready` improved **1.53×**. [See all 39 workloads](#m4-benchmarks).
+On an M4 MacBook Air, JBash ran a standalone `printf ready` in **1.61 ms** and the agent script in **6.93 ms**. It assembled and printed an 8 MiB report in **12.18 ms** in an array stress test. [See all 39 workloads](#m4-benchmarks).
 
 **Experimental.** Try it alongside Bash. Check [tested features](#what-runs-today) and [known differences](docs/compatibility.md) before relying on it for a script.
 
@@ -98,113 +98,115 @@ Both the universal build and the scalar scanner build matched GNU Bash 5.3.20 in
 
 ## M4 benchmarks
 
-The baseline is [8a25f28](https://github.com/JudeMurphy/JBash/commit/8a25f28). Both executables are universal builds running natively on the same M4 MacBook Air.
+The universal JBash binary ran natively on a 10-core M4 MacBook Air with 24 GiB of memory and macOS 26.6.2 (25G83) on December 25, 2026. The competing shells were macOS Bash 3.2.57, GNU Bash 5.3.20, Zsh 5.9, system Dash and Ksh 93u+ 2012-08-01.
 
-### Building reports in arrays
-
-One script appends a 1 KiB string to the same array element in a loop, then prints the complete report. The old implementation copied the growing string at each step. The [new implementation](vendor/brush-core/src/variables.rs) grows the string in place and reuses its capacity. The largest associative run reduced peak RSS from **540 MiB to 40.25 MiB**.
-
-| Array | Output | JBash ms | 8a25f28 ms | Speedup | GNU Bash ms | vs GNU Bash |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Indexed | 128 KiB | 2.72 | 2.80 | 1.03× | 6.63 | 2.44× |
-| Indexed | 1 MiB | 4.31 | 13.90 | **3.23×** | 87.36 | 20.29× |
-| Indexed | 4 MiB | 8.62 | 321.48 | **37.30×** | 1,239.56 | 143.84× |
-| Indexed | 8 MiB | 13.39 | 1,369.57 | **102.32×** | 5,318.36 | 397.32× |
-| Associative | 128 KiB | 2.85 | 3.25 | 1.14× | 6.86 | 2.41× |
-| Associative | 1 MiB | 4.05 | 22.73 | **5.62×** | 87.25 | 21.55× |
-| Associative | 4 MiB | 7.90 | 679.58 | **85.98×** | 1,238.53 | 156.70× |
-| Associative | 8 MiB | 12.18 | 4,387.66 | **360.12×** | 5,335.52 | 437.91× |
-
-These are single-session stress tests. Five measured runs follow a warm-up at each size, with a byte-for-byte output check before timing. GNU Bash 5.3.20 supports both array kinds. The system Bash 3.2 lacks associative arrays. [All array measurements](bench/results/assembly.csv).
+Times are medians in milliseconds, including process startup. Ratios divide the fastest competing shell’s time by JBash’s time on the same workload. Below 1× means JBash took longer.
 
 ### Single session
 
-![Time to print a literal, a list of 8,192 strings and 4,096 pairs on Apple M4. The table below includes timings for both builds.](docs/images/printing.svg)
+![Median time on Apple M4 for JBash and the fastest competing shell to print a literal, 8,192 paths or 4,096 pairs.](docs/images/printing.svg)
 
-Across these 31 workloads, the median speedup over the prior release was **1.01×**. Standalone string printing improved 1.44–1.55×. The agent script improved 2%, warm startup took 1% longer and the largest log search took 5% longer. That search still ran 24.81× as fast as Ksh, the quickest rival on this workload.
+JBash took **2.52 ms** to print 8,192 paths in one call. Ksh took 2.86 ms. For a single literal, Dash led at 0.92 ms to JBash’s 1.61 ms.
 
-Times are medians. Speedups divide the previous build’s or fastest rival’s time by JBash time. A value below 1× means JBash took longer.
+<details>
+<summary>All 31 single-session workloads</summary>
 
-| Workload | JBash ms | 8a25f28 ms | Speedup | Fastest rival ms | vs rival |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| New home, no-op | 1.69 | 1.62 | 0.96× | Dash 0.98 | 0.58× |
-| Warm no-op | 1.60 | 1.58 | 0.99× | Dash 0.90 | 0.56× |
-| Print ready | 1.61 | 2.48 | 1.53× | Dash 0.92 | 0.57× |
-| 100 loop iterations | 2.82 | 2.78 | 0.99× | Dash 1.11 | 0.40× |
-| Syntax check | 2.19 | 2.14 | 0.98× | Dash 1.00 | 0.46× |
-| 48 paired expansions | 2.53 | 2.47 | 0.98× | Dash 1.02 | 0.40× |
-| 128 literal paths | 2.78 | 2.84 | 1.02× | Dash 1.06 | 0.38× |
-| Three-stage pipeline | 3.80 | 3.67 | 0.96× | Dash 2.49 | 0.65× |
-| Five external commands | 7.17 | 6.91 | 0.96× | Dash 6.25 | 0.87× |
-| Run large script | 3.29 | 3.38 | 1.03× | Dash 1.40 | 0.42× |
-| Agent script | 6.93 | 7.08 | 1.02× | Dash 5.87 | 0.85× |
-| 32 paths | 3.73 | 3.79 | 1.01× | Dash 2.78 | 0.75× |
-| 512 paths | 7.05 | 7.09 | 1.01× | Dash 34.87 | **4.95×** |
-| 1,024 paths | 10.86 | 10.67 | 0.98× | Dash 114.57 | **10.55×** |
-| 128 log lines | 3.80 | 3.69 | 0.97× | Ksh 3.68 | 0.97× |
-| 1,024 log lines | 4.15 | 4.30 | 1.04× | Ksh 9.49 | 2.29× |
-| 4,096 log lines | 4.76 | 4.86 | 1.02× | Ksh 29.01 | **6.09×** |
-| Print 128 arguments | 1.59 | 2.41 | 1.51× | Dash 0.95 | 0.59× |
-| Print 4,096 arguments | 2.07 | 3.17 | 1.53× | Dash 1.93 | 0.93× |
-| Print 8,192 arguments | 2.52 | 3.90 | 1.55× | Ksh 2.86 | 1.13× |
-| 1,024 calls to printf | 4.37 | 4.32 | 0.99× | Ksh 1.85 | 0.42× |
-| Build 128 paths | 2.57 | 2.57 | 1.00× | Dash 1.09 | 0.42× |
-| Build 2,048 paths | 5.99 | 5.98 | 1.00× | Ksh 1.99 | 0.33× |
-| Format 64 pairs | 1.59 | 2.33 | 1.46× | Dash 0.91 | 0.57× |
-| Format 1,024 pairs | 1.83 | 2.63 | 1.44× | Dash 1.27 | 0.70× |
-| Format 4,096 pairs | 2.40 | 3.57 | 1.49× | Dash 2.29 | 0.95× |
-| Filter 128 paths | 2.56 | 2.71 | 1.06× | Dash 1.07 | 0.42× |
-| Filter 2,048 paths | 5.86 | 5.91 | 1.01× | Ksh 2.72 | 0.46× |
-| Filter 8,192 paths | 16.46 | 16.52 | 1.00× | Ksh 7.38 | 0.45× |
-| 1,024 file tests | 6.32 | 6.30 | 1.00× | Ksh 2.00 | 0.32× |
-| 32,768 log lines | 7.97 | 7.62 | 0.96× | Ksh 197.71 | **24.81×** |
+| Workload | JBash ms | Fastest rival ms | vs rival |
+| --- | ---: | ---: | ---: |
+| New home, no-op | 1.69 | Dash 0.98 | 0.58× |
+| Warm no-op | 1.60 | Dash 0.90 | 0.56× |
+| Print ready | 1.61 | Dash 0.92 | 0.57× |
+| 100 loop iterations | 2.82 | Dash 1.11 | 0.40× |
+| Syntax check | 2.19 | Dash 1.00 | 0.46× |
+| 48 paired expansions | 2.53 | Dash 1.02 | 0.40× |
+| 128 literal paths | 2.78 | Dash 1.06 | 0.38× |
+| Three-stage pipeline | 3.80 | Dash 2.49 | 0.65× |
+| Five external commands | 7.17 | Dash 6.25 | 0.87× |
+| Run large script | 3.29 | Dash 1.40 | 0.42× |
+| Agent script | 6.93 | Dash 5.87 | 0.85× |
+| 32 paths | 3.73 | Dash 2.78 | 0.75× |
+| 512 paths | 7.05 | Dash 34.87 | **4.95×** |
+| 1,024 paths | 10.86 | Dash 114.57 | **10.55×** |
+| 128 log lines | 3.80 | Ksh 3.68 | 0.97× |
+| 1,024 log lines | 4.15 | Ksh 9.49 | 2.29× |
+| 4,096 log lines | 4.76 | Ksh 29.01 | **6.09×** |
+| Print 128 arguments | 1.59 | Dash 0.95 | 0.59× |
+| Print 4,096 arguments | 2.07 | Dash 1.93 | 0.93× |
+| Print 8,192 arguments | 2.52 | Ksh 2.86 | 1.13× |
+| 1,024 calls to printf | 4.37 | Ksh 1.85 | 0.42× |
+| Build 128 paths | 2.57 | Dash 1.09 | 0.42× |
+| Build 2,048 paths | 5.99 | Ksh 1.99 | 0.33× |
+| Format 64 pairs | 1.59 | Dash 0.91 | 0.57× |
+| Format 1,024 pairs | 1.83 | Dash 1.27 | 0.70× |
+| Format 4,096 pairs | 2.40 | Dash 2.29 | 0.95× |
+| Filter 128 paths | 2.56 | Dash 1.07 | 0.42× |
+| Filter 2,048 paths | 5.86 | Ksh 2.72 | 0.46× |
+| Filter 8,192 paths | 16.46 | Ksh 7.38 | 0.45× |
+| 1,024 file tests | 6.32 | Ksh 2.00 | 0.32× |
+| 32,768 log lines | 7.97 | Ksh 197.71 | **24.81×** |
+
+</details>
 
 ### Parallel sessions
 
-Each column compares median wall time at the same concurrency. Each session runs a fresh process.
+Each session runs a fresh process. The first three numeric columns show median time per JBash process. Each ratio uses the same number of concurrent sessions for both shells.
 
-| Task | vs previous at 8 | 16 | 30 | vs fastest rival at 8 | 16 | 30 |
+| Task | 8 sessions (ms) | 16 (ms) | 30 (ms) | vs rival at 8 | 16 | 30 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Warm no-op | 0.91× | 0.94× | 1.05× | 0.60× | 0.60× | 0.59× |
-| Print ready | 1.49× | 1.48× | 1.55× | 0.61× | 0.62× | 0.59× |
-| Print 128 arguments | 1.55× | 1.45× | 1.49× | 0.64× | 0.63× | 0.57× |
-| Print 8,192 arguments | 1.48× | 1.52× | 1.61× | 1.13× | 1.15× | 1.15× |
-| Format 1,024 pairs | 1.56× | 1.46× | 1.57× | 0.75× | 0.72× | 0.72× |
-| Format 4,096 pairs | 1.44× | 1.61× | 1.67× | 0.91× | 0.94× | 0.96× |
-| Agent script | 0.98× | 0.99× | 0.99× | 0.96× | 1.01× | 1.01× |
-| Filter 2,048 paths | 1.01× | 0.97× | 1.02× | 0.21× | 0.18× | 0.17× |
+| Warm no-op | 2.68 | 4.37 | 7.69 | 0.60× | 0.60× | 0.59× |
+| Print ready | 2.59 | 4.39 | 7.52 | 0.61× | 0.62× | 0.59× |
+| Print 128 arguments | 2.55 | 4.37 | 7.97 | 0.64× | 0.63× | 0.57× |
+| Print 8,192 arguments | 3.73 | 5.89 | 10.22 | 1.13× | 1.15× | 1.15× |
+| Format 1,024 pairs | 2.81 | 4.67 | 7.71 | 0.75× | 0.72× | 0.72× |
+| Format 4,096 pairs | 3.67 | 5.55 | 9.78 | 0.91× | 0.94× | 0.96× |
+| Agent script | 12.58 | 22.92 | 44.60 | 0.96× | 1.01× | 1.01× |
+| Filter 2,048 paths | 20.03 | 35.82 | 67.01 | 0.21× | 0.18× | 0.17× |
 
-[Single-session data](bench/results/basics.csv) · [Parallel data](bench/results/parallel.csv) · [Earlier charts and results](https://github.com/JudeMurphy/JBash/blob/8a25f28/README.md#m4-benchmarks) · [Scanner timings](bench/results/universal-scan.txt)
+### Building reports in arrays
+
+This stress test appends 1 KiB chunks to a single array element, then prints the entire report. [JBash grows the string in place](vendor/brush-core/src/variables.rs) and reuses its capacity. The 8 MiB associative array case used **40.25 MiB** of peak resident memory.
+
+| Array | Output | JBash ms | GNU Bash ms | vs GNU Bash |
+| --- | ---: | ---: | ---: | ---: |
+| Indexed | 128 KiB | 2.72 | 6.63 | 2.44× |
+| Indexed | 1 MiB | 4.31 | 87.36 | 20.29× |
+| Indexed | 4 MiB | 8.62 | 1,239.56 | 143.84× |
+| Indexed | 8 MiB | 13.39 | 5,318.36 | 397.32× |
+| Associative | 128 KiB | 2.85 | 6.86 | 2.41× |
+| Associative | 1 MiB | 4.05 | 87.25 | 21.55× |
+| Associative | 4 MiB | 7.90 | 1,238.53 | 156.70× |
+| Associative | 8 MiB | 12.18 | 5,335.52 | 437.91× |
+
+The array tests compare JBash with GNU Bash 5.3.20. The system Bash 3.2 lacks associative arrays. The runner checks the output byte for byte, then performs one warm-up and five timed runs per size in a single session.
+
+[Single-session data](bench/results/basics.csv) · [Parallel data](bench/results/parallel.csv) · [Array data](bench/results/assembly.csv)
 
 ### How to reproduce
+
+When refreshing results, replace the headline timings, tables and chart together using only the current release and its matched competitors.
 
 The [runner](bench/run.py) checks output, diagnostics and status before timing. It shuffles the shell order each round with OS caches enabled. Outside the array stress tests, each warm test has one warm-up and 13 measured batches at one session or nine at higher concurrency. Fresh-home runs use five new home directories without a warm-up. CSVs include p95 latency, CPU time and peak RSS.
 
 Each shell gets the same scripts and fixtures. The agent script checks, searches and reads source, enumerates paths, sorts and counts lines. The three argument tests call `printf '%s\n' "$@"` once. The loop calls it once per path. The build tests expand `"$root/$p.$ext"` inside a loop. Pair formatting uses `printf '%s:%s\n' "$@"` with two arguments per record. The filters use `case` to select Rust and Python source paths, then print each match. File tests check 1,024 existing and missing paths. Log searches make 128 literal queries per file with 64 hits and 64 misses. Timed output goes to `/dev/null`, so these numbers exclude terminal rendering.
 
-Tested December 25, 2026 on an Apple M4, 10 cores, 24 GiB, macOS 26.6.2 (25G83). Both JBash builds ran their ARM64 slice. Competitors were macOS Bash 3.2.57, GNU Bash 5.3.20, Zsh 5.9, system Dash and Ksh 93u+ 2012-08-01.
-
 <details>
-<summary>Run the paired benchmarks</summary>
+<summary>Run the benchmarks</summary>
 
 Build the universal release above and provide a trusted GNU Bash 5.3.20 at `target/oracle/bash53`.
 
 ```sh
-old=$(mktemp -d "$PWD/target/previous.XXXXXX")
-git archive 8a25f28 | tar -xf - -C "$old"
-(cd "$old" && ./scripts/release.sh)
 export JBASH=target/universal/jbash
-python3 bench/run.py --compare "$old/target/universal/jbash" \
-  --shells jbash compare mac-bash gnu-bash zsh dash ksh --sessions 1 --repeats 13 \
+python3 bench/run.py \
+  --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 1 --repeats 13 \
   --cases fresh-home warm warm-print builtins parse expand literals pipeline external large \
   agent names-small names names-large log-small log-medium log print-128 print-4096 print-8192 print-loop \
   paths-128 paths-2048 pairs-128 pairs-2048 pairs-8192 \
   case-128 case-2048 case-8192 file-tests log-large >target/single.csv
-python3 bench/run.py --compare "$old/target/universal/jbash" \
-  --shells jbash compare mac-bash gnu-bash zsh dash ksh --sessions 8 16 30 --repeats 9 \
+python3 bench/run.py \
+  --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 8 16 30 --repeats 9 \
   --cases warm warm-print print-128 print-8192 pairs-2048 pairs-8192 agent case-2048 >target/parallel.csv
-python3 bench/run.py --compare "$old/target/universal/jbash" \
-  --shells jbash compare gnu-bash --sessions 1 --repeats 5 \
+python3 bench/run.py \
+  --shells jbash gnu-bash --sessions 1 --repeats 5 \
   --cases append-indexed-128 append-indexed-1024 append-indexed-4096 append-indexed-8192 \
   append-assoc-128 append-assoc-1024 append-assoc-4096 append-assoc-8192 >target/assembly.csv
 ```
@@ -278,8 +280,6 @@ cargo build --locked --release --features rust-scan
 JBASH=target/release/jbash /usr/bin/python3 tests/compat.py --bash "$GNU_BASH" --fuzz 1024
 cargo build --locked --release
 ```
-
-See the [previous benchmark notes](docs/performance.md) and [project history](docs/handoff.md) for the original M4 build.
 
 ---
 
