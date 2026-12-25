@@ -627,6 +627,24 @@ fn string_parameter<'a>(
     }
 }
 
+// Use only canonical decimal literals and variables holding them. General
+// arithmetic can mutate the source, evaluate substitutions, or use another base.
+fn simple_index(shell: &Shell<impl extensions::ShellExtensions>, expr: &str) -> Option<usize> {
+    let token = expr.trim_matches([' ', '\t']);
+    let digits = if let Some(name) = token.strip_prefix('$') {
+        string_parameter(shell, name)?
+    } else if env::valid_variable_name(token) {
+        string_parameter(shell, token)?
+    } else {
+        token
+    };
+    if (digits.len() > 1 && digits.starts_with('0')) || !digits.bytes().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    usize::try_from(digits.parse::<i64>().ok()?).ok()
+}
+
 // A scalar operand in case or [[ ]] cannot undergo splitting or globbing.
 pub(crate) fn scalar_parameter<'a>(
     shell: &'a Shell<impl extensions::ShellExtensions>,
@@ -1812,6 +1830,12 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 parameter,
                 indirect,
             } => {
+                if !indirect
+                    && let brush_parser::word::Parameter::Named(name) = &parameter
+                    && let Some(s) = string_parameter(self.shell, name)
+                {
+                    return Ok(Expansion::from(s.len().to_string()));
+                }
                 // In bash, ${#arr[i]} returns 0 for unset elements of a
                 // declared array even with `set -u`. But ${#unset_var} still
                 // errors. Allow unset only for array element/all-indices
@@ -1903,6 +1927,22 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 offset,
                 length,
             } => {
+                // Read just the selected range. On any uncertain expression, defer
+                // before evaluating it so the general path keeps its original order.
+                if !indirect
+                    && !self.shell.options().print_commands_and_arguments
+                    && let brush_parser::word::Parameter::Named(name) = &parameter
+                    && let Some((_, var)) = self.shell.env().get(name)
+                    && let Some(start) = simple_index(self.shell, &offset.value)
+                    && let Some(count) = length.as_ref().map_or(Some(usize::MAX), |expr| {
+                        simple_index(self.shell, &expr.value)
+                    })
+                    && let Some(s) = var.ascii_string()
+                {
+                    let start = start.min(s.len());
+                    let end = start.saturating_add(count).min(s.len());
+                    return Ok(Expansion::from(s[start..end].to_owned()));
+                }
                 let mut expanded_parameter =
                     self.expand_parameter(&parameter, indirect, context).await?;
 

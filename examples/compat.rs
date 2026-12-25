@@ -163,7 +163,7 @@ fn fixed() -> Vec<Case> {
             ..case("startup-func", &["-c", "true"])
         },
     ]);
-    assert_eq!(cases.len(), 207);
+    assert_eq!(cases.len(), 217);
     cases
 }
 
@@ -192,7 +192,12 @@ fn generated(count: usize) -> impl Iterator<Item = Case> {
         let expression = expressions[rng.below(expressions.len())];
         let mut code = format!("v='{value}'; printf '<%s>\\n' {expression}");
         code.push_str(r#"; printf '[%s]' "${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}" "${v//ab/xy}"; t=${v:0:3}; case "$v" in *"$t"*) printf hit;; esac; printf '<%s:%s>\n' "$v/$t" "$t${v}end" "$v""#);
-        code.push_str(r#"; s=$v; s="$s$t:$s"; [[ $s == *"$t"* ]] && printf '<%s>' "$s"; [ -n "$v" ]"#);
+        code.push_str(r#"; s=$v; s="$s$t:$s"; [[ $s == *"$t"* ]] && printf '<%s>' "$s""#);
+        code.push_str(&format!(
+            r#"; i={}; n={}; printf '<%s:%s>' "${{s:i:n}}" "${{#s}}"; [ -n "$v" ]"#,
+            i % 95,
+            i % 17
+        ));
         case(&format!("quoted-{i}"), &["-c", &code])
     })
 }

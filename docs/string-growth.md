@@ -1,5 +1,7 @@
 # Growing strings in JBash
 
+This is the [string growth experiment](https://github.com/JudeMurphy/JBash/tree/5c505027962a0b9c0c9240e1502bb88bd6b66bff) on build `5c50502`. See the [README](../README.md#m4-benchmarks) for current measurements.
+
 On December 25, 2026, the M4 MacBook Air described in the [README](../README.md#m4-benchmarks) ran both universal releases natively. The [paired results](../bench/results/growth.csv) contain seven interleaved trials per build after a byte-for-byte preflight and a warm-up. The `compare` rows use the JBash release from before this change ([3b8d610](https://github.com/JudeMurphy/JBash/tree/3b8d610f4136c5ba04a2e44e93536b910e2c8678)). Times include startup and writing the final result to `/dev/null`.
 
 ## What changed
@@ -37,7 +39,7 @@ target/release/examples/bench \
 
 ## GNU Bash control
 
-The [five-run comparison](../bench/results/scalars.csv) uses the same scripts and inputs with GNU Bash 5.3.20. The 4 MiB case ran separately. The runner waits up to ten seconds for a shell to exit and return its output before comparing bytes. GNU Bash exceeded this deadline in preflight, so there is no timed sample or speedup for that size. To check that case independently, run
+The [five-run comparison](https://github.com/JudeMurphy/JBash/blob/5c505027962a0b9c0c9240e1502bb88bd6b66bff/bench/results/scalars.csv) uses the same scripts and inputs with GNU Bash 5.3.20. The 4 MiB case ran separately. The runner waits up to ten seconds for a shell to exit and return its output before comparing bytes. GNU Bash exceeded this deadline in preflight, so there is no timed sample or speedup for that size. To check that case independently, run
 
 ```sh
 target/release/examples/bench --shells gnu-bash --sessions 1 --repeats 1 --cases concat-4096

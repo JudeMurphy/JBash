@@ -4,7 +4,7 @@ The [Rust comparator](../examples/compat.rs) uses a separate GNU Bash 5.3.20 pro
 
 The comparator runs one pair of shells per two available CPUs, with a minimum of one and a maximum of four pairs by default. Use `--jobs 1` on a shared machine or set up to eight pairs explicitly. Each shell has a five-second deadline. A timeout fails the case and terminates the shell’s process group. Use `--fuzz 0` for the fixed suite alone or `--fuzz 1024` to reproduce the full comparison.
 
-**207 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+**217 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
 
 Thirty-three cases cover indexed and associative appends, integer addition, negative indices, concatenated quotes, startup overrides, redirection and standalone string formatting with zero, one or three arguments. A native test checks exit status 141 when the reader closes a pipe.
 
@@ -22,7 +22,11 @@ Two separate probes confirmed existing differences from GNU Bash 5.3. With `v=ab
 
 The string tests cover repeated references to the same variable, inherited and automatically exported variables, local scope, command-local assignments, arrays, integers, case conversion, unset defaults, escapes and command substitution. The generated tests also append a copy of the same input and use a quoted substring in `[[ ]]`. Fixed cases check empty values, overlapping prefix and suffix patterns and the difference between quoted and unquoted patterns.
 
+Substring tests vary offset, length, quoting, field splitting and scope. They exercise replacement and append across ASCII and UTF-8 values, indirect expansion, negative and octal indices, arithmetic side effects and out-of-range reads. Every generated case also takes a substring at a varying position and reports the length of the updated value.
+
 Separate checks of the previous and current builds found the same differences from GNU Bash. For `v=prefix; declare -n w=v; w="$w!"`, JBash leaves `v` unchanged. GNU Bash writes through the nameref. Under `set -u`, expanding an unset parameter in a quoted assignment exited with status 1 in JBash and 127 in GNU Bash 5.3.20 on this Mac. Read-only assignment diagnostics and `set -x` output for pattern tests can also differ. Use GNU Bash when these details matter.
+
+In 22 additional substring probes, the current build and `5c50502` gave identical stdout, stderr and status. Five probes differed from GNU Bash 5.3.20. They covered namerefs, two unset-variable errors, malformed arithmetic and UTF-8 lengths. With `LC_ALL=en_US.UTF-8` and `v=é𝄞`, `${#v}` returned 6 bytes in JBash and 2 characters in GNU Bash. Both returned `𝄞` for `${v:1:1}`. The malformed `${v:1:2:3}` was echoed literally by JBash and rejected by GNU Bash. These probes are outside the exact-match count.
 
 ## Evidence and limitations
 

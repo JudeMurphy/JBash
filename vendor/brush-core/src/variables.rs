@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::{Display, Write};
+use std::sync::OnceLock;
 
 use crate::shell::{Shell, ShellState};
 use crate::{error, escape, extensions};
@@ -14,6 +15,9 @@ use crate::{error, escape, extensions};
 pub struct ShellVariable {
     /// The value currently associated with the variable.
     value: ShellValue,
+    /// A character offset is a byte offset throughout an ASCII string.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    ascii: OnceLock<bool>,
     /// Whether or not the variable is marked as exported to child processes.
     exported: bool,
     /// Whether or not the variable is marked as read-only.
@@ -48,6 +52,7 @@ impl Default for ShellVariable {
     fn default() -> Self {
         Self {
             value: ShellValue::String(String::new()),
+            ascii: OnceLock::new(),
             exported: false,
             readonly: false,
             enumerable: true,
@@ -75,6 +80,15 @@ impl ShellVariable {
     /// Returns the value associated with the variable.
     pub const fn value(&self) -> &ShellValue {
         &self.value
+    }
+
+    /// Borrow an ordinary string suitable for direct slicing by character offset.
+    pub(crate) fn ascii_string(&self) -> Option<&str> {
+        let ShellValue::String(s) = self.value() else {
+            return None;
+        };
+        (!self.is_treated_as_nameref() && *self.ascii.get_or_init(|| s.is_ascii()))
+            .then_some(s.as_str())
     }
 
     /// Returns whether or not the variable is exported to child processes.
@@ -248,6 +262,8 @@ impl ShellVariable {
             return Err(error::ErrorKind::ReadonlyVariable.into());
         }
 
+        // Both replacement and in-place append can change a scalar's encoding.
+        self.ascii.take();
         let value = self.convert_value_literal_for_assignment(value);
 
         if append {

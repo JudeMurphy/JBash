@@ -202,6 +202,36 @@ done"#
             "x ".repeat(256),
             ("a".repeat(4096) + " ").repeat(4)
         ),
+        "records-128" | "records-1024" | "records-4096" | "records-8192" | "records-16384"
+        | "bounds-1024" | "bounds-4096" => {
+            // A fixed-width manifest. Each row starts with an eight-digit ID.
+            let n = size();
+            let mut report = String::with_capacity(512 * n);
+            let mut ids = String::new();
+            params.push(name.into());
+            for i in 0..n {
+                params.push(report.len().to_string());
+                writeln!(report, "{i:08} {:<502}", format!("src/module_{i}/test.rs")).unwrap();
+                writeln!(ids, "{i:08}").unwrap();
+            }
+            fs::write(home.join(name), report)?;
+            expected = Some(ids.into_bytes());
+            if name.starts_with("bounds-") {
+                r#"data=$(<"$1") || exit 1
+shift
+for pos in "$@"; do
+    [[ $pos -lt ${#data} ]] || exit 1
+    printf '%s\n' "${data:pos:8}"
+done"#
+            } else {
+                r#"data=$(<"$1") || exit 1
+shift
+for pos in "$@"; do
+    printf '%s\n' "${data:pos:8}"
+done"#
+            }
+            .into()
+        }
         "concat-128" | "concat-1024" | "concat-4096" | "concat-8192" => {
             let n = size();
             expected = Some(vec![b'x'; 1024 * n]);
