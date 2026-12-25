@@ -8,7 +8,7 @@ On a 10-core M4, JBash extracted 1,024 filenames **6.57× faster than Dash** and
 
 **Experimental.** Try it alongside Bash. [Known differences](docs/compatibility.md) include job control, startup files, some builtins and expansion edge cases.
 
-[Quick start](#quick-start) · [Tested features](#what-runs-today) · [M4 benchmarks](#m4-benchmarks) · [Installation](#optional-user-installation) · [Verify](#verify)
+[Quick start](#quick-start) · [Tested features](#what-runs-today) · [M4 benchmarks](#m4-benchmarks) · [Installation](#optional-user-installation) · [JTerm](#use-jbash-in-jterm) · [Verify](#verify)
 
 ## Quick start
 
@@ -168,6 +168,24 @@ if [ "$(readlink "$link")" = "$PWD/target/release/jbash" ]; then unlink "$link";
 ```
 
 No changes to `/etc/shells`, `chsh`, system executables or shell startup files are needed. The project is a development build with a local ad hoc signature. It has no notarized installer.
+
+### Use JBash in JTerm
+
+[JTerm](https://github.com/JudeMurphy/JTerm) starts each local session in a Zsh login shell. The optional [JTerm startup rule](integrations/jterm.zsh) lets Zsh load your usual tool paths, then switches to JBash. Your account login shell, existing tabs and nested Zsh sessions stay unchanged.
+
+After installing `~/.local/bin/jbash`, run these commands from the JBash checkout. They create a dedicated JBash startup file if needed and add one line to `~/.zlogin`.
+
+```zsh
+mkdir -p "$HOME/.config/jbash"
+touch "$HOME/.config/jbash/interactive"
+install -m 600 integrations/jterm.zsh "$HOME/.config/jbash/jterm.zsh"
+line='[[ -r "$HOME/.config/jbash/jterm.zsh" ]] && source "$HOME/.config/jbash/jterm.zsh"'
+grep -Fqx "$line" "$HOME/.zlogin" 2>/dev/null || printf '\n%s\n' "$line" >> "$HOME/.zlogin"
+```
+
+Press **⌘T** in JTerm and run `ps -p $$ -o comm=`. The path should end in `/.local/bin/jbash`. Put any JBash-specific aliases or functions in `~/.config/jbash/interactive`.
+
+To switch new tabs back to Zsh, remove the line referencing `jterm.zsh` from `~/.zlogin`. You can then delete `~/.config/jbash/jterm.zsh`.
 
 ## Verify
 
