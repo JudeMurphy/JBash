@@ -56,6 +56,7 @@ struct Options {
         "uri-small", "uri", "manifest-small", "manifest", "manifest-large", "read-large",
         "append-indexed-128", "append-indexed-1024", "append-indexed-4096", "append-indexed-8192",
         "append-assoc-128", "append-assoc-1024", "append-assoc-4096", "append-assoc-8192",
+        "concat-128", "concat-1024", "concat-4096", "concat-8192", "test-log", "test-log-large",
         "first-launch", "long-words"
     ))]
     cases: Vec<String>,
@@ -96,6 +97,9 @@ impl Options {
                 }
                 if name.starts_with("append-") {
                     return Err("array assembly requires Bash with associative arrays");
+                }
+                if name.starts_with("test-log") && shell == "dash" {
+                    return Err("conditional log search requires [[ ]]");
                 }
                 if shell == "mac-bash" {
                     if name == "manifest-large" {
@@ -153,7 +157,12 @@ async fn prepare(args: &Options, home: &Path) -> io::Result<Vec<Vec<Task>>> {
             }
             cmd.args(&case.args).env("ZDOTDIR", home);
             if name != "first-launch" {
-                let out = support::finish(cmd.spawn()?, 10).await?;
+                let out = support::finish(cmd.spawn()?, 10).await.map_err(|err| {
+                    io::Error::new(
+                        err.kind(),
+                        format!("{shell}/{name} preflight failed: {err}"),
+                    )
+                })?;
                 if !out.status.success()
                     || !out.stderr.is_empty()
                     || case.expected.as_ref().is_some_and(|v| *v != out.stdout)
@@ -467,6 +476,7 @@ mod tests {
             "--cases first-launch",
             "--cases first-launch warm --sessions 1",
             "--cases append-indexed-128 --shells mac-bash",
+            "--cases test-log --shells dash",
             "--cases manifest-large --shells mac-bash",
             "--cases uri --shells dash",
         ] {
@@ -513,6 +523,8 @@ mod tests {
         let mut args = Options::parse_from([
             "--cases",
             "log-small",
+            "test-log",
+            "concat-128",
             "names-small",
             "manifest-small",
             "uri-small",
@@ -521,12 +533,18 @@ mod tests {
         ])
         .unwrap();
         let dir = support::TempDir::new().unwrap();
-        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 4);
+        assert_eq!(prepare(&args, dir.path()).await.unwrap().len(), 6);
         args.shells = vec!["compare".into()];
         for path in ["/usr/bin/true", "/usr/bin/false"] {
             let dir = support::TempDir::new().unwrap();
             args.compare = Some(path.into());
-            assert!(prepare(&args, dir.path()).await.is_err());
+            let Err(err) = prepare(&args, dir.path()).await else {
+                panic!("preflight accepted {path}");
+            };
+            assert!(
+                err.to_string()
+                    .contains("compare/log-small preflight failed")
+            );
         }
     }
 }

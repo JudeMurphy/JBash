@@ -11,7 +11,7 @@
 
 **JBash is a Rust shell for Intel and Apple Silicon Macs.** Run Bash-style scripts, use JBash interactively in [JTerm](#use-jbash-in-jterm) or give each coding agent its own shell session.
 
-On an M4 MacBook Air, JBash printed 8,192 paths in **2.52 ms**. That’s **4.48× the speed of GNU Bash** and **1.13× the speed of Ksh**, the closest competitor on this task. [Compare six shells](#single-session) or [see all 39 workloads](#m4-benchmarks).
+On an M4 MacBook Air, JBash printed 8,192 paths in **2.30 ms**, **1.14×** the speed of Dash, the closest competitor. In a [string-building stress test](#building-reports-and-searching-logs), it assembled a 1 MiB report in 1 KiB chunks **482× as fast as GNU Bash**. [Compare six shells](#single-session) or [browse all 43 matched workloads](#m4-benchmarks).
 
 **Experimental.** Try it alongside Bash. Check [tested features](#what-runs-today) and [known differences](docs/compatibility.md) before relying on it for a script.
 
@@ -95,7 +95,7 @@ Skip the link if you already have a `jbash` skill there.
 | Bash scripts | Functions, indexed and associative arrays, loops, arithmetic, `[[ … ]]`, globbing and parameter expansion |
 | Automation | Pipelines, `pipefail`, redirection, heredocs, command and process substitution, traps and PID waits |
 
-Both the universal build and the scalar scanner build matched GNU Bash 5.3.20 in **1,213 comparisons each**. The [Rust test suite](examples/compat.rs) checks stdout, stderr, exit status and filesystem changes across 189 fixed cases and 1,024 generated cases. See the [compatibility matrix](docs/compatibility.md) before relying on JBash for a script.
+Both the universal build and the scalar scanner build matched GNU Bash 5.3.20 in **1,231 comparisons each**. The [Rust test suite](examples/compat.rs) checks stdout, stderr, exit status and filesystem changes across 207 fixed cases and 1,024 generated cases. See the [compatibility matrix](docs/compatibility.md) before relying on JBash for a script.
 
 ## M4 benchmarks
 
@@ -105,46 +105,46 @@ Times are medians in milliseconds, including process startup. Each speedup divid
 
 ### Single session
 
-![JBash speedups against five shells on Apple M4. Searching 32,768 log lines took macOS Bash 69.46×, GNU Bash 89.27×, Zsh 98.86×, Dash 98.12× and Ksh 24.81× as long as JBash. Dash and Ksh beat JBash on a single literal and on 4,096 pairs.](docs/images/shells.svg)
+![JBash speedups against five shells on Apple M4. Searching 32,768 log lines took macOS Bash 68.58×, GNU Bash 88.36×, Zsh 98.15×, Dash 98.02× and Ksh 24.64× as long as JBash.](docs/images/shells.svg)
 
-For 128 searches across 32,768 log lines, JBash took **7.97 ms**. Ksh, the fastest competitor, took **197.71 ms**. Dash led on a single literal at 0.92 ms to JBash’s 1.61 ms. The chart shows all five competitors. The single-session and parallel tables use the fastest competitor for each workload and session count.
+For 128 searches across 32,768 log lines, JBash took **8.03 ms**. Ksh, the fastest competitor, took **197.95 ms**. Dash led on a single literal at 0.89 ms to JBash’s 1.60 ms. The chart shows all five competitors. The single-session and parallel tables use the fastest competitor for each workload and session count.
 
 <details>
 <summary>All 31 single-session workloads</summary>
 
 | Workload | JBash ms | Fastest rival ms | vs rival |
 | --- | ---: | ---: | ---: |
-| New home, no-op | 1.69 | Dash 0.98 | 0.58× |
-| Warm no-op | 1.60 | Dash 0.90 | 0.56× |
-| Print ready | 1.61 | Dash 0.92 | 0.57× |
-| 100 loop iterations | 2.82 | Dash 1.11 | 0.40× |
-| Syntax check | 2.19 | Dash 1.00 | 0.46× |
-| 48 paired expansions | 2.53 | Dash 1.02 | 0.40× |
-| 128 literal paths | 2.78 | Dash 1.06 | 0.38× |
-| Three-stage pipeline | 3.80 | Dash 2.49 | 0.65× |
-| Five external commands | 7.17 | Dash 6.25 | 0.87× |
-| Run large script | 3.29 | Dash 1.40 | 0.42× |
-| Agent script | 6.93 | Dash 5.87 | 0.85× |
-| 32 paths | 3.73 | Dash 2.78 | 0.75× |
-| 512 paths | 7.05 | Dash 34.87 | **4.95×** |
-| 1,024 paths | 10.86 | Dash 114.57 | **10.55×** |
-| 128 log lines | 3.80 | Ksh 3.68 | 0.97× |
-| 1,024 log lines | 4.15 | Ksh 9.49 | 2.29× |
-| 4,096 log lines | 4.76 | Ksh 29.01 | **6.09×** |
-| Print 128 arguments | 1.59 | Dash 0.95 | 0.59× |
-| Print 4,096 arguments | 2.07 | Dash 1.93 | 0.93× |
-| Print 8,192 arguments | 2.52 | Ksh 2.86 | 1.13× |
-| 1,024 calls to printf | 4.37 | Ksh 1.85 | 0.42× |
-| Build 128 paths | 2.57 | Dash 1.09 | 0.42× |
-| Build 2,048 paths | 5.99 | Ksh 1.99 | 0.33× |
-| Format 64 pairs | 1.59 | Dash 0.91 | 0.57× |
-| Format 1,024 pairs | 1.83 | Dash 1.27 | 0.70× |
-| Format 4,096 pairs | 2.40 | Dash 2.29 | 0.95× |
-| Filter 128 paths | 2.56 | Dash 1.07 | 0.42× |
-| Filter 2,048 paths | 5.86 | Ksh 2.72 | 0.46× |
-| Filter 8,192 paths | 16.46 | Ksh 7.38 | 0.45× |
-| 1,024 file tests | 6.32 | Ksh 2.00 | 0.32× |
-| 32,768 log lines | 7.97 | Ksh 197.71 | **24.81×** |
+| New home, no-op | 1.69 | Dash 0.97 | 0.58× |
+| Warm no-op | 1.57 | Dash 0.92 | 0.59× |
+| Print ready | 1.60 | Dash 0.89 | 0.56× |
+| 100 loop iterations | 3.00 | Dash 1.08 | 0.36× |
+| Syntax check | 2.14 | Dash 0.97 | 0.45× |
+| 48 paired expansions | 2.57 | Dash 0.94 | 0.37× |
+| 128 literal paths | 2.52 | Dash 0.96 | 0.38× |
+| Three-stage pipeline | 4.07 | Dash 2.48 | 0.61× |
+| Five external commands | 7.22 | Dash 6.11 | 0.85× |
+| Run large script | 3.52 | Ksh 1.41 | 0.40× |
+| Agent script | 7.03 | Dash 5.79 | 0.82× |
+| 32 paths | 4.13 | Dash 2.77 | 0.67× |
+| 512 paths | 7.01 | Dash 34.89 | **4.97×** |
+| 1,024 paths | 10.89 | Dash 114.43 | **10.51×** |
+| 128 log lines | 3.77 | Ksh 3.52 | 0.93× |
+| 1,024 log lines | 4.18 | Ksh 9.32 | 2.23× |
+| 4,096 log lines | 5.00 | Ksh 28.53 | **5.71×** |
+| Print 128 arguments | 1.58 | Dash 0.90 | 0.57× |
+| Print 4,096 arguments | 1.97 | Dash 1.78 | 0.90× |
+| Print 8,192 arguments | 2.30 | Dash 2.62 | 1.14× |
+| 1,024 calls to printf | 4.17 | Ksh 1.79 | 0.43× |
+| Build 128 paths | 2.55 | Dash 1.03 | 0.40× |
+| Build 2,048 paths | 6.16 | Ksh 2.03 | 0.33× |
+| Format 64 pairs | 1.58 | Dash 0.90 | 0.57× |
+| Format 1,024 pairs | 1.74 | Dash 1.20 | 0.69× |
+| Format 4,096 pairs | 2.29 | Dash 2.09 | 0.91× |
+| Filter 128 paths | 2.55 | Dash 1.03 | 0.40× |
+| Filter 2,048 paths | 5.93 | Ksh 2.63 | 0.44× |
+| Filter 8,192 paths | 16.30 | Ksh 7.24 | 0.44× |
+| 1,024 file tests | 6.11 | Ksh 1.93 | 0.32× |
+| 32,768 log lines | 8.03 | Ksh 197.95 | **24.64×** |
 
 </details>
 
@@ -154,41 +154,50 @@ Each session runs a fresh process. The first three numeric columns show median t
 
 | Task | 8 sessions (ms) | 16 (ms) | 30 (ms) | vs rival at 8 | 16 | 30 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Warm no-op | 2.68 | 4.37 | 7.69 | 0.60× | 0.60× | 0.59× |
-| Print ready | 2.59 | 4.39 | 7.52 | 0.61× | 0.62× | 0.59× |
-| Print 128 arguments | 2.55 | 4.37 | 7.97 | 0.64× | 0.63× | 0.57× |
-| Print 8,192 arguments | 3.73 | 5.89 | 10.22 | 1.13× | 1.15× | 1.15× |
-| Format 1,024 pairs | 2.81 | 4.67 | 7.71 | 0.75× | 0.72× | 0.72× |
-| Format 4,096 pairs | 3.67 | 5.55 | 9.78 | 0.91× | 0.94× | 0.96× |
-| Agent script | 12.58 | 22.92 | 44.60 | 0.96× | 1.01× | 1.01× |
-| Filter 2,048 paths | 20.03 | 35.82 | 67.01 | 0.21× | 0.18× | 0.17× |
+| Warm no-op | 2.63 | 4.36 | 7.47 | 0.60× | 0.63× | 0.59× |
+| Print ready | 2.59 | 4.48 | 7.45 | 0.62× | 0.61× | 0.57× |
+| Print 128 arguments | 2.59 | 4.24 | 7.85 | 0.63× | 0.66× | 0.58× |
+| Print 8,192 arguments | 3.85 | 5.63 | 10.33 | 1.07× | 1.14× | 1.04× |
+| Format 1,024 pairs | 2.88 | 4.77 | 8.23 | 0.72× | 0.71× | 0.65× |
+| Format 4,096 pairs | 3.52 | 5.34 | 9.43 | 0.92× | 0.97× | 0.92× |
+| Agent script | 12.57 | 24.13 | 43.66 | 0.95× | 0.99× | 1.01× |
+| Filter 2,048 paths | 19.93 | 36.04 | 66.57 | 0.20× | 0.17× | 0.19× |
 
-### Building reports in arrays
+### Building reports and searching logs
 
-This stress test appends 1 KiB chunks to a single array element, then prints the entire report. [JBash grows the string in place](vendor/brush-core/src/variables.rs) and reuses its capacity. The 8 MiB associative array case used **40.25 MiB** of peak resident memory.
+JBash grows ordinary strings in place for repeated assignments like `report="$report$part"`. Building an 8 MiB report from 8,192 chunks took **11.57 ms** with a peak of **39.27 MiB** in a [separate seven-run test](docs/string-growth.md). GNU Bash’s 4 MiB string test exceeded the 10-second preflight deadline while the runner waited for output and exit. The table reports matched results through 1 MiB.
+
+| Workload | JBash ms | GNU Bash ms | vs GNU Bash |
+| --- | ---: | ---: | ---: |
+| Build 128 KiB in a string | 3.65 | 41.38 | 11.35× |
+| Build 1 MiB in a string | 4.64 | 2,235.08 | 482.00× |
+| Search 4,096 lines with `[[ ]]` | 4.62 | 66.40 | 14.36× |
+| Search 32,768 lines with `[[ ]]` | 7.95 | 504.11 | 63.42× |
+
+The array version appends 1 KiB chunks to a single element, then prints the entire report. [JBash reuses the string’s capacity](vendor/brush-core/src/variables.rs). The 8 MiB associative array case used **40.19 MiB** of peak resident memory.
 
 | Array | Output | JBash ms | GNU Bash ms | vs GNU Bash |
 | --- | ---: | ---: | ---: | ---: |
-| Indexed | 128 KiB | 2.72 | 6.63 | 2.44× |
-| Indexed | 1 MiB | 4.31 | 87.36 | 20.29× |
-| Indexed | 4 MiB | 8.62 | 1,239.56 | 143.84× |
-| Indexed | 8 MiB | 13.39 | 5,318.36 | 397.32× |
-| Associative | 128 KiB | 2.85 | 6.86 | 2.41× |
-| Associative | 1 MiB | 4.05 | 87.25 | 21.55× |
-| Associative | 4 MiB | 7.90 | 1,238.53 | 156.70× |
-| Associative | 8 MiB | 12.18 | 5,335.52 | 437.91× |
+| Indexed | 128 KiB | 2.81 | 6.96 | 2.48× |
+| Indexed | 1 MiB | 4.49 | 88.39 | 19.69× |
+| Indexed | 4 MiB | 8.90 | 1,373.63 | 154.41× |
+| Indexed | 8 MiB | 13.82 | 5,431.11 | 393.11× |
+| Associative | 128 KiB | 2.88 | 6.69 | 2.32× |
+| Associative | 1 MiB | 4.28 | 87.10 | 20.37× |
+| Associative | 4 MiB | 8.11 | 1,254.72 | 154.80× |
+| Associative | 8 MiB | 12.26 | 5,480.42 | 447.00× |
 
-The array tests compare JBash with GNU Bash 5.3.20. The system Bash 3.2 lacks associative arrays. The runner checks the output byte for byte, then performs one warm-up and five timed runs per size in a single session.
+Both tables compare JBash with GNU Bash 5.3.20 in one session. System Bash 3.2 lacks associative arrays. Each test checks output byte for byte, then performs one warm-up and five timed runs per size.
 
-[Single-session data](bench/results/basics.csv) · [Parallel data](bench/results/parallel.csv) · [Array data](bench/results/assembly.csv)
+[Single-session data](bench/results/basics.csv) · [Parallel data](bench/results/parallel.csv) · [Strings and searches](bench/results/scalars.csv) · [Array data](bench/results/assembly.csv)
 
 ### How to reproduce
 
 When refreshing results, replace the headline timings, tables and chart together using only the current release and its matched competitors.
 
-The published CSVs came from the [original driver](https://github.com/JudeMurphy/JBash/blob/fa6b90aaf25be69d971ae33f06e242d888d48f7b/bench/run.py). The [Rust runner](examples/bench.rs) uses the same [workloads](bench/cases.rs), seeded shell order and CSV fields. It uses persistent worker threads to launch shells with `posix_spawn` and collect resource usage with `wait4`. Driver overhead can affect timings, so measure all shells together.
+The [Rust runner](examples/bench.rs) runs these [workloads](bench/cases.rs) with persistent worker threads. It launches each shell with `posix_spawn` and collects resource usage with `wait4`. Driver overhead can affect timings, so measure all shells together.
 
-The runner checks output, diagnostics and exit status before timing and shuffles shell order each round with OS caches enabled. Outside the array stress tests, each warm test has one warm-up and 13 measured batches at one session or nine at higher concurrency. Fresh-home runs use five new home directories without a warm-up. CSVs include p95 latency, CPU time and peak RSS.
+The runner checks output, diagnostics and exit status before timing and shuffles shell order each round with OS caches enabled. The six-shell tests use one warm-up and 13 measured batches at one session or nine at higher concurrency. Fresh-home runs use five new home directories without a warm-up. CSVs include p95 latency, CPU time and peak RSS.
 
 Each shell gets the same scripts and fixtures. The agent script checks, searches and reads source, enumerates paths, sorts and counts lines. The three argument tests call `printf '%s\n' "$@"` once. The loop calls it once per path. The build tests expand `"$root/$p.$ext"` inside a loop. Pair formatting uses `printf '%s:%s\n' "$@"` with two arguments per record. The filters use `case` to select Rust and Python source paths, then print each match. File tests check 1,024 existing and missing paths. Log searches make 128 literal queries per file with 64 hits and 64 misses. Timed output goes to `/dev/null`, so these numbers exclude terminal rendering.
 
@@ -213,6 +222,9 @@ target/release/examples/bench \
   --shells jbash gnu-bash --sessions 1 --repeats 5 \
   --cases append-indexed-128 append-indexed-1024 append-indexed-4096 append-indexed-8192 \
   append-assoc-128 append-assoc-1024 append-assoc-4096 append-assoc-8192 >target/assembly.csv
+target/release/examples/bench \
+  --shells jbash gnu-bash --sessions 1 --repeats 5 \
+  --cases concat-128 concat-1024 test-log test-log-large >target/scalars.csv
 ```
 
 </details>
@@ -225,7 +237,7 @@ JBash parses and executes commands itself. GNU Bash serves as a test oracle. The
 
 - **Rust SIMD.** The [literal scanner](vendor/brush-core/src/literal.rs) uses NEON on Apple Silicon and checks for SSSE3 on Intel. Short inputs and unsupported CPUs take a scalar path. Use `--features rust-scan` to force scalar scanning.
 - **Strings and paths.** [Simple printf formats](src/printf.rs) stream repeated string fields and separators through a bounded buffer after builtin lookup and redirection. A whole quoted `"$@"` preserves the original argument boundaries directly. The [expander](vendor/brush-core/src/expansion.rs) joins ordinary variables inside double quotes, reads positional arguments and trims literal prefixes or suffixes without building a pattern. Complex quoting, arrays, dynamic variables and side effects use the general expander.
-- **Faster decisions.** The [interpreter](vendor/brush-core/src/interp.rs) reads ordinary quoted `case` variables without copying the value. It checks simple patterns such as `src/*.rs` directly. Compound patterns, case folding and fallthrough use the general matcher. [File tests](src/condition.rs) check the filesystem after builtin resolution, without reusing old results.
+- **Faster decisions.** The [interpreter](vendor/brush-core/src/interp.rs) can inspect a string in `case` or `[[ ]]` without copying it. Simple patterns such as `src/*.rs` match directly. Compound patterns, case folding and fallthrough use the general matcher. [File tests](src/condition.rs) check the filesystem after builtin resolution, without reusing old results.
 - **Fewer process launches.** Builtins run inside the shell. Eligible external commands use macOS `posix_spawnp`. Commands that need descriptor remapping or foreground terminal control follow the general execution path.
 - **Behavior checked against Bash.** The [test harness](examples/compat.rs) gives both shells identical synthetic inputs in separate directories. [Native tests](tests/native.rs) exercise 10,000 parser inputs and compare the two scanners byte by byte. [System tests](tests/system.rs) exercise job control, cancellation and descriptor cleanup.
 

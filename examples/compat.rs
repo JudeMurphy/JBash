@@ -92,6 +92,13 @@ fn fixed() -> Vec<Case> {
     cases.extend([
         case("bare-print", &["-c", "printf ready"]),
         Case {
+            env: Some(("report", "inherited *")),
+            ..case(
+                "join-export",
+                &["-c", r#"report="$report/bin"; /bin/sh -c 'echo "$report"'"#],
+            )
+        },
+        Case {
             file: Some(("init", "printf(){ echo function; }\n".into())),
             env: Some(("BASH_ENV", "./init")),
             ..case("print-init", &["-c", "printf ready"])
@@ -156,7 +163,7 @@ fn fixed() -> Vec<Case> {
             ..case("startup-func", &["-c", "true"])
         },
     ]);
-    assert_eq!(cases.len(), 189);
+    assert_eq!(cases.len(), 207);
     cases
 }
 
@@ -184,7 +191,8 @@ fn generated(count: usize) -> impl Iterator<Item = Case> {
             .collect();
         let expression = expressions[rng.below(expressions.len())];
         let mut code = format!("v='{value}'; printf '<%s>\\n' {expression}");
-        code.push_str(r#"; printf '[%s]' "${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}" "${v//ab/xy}"; t=${v:0:3}; case "$v" in *"$t"*) printf hit;; esac; printf '<%s:%s>\n' "$v/$t" "$t${v}end" "$v"; [ -n "$v" ]"#);
+        code.push_str(r#"; printf '[%s]' "${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}" "${v//ab/xy}"; t=${v:0:3}; case "$v" in *"$t"*) printf hit;; esac; printf '<%s:%s>\n' "$v/$t" "$t${v}end" "$v""#);
+        code.push_str(r#"; s=$v; s="$s$t:$s"; [[ $s == *"$t"* ]] && printf '<%s>' "$s"; [ -n "$v" ]"#);
         case(&format!("quoted-{i}"), &["-c", &code])
     })
 }

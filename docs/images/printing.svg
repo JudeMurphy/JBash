@@ -20,15 +20,15 @@
 <path d="M676 155V366" stroke="#273246"/><text x="676" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">2.4</text>
 <path d="M796 155V366" stroke="#273246"/><text x="796" y="139" text-anchor="middle" font-size="16" fill="#b8c8dc">3</text>
 <text x="34" y="192" font-size="21" font-weight="600">Literal</text>
-<rect x="196" y="163" width="322.82" height="18" rx="4" fill="#FFBD60"/><text x="528.82" y="179" font-size="18">1.61</text>
-<rect x="196" y="189" width="184.04" height="18" rx="4" fill="#8596b1"/><text x="390.04" y="205" font-size="18">Dash 0.92</text>
-<text x="966" y="193" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">0.57×</text>
+<rect x="196" y="163" width="320.92" height="18" rx="4" fill="#FFBD60"/><text x="526.92" y="179" font-size="18">1.60</text>
+<rect x="196" y="189" width="178.84" height="18" rx="4" fill="#8596b1"/><text x="384.84" y="205" font-size="18">Dash 0.89</text>
+<text x="966" y="193" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">0.56×</text>
 <text x="34" y="266" font-size="21" font-weight="600">8,192 paths</text>
-<rect x="196" y="237" width="504.62" height="18" rx="4" fill="#FFBD60"/><text x="710.62" y="253" font-size="18">2.52</text>
-<rect x="196" y="263" width="571.50" height="18" rx="4" fill="#8596b1"/><text x="777.50" y="279" font-size="18">Ksh 2.86</text>
-<text x="966" y="267" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">1.13×</text>
+<rect x="196" y="237" width="460.92" height="18" rx="4" fill="#FFBD60"/><text x="666.92" y="253" font-size="18">2.30</text>
+<rect x="196" y="263" width="524.24" height="18" rx="4" fill="#8596b1"/><text x="730.24" y="279" font-size="18">Dash 2.62</text>
+<text x="966" y="267" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">1.14×</text>
 <text x="34" y="340" font-size="21" font-weight="600">4,096 pairs</text>
-<rect x="196" y="311" width="480.48" height="18" rx="4" fill="#FFBD60"/><text x="686.48" y="327" font-size="18">2.40</text>
-<rect x="196" y="337" width="458.18" height="18" rx="4" fill="#8596b1"/><text x="664.18" y="353" font-size="18">Dash 2.29</text>
-<text x="966" y="341" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">0.95×</text>
+<rect x="196" y="311" width="457.74" height="18" rx="4" fill="#FFBD60"/><text x="663.74" y="327" font-size="18">2.29</text>
+<rect x="196" y="337" width="418.56" height="18" rx="4" fill="#8596b1"/><text x="624.56" y="353" font-size="18">Dash 2.09</text>
+<text x="966" y="341" text-anchor="end" fill="#FFBD60" font-size="25" font-weight="700">0.91×</text>
 </g></svg>

@@ -113,11 +113,11 @@ while [ -n "$rest" ]; do
 done"#
                 .into()
         }
-        "log-small" | "log-medium" | "log" | "log-large" => {
+        "log-small" | "log-medium" | "log" | "log-large" | "test-log" | "test-log-large" => {
             let n = match name {
                 "log-small" => 128,
                 "log-medium" => 1024,
-                "log" => 4096,
+                "log" | "test-log" => 4096,
                 _ => 32768,
             };
             let mut log = String::new();
@@ -136,12 +136,18 @@ done"#
                     .step_by(n / 64)
                     .map(|i| format!("test_package_{i:04}")),
             );
-            r#"log=$(/bin/cat "$1") || exit 1
+            let query = if name.starts_with("test-") {
+                r#"if [[ $log == *"$term"* ]]; then printf '%s\n' "$term"; fi"#
+            } else {
+                r#"case "$log" in *"$term"*) printf '%s\n' "$term";; esac"#
+            };
+            format!(
+                r#"log=$(/bin/cat "$1") || exit 1
 shift
 for term in "$@"; do
-    case "$log" in *"$term"*) printf '%s\n' "$term";; esac
+    {query}
 done"#
-                .into()
+            )
         }
         "case-128" | "case-2048" | "case-8192" => {
             params.extend(
@@ -196,6 +202,13 @@ done"#
             "x ".repeat(256),
             ("a".repeat(4096) + " ").repeat(4)
         ),
+        "concat-128" | "concat-1024" | "concat-4096" | "concat-8192" => {
+            let n = size();
+            expected = Some(vec![b'x'; 1024 * n]);
+            params.push("x".repeat(1024));
+            params.resize(n + 1, "1".into());
+            r#"report=""; p=$1; shift; for x in "$@"; do report="$report$p"; done; printf "%s" "$report""#.into()
+        }
         _ => {
             let (decl, index, n) = match name.rsplit_once('-') {
                 Some((

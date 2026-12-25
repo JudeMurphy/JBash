@@ -983,42 +983,10 @@ fn simple_case(
     if shell.options().case_insensitive_conditionals {
         return None;
     }
-    let value = expansion::quoted_parameter(shell, &clause.value.value)?;
+    let value = expansion::scalar_parameter(shell, &clause.value.value)?;
     for (index, case) in clause.cases.iter().enumerate() {
         for pattern in &case.patterns {
-            let raw = &pattern.value;
-            let left = raw.starts_with('*');
-            let right = raw.ends_with('*');
-            let text = raw.strip_prefix('*').unwrap_or(raw);
-            let text = text.strip_suffix('*').unwrap_or(text);
-            let hits = if !left
-                && !right
-                && let Some((prefix, suffix)) = text.split_once('*')
-            {
-                if !crate::literal::literal(prefix.as_bytes())
-                    || !crate::literal::literal(suffix.as_bytes())
-                {
-                    return None;
-                }
-                value
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.ends_with(suffix))
-            } else {
-                let text = if text.is_empty() || crate::literal::literal(text.as_bytes()) {
-                    text
-                } else {
-                    expansion::quoted_parameter(shell, text)?
-                };
-                match (left, right) {
-                    (true, true) => {
-                        memchr::memmem::find(value.as_bytes(), text.as_bytes()).is_some()
-                    }
-                    (true, false) => value.ends_with(text),
-                    (false, true) => value.starts_with(text),
-                    (false, false) => value == text,
-                }
-            };
-            if hits {
+            if expansion::simple_pattern(shell, value, &pattern.value)? {
                 return matches!(case.post_action, ast::CaseItemPostAction::ExitCase)
                     .then_some(index);
             }
@@ -1721,11 +1689,22 @@ async fn apply_assignment(
         }
     };
 
-    // Expand the values.
+    // Keep command-local assignments and tracing on the full expansion path.
+    let mut append = assignment.append;
     let new_value = match &assignment.value {
         ast::AssignmentValue::Scalar(unexpanded_value) => {
-            let value =
-                expansion::basic_expand_assignment_word(shell, params, unexpanded_value).await?;
+            let value = if !append
+                && array_index.is_none()
+                && required_scope.is_none()
+                && !shell.options().print_commands_and_arguments
+                && let Some(suffix) =
+                    expansion::append_suffix(shell, variable_name, &unexpanded_value.value)
+            {
+                append = true;
+                suffix
+            } else {
+                expansion::basic_expand_assignment_word(shell, params, unexpanded_value).await?
+            };
             ShellValueLiteral::Scalar(value)
         }
         ast::AssignmentValue::Array(unexpanded_values) => {
@@ -1835,7 +1814,7 @@ async fn apply_assignment(
                 export = true;
             }
 
-            existing_value.assign(new_value, assignment.append)?;
+            existing_value.assign(new_value, append)?;
         }
 
         if export {

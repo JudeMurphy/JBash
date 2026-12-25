@@ -627,17 +627,113 @@ fn string_parameter<'a>(
     }
 }
 
-pub(crate) fn quoted_parameter<'a>(
+// A scalar operand in case or [[ ]] cannot undergo splitting or globbing.
+pub(crate) fn scalar_parameter<'a>(
     shell: &'a Shell<impl extensions::ShellExtensions>,
     word: &str,
 ) -> Option<&'a str> {
-    let name = word.strip_prefix("\"$")?.strip_suffix('"')?;
+    let word = word
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(word);
+    let name = word.strip_prefix('$')?;
     let name = if let Some(rest) = name.strip_prefix('{') {
         rest.strip_suffix('}')?
     } else {
         name
     };
     string_parameter(shell, name)
+}
+
+// Match only literal pieces and unquoted stars. A variable on the pattern
+// side must stay quoted because its contents could introduce metacharacters.
+pub(crate) fn simple_pattern(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    value: &str,
+    raw: &str,
+) -> Option<bool> {
+    let left = raw.starts_with('*');
+    let right = raw.ends_with('*');
+    let text = raw.strip_prefix('*').unwrap_or(raw);
+    let text = text.strip_suffix('*').unwrap_or(text);
+    Some(
+        if !left
+            && !right
+            && let Some((prefix, suffix)) = text.split_once('*')
+        {
+            if !crate::literal::literal(prefix.as_bytes())
+                || !crate::literal::literal(suffix.as_bytes())
+            {
+                return None;
+            }
+            value
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.ends_with(suffix))
+        } else {
+            let text = if text.is_empty() || crate::literal::literal(text.as_bytes()) {
+                text
+            } else if text.starts_with('"') {
+                scalar_parameter(shell, text)?
+            } else {
+                return None;
+            };
+            match (left, right) {
+                (true, true) => memchr::memmem::find(value.as_bytes(), text.as_bytes()).is_some(),
+                (true, false) => value.ends_with(text),
+                (false, true) => value.starts_with(text),
+                (false, false) => value == text,
+            }
+        },
+    )
+}
+
+fn split_name(after_dollar: &str) -> Option<(&str, &str)> {
+    if let Some(braced) = after_dollar.strip_prefix('{') {
+        braced.split_once('}')
+    } else {
+        let end = after_dollar
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(after_dollar.len());
+        Some(after_dollar.split_at(end))
+    }
+}
+
+fn join_fields(shell: &Shell<impl extensions::ShellExtensions>, mut rest: &str) -> Option<String> {
+    let mut out = String::with_capacity(rest.len());
+    while let Some((prefix, after)) = rest.split_once('$') {
+        out.push_str(prefix);
+        let name;
+        (name, rest) = split_name(after)?;
+        out.push_str(string_parameter(shell, name)?);
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+// A quoted self-assignment can reuse the original string if every expansion
+// is a plain read. Expand the suffix first, so repeated references see the old value.
+pub(crate) fn append_suffix(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    target: &str,
+    word: &str,
+) -> Option<String> {
+    let body = word.strip_prefix("\"$")?.strip_suffix('"')?;
+    let (name, rest) = split_name(body)?;
+    if name != target || rest.contains(['"', '`', '\\', '#', '%']) {
+        return None;
+    }
+    let (_, var) = shell.env().get(name)?;
+    if !matches!(var.value(), ShellValue::String(_))
+        || var.is_treated_as_integer()
+        || var.is_treated_as_nameref()
+        || !matches!(
+            var.get_update_transform(),
+            variables::ShellVariableUpdateTransform::None
+        )
+    {
+        return None;
+    }
+    join_fields(shell, rest)
 }
 
 fn simple_word(
@@ -671,23 +767,7 @@ fn simple_word(
             return Some(name.to_owned());
         }
         if !body.contains(['#', '%']) {
-            let mut rest = body;
-            let mut out = String::with_capacity(body.len());
-            while let Some((prefix, after)) = rest.split_once('$') {
-                out.push_str(prefix);
-                let name;
-                (name, rest) = if let Some(braced) = after.strip_prefix('{') {
-                    braced.split_once('}')?
-                } else {
-                    let end = after
-                        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                        .unwrap_or(after.len());
-                    after.split_at(end)
-                };
-                out.push_str(get(name)?);
-            }
-            out.push_str(rest);
-            return Some(out);
+            return join_fields(shell, body);
         }
     }
     let expr = body.strip_prefix('$')?;

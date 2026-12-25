@@ -51,6 +51,15 @@ async fn apply_unary_predicate(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<bool, error::Error> {
+    if !shell.options().print_commands_and_arguments
+        && matches!(
+            op,
+            ast::UnaryPredicate::StringHasNonZeroLength | ast::UnaryPredicate::StringHasZeroLength
+        )
+        && let Some(value) = expansion::scalar_parameter(shell, &operand.value)
+    {
+        return apply_unary_predicate_to_str(op, value, shell, params);
+    }
     let expanded_operand = expansion::basic_expand_word(shell, params, operand).await?;
 
     if shell.options().print_commands_and_arguments {
@@ -210,6 +219,17 @@ async fn apply_binary_predicate(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<bool, error::Error> {
+    use ast::BinaryPredicate::{
+        StringDoesNotExactlyMatchPattern as Ne, StringExactlyMatchesPattern as Eq,
+    };
+    if matches!(op, Eq | Ne)
+        && !shell.options().print_commands_and_arguments
+        && !shell.options().case_insensitive_conditionals
+        && let Some(value) = expansion::scalar_parameter(shell, &left.value)
+        && let Some(hit) = expansion::simple_pattern(shell, value, &right.value)
+    {
+        return Ok(hit == matches!(op, Eq));
+    }
     match op {
         ast::BinaryPredicate::StringMatchesRegex => {
             let s = expansion::basic_expand_word(shell, params, left).await?;

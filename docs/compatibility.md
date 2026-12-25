@@ -4,9 +4,9 @@ The [Rust comparator](../examples/compat.rs) uses a separate GNU Bash 5.3.20 pro
 
 The comparator runs one pair of shells per two available CPUs, with a minimum of one and a maximum of four pairs by default. Use `--jobs 1` on a shared machine or set up to eight pairs explicitly. Each shell has a five-second deadline. A timeout fails the case and terminates the shell’s process group. Use `--fuzz 0` for the fixed suite alone or `--fuzz 1024` to reproduce the full comparison.
 
-**189 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+**207 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed four Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
 
-The latest 33 cases cover indexed and associative appends, integer addition, negative indices, concatenated quotes, startup overrides, redirection and standalone string formatting with zero, one or three arguments. A native test checks exit status 141 when the reader closes a pipe.
+Thirty-three cases cover indexed and associative appends, integer addition, negative indices, concatenated quotes, startup overrides, redirection and standalone string formatting with zero, one or three arguments. A native test checks exit status 141 when the reader closes a pipe.
 
 Twelve cases cover quoted and positional `case` subjects, overlapping pattern ends, empty matches, literal stars from variables, fallthrough, side effects, case folding, backslash handling, conditional exits and file tests. File checks include a directory change, symlinks, a dangling target and a file created and removed within one script. The shell checks the path on every call.
 
@@ -19,6 +19,10 @@ Six cases check direct string expansion, nested quoting, missing variables, arra
 The expansion follow-up adds 18 fixed cases. They cover overlapping delimiters, empty and multiline fields, quoted stars, anchors, arrays, case-insensitive replacement, CRLF, nested file names and large file and pipe reads. A missing file in `v=$(<missing)` now sets status 1 and clears the value. Both continuation and `set -e` are tested with diagnostics redirected. Diagnostic text still differs. Every generated input now also exercises all four colon trims and a two-character replacement.
 
 Two separate probes confirmed existing differences from GNU Bash 5.3. With `v=abc`, `"${v//b/[&]}"` yields `a[&]c` in JBash and `a[b]c` in Bash. The `patsub_replacement` option has no effect here. Reading a directory with `v=$(<.)` aborts the JBash command with an error on this Mac. GNU Bash returned an empty value and status zero.
+
+The string tests cover repeated references to the same variable, inherited and automatically exported variables, local scope, command-local assignments, arrays, integers, case conversion, unset defaults, escapes and command substitution. The generated tests also append a copy of the same input and use a quoted substring in `[[ ]]`. Fixed cases check empty values, overlapping prefix and suffix patterns and the difference between quoted and unquoted patterns.
+
+Separate checks of the previous and current builds found the same differences from GNU Bash. For `v=prefix; declare -n w=v; w="$w!"`, JBash leaves `v` unchanged. GNU Bash writes through the nameref. Under `set -u`, expanding an unset parameter in a quoted assignment exited with status 1 in JBash and 127 in GNU Bash 5.3.20 on this Mac. Read-only assignment diagnostics and `set -x` output for pattern tests can also differ. Use GNU Bash when these details matter.
 
 ## Evidence and limitations
 

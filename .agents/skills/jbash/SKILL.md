@@ -36,7 +36,9 @@ done
 SCRIPT
 ```
 
-Use a single `printf '%s\n' "$@"` for a nonempty list or `printf '%s\0' "$@"` for NUL-delimited output. Use `pipefail` when an upstream failure must reach the caller. For example, this count can print zero with status 1 for no matches or status 2 for a missing input.
+Use a single `printf '%s\n' "$@"` for a nonempty list or `printf '%s\0' "$@"` for NUL-delimited output. For text already in a shell variable, use `[[ $text == *"$needle"* ]]` to find a literal substring. Quoting the needle keeps any glob characters in the data literal. Stream large files through a search tool.
+
+Use `pipefail` when an upstream failure must reach the caller. For example, this count can print zero with status 1 for no matches or status 2 for a missing input.
 
 ```sh
 jbash -o pipefail -c 'grep -F ERROR "$1" | wc -l' check "./build.log"
