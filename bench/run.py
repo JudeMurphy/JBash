@@ -45,6 +45,12 @@ for n in (128, 4096, 8192):
                            *(f'src/mod_{i:04d}/test.rs' for i in range(n))]
 CASES['print-loop'] = ['-c', r"""for p in "$@"; do printf '%s\n' "$p"; done""", 'test',
                        *(f'src/mod_{i:04d}/test.rs' for i in range(1024))]
+for n in (128, 2048):
+    paths = [f'module_{i:04d}' for i in range(n)]
+    CASES[f'paths-{n}'] = ['-c', 'root="src/app"; ext=rs; for p in "$@"; do echo "$root/$p.$ext"; done', 'test', *paths]
+for n in (128, 2048, 8192):
+    CASES[f'pairs-{n}'] = ['-c', r"""printf '%s:%s\n' "$@" """, 'test',
+                           *(f'item_{i:04d}' for i in range(n))]
 PATH_LISTS = {'names-small': 32, 'names': 512, 'names-large': 1024}
 for name in PATH_LISTS:
     CASES[name] = ['-c', r'''lines=$(/bin/cat "$1") || exit 1

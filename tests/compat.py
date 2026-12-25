@@ -43,6 +43,16 @@ def cases():
         'status': 'exit 259',
         'boolean': 'false && echo bad; ! false || echo bad; true && echo ok',
         'stdout-stderr': 'printf out; printf error >&2; exit 42',
+        'joined-paths': r"""d='dir with *'; f='abc[1]'; empty=; echo "$d/$f.rs" "$d/$empty/$f" "$d${f}tail" """,
+        'joined-positional': r"""set -- 'a*b' 'c d'; echo "[$1]/$2" "$1$2" "${1}.rs" "$10" """,
+        'joined-empty': r"""v=; w=; printf '<%s>\n' "$v$w" "$v$unset" "$v${w}*" """,
+        'joined-escaping': r"""x='$(echo oops)'; y=été; printf '%s\n' "$x/$y" "$y:\$x" "$x$(echo ok)" """,
+        'joined-side-effects': r"""v=abc; unset u; a="$v:${u:=val}/$v"; echo "$a" "$u" """,
+        'joined-array': r"""a=(first second); x=path; printf '%s\n' "$x/${a[1]}" "$x/${a[@]}" """,
+        'printf-fields': r"""printf 'key=%s:%s\n' 'one two' '?' 'last'; printf '%s%s%s' a b c d""",
+        'printf-missing': r"""printf '<%s:%s>\n'; printf '%s%send' ''; printf '%s:%s\0' a b c d""",
+        'printf-other': r"""printf '%s%% %s\n' a b; printf '%s %d\n' x 42; printf '%s\t%s\n' a b""",
+        'printf-pairs-file': r"""printf '%s:%s\n' {1..4097} > saved; wc -l < saved""",
         'printf-delimiters': r"""printf '%s\n' x "" "a b" '-v' 'é' '*'; printf '%s\0' 1 2 ""; printf '%s\t' A B""",
         'printf-empty': r"""printf '%s\n'; printf '%s '; printf '%s'; printf '%s\0'""",
         'printf-function': r"""printf() { echo custom; }; printf '%s\n' x; builtin printf '%s\n' y""",
@@ -183,7 +193,7 @@ def generated(count):
         expression = rng.choice(['"$v"', '"${v:-no}"', '"${#v}"', '"${v//a/z}"', '"${v%?}"', '$v'])
         trims = '"${v#*:}" "${v##*:}" "${v%:*}" "${v%%:*}" "${v//ab/xy}"'
         code = f"""v='{value}'; printf '<%s>\\n' {expression}; printf '[%s]' {trims}"""
-        code += r'''; t=${v:0:3}; case "$v" in *"$t"*) printf hit;; esac; [ -n "$v" ]'''
+        code += r'''; t=${v:0:3}; case "$v" in *"$t"*) printf hit;; esac; printf '<%s:%s>\n' "$v/$t" "$t${v}end" "$v"; [ -n "$v" ]'''
         yield f'quoted-{i}', ['-c', code], '', {}, {}
 
 

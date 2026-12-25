@@ -605,25 +605,28 @@ pub(crate) async fn basic_expand_regex(
     expander.basic_expand_regex(word_str.as_ref()).await
 }
 
-// Borrow a single shell string when expansion cannot run code or change fields.
-// Keep unset, dynamic, array and indirect variables on Brush's general path.
-fn simple_word<'a>(
-    shell: &'a Shell<impl extensions::ShellExtensions>,
-    word: &'a str,
+// Only read ordinary strings. Defer unset variables, arrays, namerefs and
+// dynamic lookups to Brush before evaluating anything with side effects.
+fn simple_word(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    word: &str,
     scalar: bool,
-) -> Option<&'a str> {
+) -> Option<String> {
     if let Some(body) = word.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        return (!body.contains('\'')).then_some(body);
+        return (!body.contains('\'')).then(|| body.to_owned());
     }
     let quoted = word.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
     if !scalar && quoted.is_none() {
         return None;
     }
     let body = quoted.unwrap_or(word);
-    if quoted.is_some() && !body.contains(['$', '"', '\\', '\x60']) {
-        return Some(body);
-    }
     let get = |name: &str| {
+        if let [n @ b'1'..=b'9'] = name.as_bytes() {
+            return shell
+                .current_shell_args()
+                .get(usize::from(*n - b'1'))
+                .map(String::as_str);
+        }
         if !env::valid_variable_name(name) {
             return None;
         }
@@ -633,13 +636,41 @@ fn simple_word<'a>(
             _ => None,
         }
     };
+    if quoted.is_some() && !body.contains(['"', '\\', '`']) {
+        // A single double-quoted field cannot split or expand globs.
+        if !body.contains('$') {
+            return Some(body.to_owned());
+        }
+        if let Some(name) = body.strip_prefix('$').and_then(|s| get(s)) {
+            return Some(name.to_owned());
+        }
+        if !body.contains(['#', '%']) {
+            let mut rest = body;
+            let mut out = String::with_capacity(body.len());
+            while let Some((prefix, after)) = rest.split_once('$') {
+                out.push_str(prefix);
+                let name;
+                (name, rest) = if let Some(braced) = after.strip_prefix('{') {
+                    braced.split_once('}')?
+                } else {
+                    let end = after
+                        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .unwrap_or(after.len());
+                    after.split_at(end)
+                };
+                out.push_str(get(name)?);
+            }
+            out.push_str(rest);
+            return Some(out);
+        }
+    }
     let expr = body.strip_prefix('$')?;
     let Some(expr) = expr.strip_prefix('{') else {
-        return get(expr);
+        return get(expr).map(str::to_owned);
     };
     let expr = expr.strip_suffix('}')?;
     let Some(op) = expr.find(['#', '%']) else {
-        return get(expr);
+        return get(expr).map(str::to_owned);
     };
     let (name, pattern) = expr.split_at(op);
     let value = get(name)?;
@@ -668,7 +699,11 @@ fn simple_word<'a>(
     } else {
         value.split_once(sep)
     };
-    Some(parts.map_or(value, |(left, right)| if prefix { right } else { left }))
+    Some(
+        parts
+            .map_or(value, |(left, right)| if prefix { right } else { left })
+            .to_owned(),
+    )
 }
 
 /// Applies all basic expansion to the given word (represented as a string).
@@ -684,7 +719,7 @@ pub(crate) async fn basic_expand_word(
     word_str: impl AsRef<str>,
 ) -> Result<String, error::Error> {
     if let Some(value) = simple_word(shell, word_str.as_ref(), true) {
-        return Ok(value.to_owned());
+        return Ok(value);
     }
     let mut expander = WordExpander::new(shell, params, WordKind::Scalar);
     expander.basic_expand_to_str(word_str.as_ref()).await
@@ -796,7 +831,7 @@ pub(crate) async fn full_expand_and_split_word(
         return Ok(shell.current_shell_args().to_vec());
     }
     if let Some(value) = simple_word(shell, word, false) {
-        return Ok(vec![value.to_owned()]);
+        return Ok(vec![value]);
     }
     let mut expander = WordExpander::new(shell, params, WordKind::Command);
     expander.full_expand_with_splitting(word).await
@@ -834,7 +869,7 @@ pub(crate) async fn basic_expand_assignment_word(
     word_str: impl AsRef<str>,
 ) -> Result<String, error::Error> {
     if let Some(value) = simple_word(shell, word_str.as_ref(), true) {
-        return Ok(value.to_owned());
+        return Ok(value);
     }
     let mut expander = WordExpander::new(shell, params, WordKind::AssignmentValue);
     expander.basic_expand_to_str(word_str.as_ref()).await

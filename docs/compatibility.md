@@ -2,7 +2,9 @@
 
 The acceptance suite uses a separate GNU Bash 5.3.20 process as an oracle. Each side receives the same program, arguments, input bytes and fixture contents in a new private directory. `HOME`, `PWD` and `TMPDIR` refer to that directory. The harness requires exact exit status, stdout, stderr, and relative file names, modes and contents. It performs no diagnostic normalization. The generated cases vary quoted data and a controlled set of expansions. The parser fuzzer never executes its input.
 
-**134 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed three Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+**144 fixed cases and 1,024 generated cases matched** in each of the universal and scalar builds on an M4. Both scanners passed three Rust tests. The universal binary passed seven Darwin integration tests. This is a regression suite. It does not cover the full Bash grammar, the GNU testsuite, POSIX certification, third-party startup files or real agent sessions.
+
+Ten cases exercise joined variables, positional arguments, quoting, arrays, side effects and repeated `%s` fields with odd, empty or redirected argument lists. The fast formatter accepts literal separators with an optional trailing newline or NUL escape. It validates the whole format before writing. Every generated input also exercises repeated formats and path construction from quoted variables.
 
 Seven cases cover quoted positional arguments and string printing, including empty fields, binary output, redirection, options and function overrides. Other formats and options such as `printf -v` use the full builtin.
 
