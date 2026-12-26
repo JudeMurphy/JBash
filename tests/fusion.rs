@@ -873,6 +873,82 @@ async fn login_shell_is_looked_up_only_when_read() -> io::Result<()> {
     Ok(())
 }
 
+/// `--` and `++` are two signs unless they touch a variable.
+#[tokio::test]
+async fn doubled_signs_before_a_number_are_two_signs() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    // One script: each case in a subshell, as an invalid expression ends the shell.
+    let code: String = [
+        r#"n=-5; echo $((-$n)) $((3-$n)) $((3--5)) $((+$n)) $((--5)) $((++5)) $((- -5)) $((~--5)) $((2*--5))"#,
+        r#"n=-5; declare -i x; x=-$n; echo "$x"; x=10-$n; echo "$x"; x=--5+++3; echo "$x""#,
+        r#"n=-5; (( -$n > 0 )) && echo pos; [[ -$n -eq 5 ]] && echo eq"#,
+        r#"x=3; echo $((x--)) $((--x)) $((x-- - 1)) $((5 - --x)) "$x""#,
+        r#"x=3; echo $((x--5)); echo end"#,
+        r#"x3=3; echo $((x3--5)); echo end"#,
+        r#"x=3; echo $((x++5)); echo end"#,
+        r#"a=(1 2); echo $((a[0]--5)); echo end"#,
+        r#"echo $(((3)--5)) $(((3) -- 5)) $((3 -- 5)) $((0x1f--1))"#,
+        r#"echo $((---5)); echo end"#,
+        r#"echo $((----5)); echo end"#,
+        r#"echo $((+++5)); echo end"#,
+        r#"x=3; echo $((-- 5)) $((-- x)) $((++ x)) "$x""#,
+        r#"x=3; echo $((---x)) "$x"; echo end"#,
+        r#"x=3; echo $((5---x)) "$x"; echo end"#,
+        r#"x=3; echo $((x---5)) "$x"; echo end"#,
+        r#"echo $((5--)); echo end"#,
+        r#"echo $((--)); echo end"#,
+        r#"n=-5; a=(1 2 3 4 5 6 7); echo ${a[-$n]} ; s=abcdefgh; echo "${s: -$n}" "${s:-$n:2}""#,
+        r#"n=-1; for ((i=-$n;i<3;i++)); do echo $i; done"#,
+        r#"y=--5; echo $((y)) $((y+1))"#,
+        r#"echo $((--~3))"#,
+        r#"echo $((---~3))"#,
+        r#"echo $((++!3))"#,
+        r#"echo $((é--5))"#,
+        r#"echo $((5--é))"#,
+        r#"echo $((--é5))"#,
+        r#"echo $((3--5é))"#,
+        r#"echo $((3-é-5))"#,
+        r#"echo $((3--5++é++7))"#,
+        r#"echo $((aé--5))"#,
+        r#"declare -i x; x=é++5; echo $x"#,
+        r#"declare -i x; a=(4 5); x='a[$(echo 1)]é--5'; echo $x"#,
+        r#"declare -i x; a=(4 5); x='a[$(echo é)]--5'; echo $x"#,
+        r#"n=-5; s='é'; echo $((-$n)) "${s}--""#,
+        r#"echo $((😀--5))"#,
+        r#"echo $((5--😀))"#,
+        r#"echo $((--😀5))"#,
+        r#"echo $((3--5😀))"#,
+        r#"echo $((3-😀-5))"#,
+        r#"echo $((3--5++😀++7))"#,
+        r#"echo $((a😀--5))"#,
+        r#"declare -i x; x=😀++5; echo $x"#,
+        r#"declare -i x; a=(4 5); x='a[$(echo 1)]😀--5'; echo $x"#,
+        r#"declare -i x; a=(4 5); x='a[$(echo 😀)]--5'; echo $x"#,
+        r#"n=-5; s='😀'; echo $((-$n)) "${s}--""#,
+        r#"echo $((中文--5))"#,
+        r#"echo $((5--中文))"#,
+        r#"echo $((--中文5))"#,
+        r#"echo $((3--5中文))"#,
+        r#"echo $((3-中文-5))"#,
+        r#"echo $((3--5++中文++7))"#,
+        r#"echo $((a中文--5))"#,
+        r#"declare -i x; x=中文++5; echo $x"#,
+        r#"declare -i x; a=(4 5); x='a[$(echo 1)]中文--5'; echo $x"#,
+        r#"declare -i x; a=(4 5); x='a[$(echo 中文)]--5'; echo $x"#,
+        r#"n=-5; s='中文'; echo $((-$n)) "${s}--""#,
+    ]
+    .map(|case| format!("({case})\necho \"status $?\"\n"))
+    .concat();
+    let ours = run(jbash(home).args(["-c", &code]), "").await?;
+    let bash = run(shell(Path::new("/bin/bash"), home).args(["-c", &code]), "").await?;
+    assert_eq!(
+        String::from_utf8_lossy(&ours.stdout),
+        String::from_utf8_lossy(&bash.stdout)
+    );
+    Ok(())
+}
+
 /// A value sees the ones declared before it, and a subscript is expanded when it is read.
 #[tokio::test]
 async fn integer_declarations_store_each_value_before_the_next() -> io::Result<()> {
