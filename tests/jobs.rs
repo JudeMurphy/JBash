@@ -332,3 +332,22 @@ async fn a_background_job_does_not_slow_a_loop() -> io::Result<()> {
     assert!(best[1] < best[0] * 4, "alone and with a job: {best:?}");
     Ok(())
 }
+
+/// Bash ends by SIGPIPE when nobody reads what a builtin writes.
+#[tokio::test]
+async fn a_broken_pipe_ends_the_shell_that_writes() -> io::Result<()> {
+    like_bash(&[
+        "{ while :; do echo y; done; } | head -1; echo ${PIPESTATUS[*]}",
+        "while :; do echo y; done | head -1",
+        "for ((;;)); do echo y; done | head -1",
+        "f() { while :; do echo y; done; }; f | head -1; echo ${PIPESTATUS[*]}",
+        "(while :; do printf '%s\\n' y; done) | head -1",
+        "{ while echo y; do :; done; echo no >&2; } | head -1; echo ${PIPESTATUS[*]}",
+        "set -o pipefail; while :; do echo y; done | head -1; echo $?",
+        "x=$(while :; do echo y; done | head -1); echo $x",
+        "head -1 < <(while :; do echo y; done)",
+        "sh -c 'exec \"$0\" -c \"while :; do echo y; done\"' $BASH | head -1; echo ${PIPESTATUS[*]}",
+        "for i in 1 2 3; do echo $i; done | head -1",
+    ])
+    .await
+}

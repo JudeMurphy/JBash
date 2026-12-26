@@ -756,7 +756,9 @@ pub(crate) fn execute_external_command(
     );
 
     #[cfg(target_os = "macos")]
-    if context.params.grep_from_stdin && let Some(path) = request.args.pop() {
+    if context.params.grep_from_stdin
+        && let Some(path) = request.args.pop()
+    {
         // BSD grep reports the original name for binary matches on stdin.
         let index = usize::from(executable_path.file_name().is_some_and(|s| s == "jutils"));
         request.args.insert(index, format!("--label={path}"));
@@ -822,6 +824,7 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
 ) -> Result<ExecutionResult, error::Error> {
     // In POSIX mode, special builtins that return errors are to be treated as fatal.
     let mark_errors_fatal = builtin.is_special() && context.shell.options().posix_mode;
+    let broken_pipe = broken_pipe(context.shell);
 
     let result = if assigns_integer(context.shell, &context.command_name, &args) {
         Box::pin(declare_integers(builtin, context, args)).await
@@ -834,13 +837,26 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
             // Broken pipe errors should silently return the appropriate exit code
             if let Some(io_err) = e.as_io_error() {
                 if io_err.kind() == std::io::ErrorKind::BrokenPipe {
-                    return Ok(ExecutionExitCode::from(io_err).into());
+                    return Ok(broken_pipe);
                 }
             }
 
             Err(if mark_errors_fatal { e.into_fatal() } else { e })
         }
     }
+}
+
+/// JBash: returns what a builtin ends with when nobody reads its output any more. SIGPIPE ends
+/// Bash then, and with it an endless `while …; do echo …; done | head -1`. This process ignores
+/// the signal, as the shell around a subshell has to go on.
+pub(crate) fn broken_pipe<SE: ShellExtensions>(shell: &Shell<SE>) -> ExecutionResult {
+    let mut result = ExecutionResult::from(ExecutionExitCode::BrokenPipe);
+    let handled = !shell.traps().is_empty()
+        && traps::TrapSignal::try_from("PIPE").is_ok_and(|pipe| shell.traps().handles(pipe));
+    if !shell.options().interactive && !handled {
+        result.next_control_flow = crate::ExecutionControlFlow::ExitShell;
+    }
+    result
 }
 
 /// The scope a declaration builtin looks a name up in.
@@ -1093,7 +1109,11 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
         // Keep descriptor exhaustion observable, even when no reader task is needed.
         crate::quick::check_pipe()?;
         shell.set_last_exit_status(0);
-        return Ok(if name == "echo" { format!("{word}\n") } else { word.to_owned() });
+        return Ok(if name == "echo" {
+            format!("{word}\n")
+        } else {
+            word.to_owned()
+        });
     }
 
     // Instantiate a subshell to run the command in.

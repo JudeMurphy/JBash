@@ -255,6 +255,11 @@ impl TrapHandlerConfig {
         }
     }
 
+    /// JBash: returns whether no handler is registered.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.handlers.is_empty()
+    }
+
     /// Iterates over the registered handlers for trap signals.
     pub fn iter_handlers(&self) -> impl Iterator<Item = (TrapSignal, &TrapHandler)> {
         self.handlers
