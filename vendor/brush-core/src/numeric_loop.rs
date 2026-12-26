@@ -8,22 +8,6 @@ use brush_parser::ast::{
     self, ArithmeticExpr as Expr, BinaryOperator as Op, CommandPrefixOrSuffixItem as Item,
 };
 
-fn simple(item: &ast::CompoundListItem) -> Option<&ast::SimpleCommand> {
-    let ast::CompoundListItem(list, sep) = item;
-    let p = &list.first;
-    if matches!(sep, ast::SeparatorOperator::Async)
-        || !list.additional.is_empty()
-        || p.bang
-        || p.timed.is_some()
-    {
-        return None;
-    }
-    let [ast::Command::Simple(c)] = p.seq.as_slice() else {
-        return None;
-    };
-    Some(c)
-}
-
 fn decimal(text: &str) -> Option<i64> {
     let n = text.parse::<i64>().ok()?;
     (n.to_string() == text).then_some(n)
@@ -83,7 +67,7 @@ pub(crate) fn batch(
     let [item] = condition.0.as_slice() else {
         return None;
     };
-    let c = simple(item)?;
+    let c = crate::interp::simple_sync_command(item)?;
     let test = &c.word_or_name.as_ref()?.value;
     if !matches!(test.as_str(), "[" | "test" | "read")
         || !shell.builtins().get(test)?.is_enabled()
@@ -104,6 +88,7 @@ pub(crate) fn batch(
             || shell.env_var("IFS").is_some_and(|v| {
                 v.is_readonly() || v.is_treated_as_integer() || v.ascii_string().is_none()
             })
+            || shell.env().is_set("TMOUT")
             || opt.value != "-r"
             || !crate::env::valid_variable_name(&dst.value)
             || !dst.value.as_bytes()[0].is_ascii_lowercase()
@@ -128,7 +113,7 @@ pub(crate) fn batch(
     };
     let mut steps = Vec::new();
     for item in &body.0 {
-        let cmd = simple(item)?;
+        let cmd = crate::interp::simple_sync_command(item)?;
         if cmd.word_or_name.is_some() || cmd.suffix.is_some() {
             return None;
         }

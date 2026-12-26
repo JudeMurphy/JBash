@@ -787,3 +787,43 @@ async fn literal_here_document_preserves_expansion_boundaries() -> io::Result<()
     compare(home, "wc -c <<'END'\nabc\nEND\n", true).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn literal_writers_preserve_subshell_state_and_overrides() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(tmp.path(), r#"
+        false; s=$(printf ready); echo "$s $?"
+        (echo ok); (printf done); echo " $?"
+        echo "$(echo word) $(printf '%s' 'two words')"
+        echo "$(echo -n)"; (echo -n x); echo y
+        printf(){ echo override; return 3; }
+        x=$(printf ignored); echo "$x $?"
+        (printf ignored); echo "$?"
+        (echo redirected) >file; cat file
+    "#, true).await
+}
+
+#[test]
+fn constrained_descriptors_keep_native_pipeline_and_document_errors() -> io::Result<()> {
+    use nix::sys::resource::{Resource, setrlimit};
+    let tmp = TempDir::new()?;
+    tree(tmp.path())?;
+    for code in [
+        "cat src/a.rs | cat | cat | cat | cat | wc -l",
+        "wc -l <<'END'\nabc\nEND\n",
+    ] {
+        let invoke = |fuse: bool| -> io::Result<_> {
+            let mut cmd = jbash(tmp.path());
+            if !fuse {
+                cmd.arg("--no-fuse");
+            }
+            // SAFETY: limit only the child before exec.
+            unsafe {
+                cmd.pre_exec(|| setrlimit(Resource::RLIMIT_NOFILE, 12, 12).map_err(Into::into));
+            }
+            cmd.as_std_mut().args(["-c", code]).output()
+        };
+        assert_eq!(invoke(true)?, invoke(false)?, "{code}");
+    }
+    Ok(())
+}

@@ -110,13 +110,22 @@ pub(crate) fn run(
     let scoped_c = matches!(&pipeline.seq[0], Command::Simple(cmd) if cmd.prefix.is_some());
     let c = scoped_c || shell_c;
     let mut completed = None;
+    // These paths can replace several live pipes and child stdio handles.
+    // Probe actual headroom, including inherited descriptors, before reading.
+    if here.is_some() || (first[0] == "cat" && stages.len() > 2 && last == ["wc", "-l"]) {
+        let fd = stdout.try_borrow_as_fd().ok()?;
+        let mut reserve = Vec::with_capacity(4 * stages.len() + 4);
+        for _ in 0..(4 * stages.len() + 4) {
+            reserve.push(fd.try_clone_to_owned().ok()?);
+        }
+    }
     let output = match first {
         // A bare cat between the file reader and a draining wc is an
         // identity filter. Every stage already passed PATH and fd checks.
         ["cat", file]
             if stages.len() > 2
                 && last == ["wc", "-l"]
-                && stages[1..stages.len()-1].iter().all(|s| s.as_slice() == ["cat"]) =>
+                && stages[1..stages.len() - 1].iter().all(|s| s.as_slice() == ["cat"]) =>
         {
             jutils_reads::count_lines(shell.working_dir(), file)?
         }

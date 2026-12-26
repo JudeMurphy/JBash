@@ -846,6 +846,22 @@ enum WhileOrUntil {
     Until,
 }
 
+pub(crate) fn simple_sync_command(item: &ast::CompoundListItem) -> Option<&ast::SimpleCommand> {
+    let ast::CompoundListItem(list, sep) = item;
+    let p = &list.first;
+    if matches!(sep, ast::SeparatorOperator::Async)
+        || !list.additional.is_empty()
+        || p.bang
+        || p.timed.is_some()
+    {
+        return None;
+    }
+    let [ast::Command::Simple(c)] = p.seq.as_slice() else {
+        return None;
+    };
+    Some(c)
+}
+
 #[async_trait::async_trait]
 impl Execute for ast::CompoundCommand {
     async fn execute(
@@ -858,6 +874,25 @@ impl Execute for ast::CompoundCommand {
                 list.execute(shell, params).await
             }
             Self::Subshell(ast::SubshellCommand { list, .. }) => {
+                // A single literal writer has no shell state to isolate. Invoke
+                // the registered builtin for the same output and error handling.
+                if let [item] = list.0.as_slice()
+                    && let Some(cmd) = simple_sync_command(item)
+                    && cmd.prefix.is_none()
+                    && let Some(name) = &cmd.word_or_name
+                    && let Some([CommandPrefixOrSuffixItem::Word(word)]) =
+                        cmd.suffix.as_ref().map(|suffix| suffix.0.as_slice())
+                    && let Some(builtin) = commands::literal_writer(shell, &name.value, &word.value)
+                {
+                    let args = vec![
+                        CommandArg::String(name.value.clone()),
+                        CommandArg::String(word.value.clone()),
+                    ];
+                    let context =
+                        commands::ExecutionContext::new(shell, name.value.clone(), params.clone());
+                    let result = builtin.execute(context, args).await;
+                    return Ok(shell.end_subshell(result, || Some(params.stderr(shell))));
+                }
                 // Clone off a new subshell, and run the body of the subshell there.
                 // TODO(source-info): Do we need to reset the line number?
                 let mut subshell = shell.clone();

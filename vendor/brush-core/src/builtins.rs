@@ -254,6 +254,10 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
         self.enabled
     }
 
+    pub(crate) fn has_fast_handler(&self) -> bool {
+        self.enabled && self.fast.is_some()
+    }
+
     /// Enables or disables the builtin.
     ///
     /// # Arguments

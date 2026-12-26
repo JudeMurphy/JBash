@@ -854,11 +854,48 @@ pub(crate) async fn invoke_shell_function(
     Ok(result.into())
 }
 
+// Only JBash's one-word literal writers, with no expansion, options or hooks.
+pub(crate) fn literal_writer<SE: ShellExtensions>(
+    shell: &Shell<SE>,
+    name: &str,
+    word: &str,
+) -> Option<builtins::Registration<SE>> {
+    let o = shell.options();
+    if !matches!(name, "echo" | "printf")
+        || word.starts_with('-')
+        || word.len() > 4095
+        || !crate::literal::literal(word.as_bytes())
+        || o.interactive
+        || o.posix_mode
+        || o.expand_aliases
+        || o.enable_debugger
+        || o.print_commands_and_arguments
+        || o.print_shell_input_lines
+        || o.do_not_execute_commands
+        || shell.funcs().get(name).is_some()
+        || shell.aliases().contains_key(name)
+        || shell.traps().iter_handlers().next().is_some()
+    {
+        return None;
+    }
+    let builtin = shell.builtins().get(name)?;
+    builtin.has_fast_handler().then(|| builtin.clone())
+}
+
 pub(crate) async fn invoke_command_in_subshell_and_get_output(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     parent_params: &ExecutionParameters,
     s: String,
 ) -> Result<String, error::Error> {
+    if let Some((name, word)) = s.split_once(' ')
+        && literal_writer(shell, name, word).is_some()
+    {
+        // Keep descriptor exhaustion observable, even when no reader task is needed.
+        drop(sys::pipes::pipe()?);
+        shell.set_last_exit_status(0);
+        return Ok(if name == "echo" { format!("{word}\n") } else { word.to_owned() });
+    }
+
     // Instantiate a subshell to run the command in.
     let mut subshell = shell.clone();
 
