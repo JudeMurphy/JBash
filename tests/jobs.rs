@@ -133,6 +133,8 @@ async fn kill_asks_a_job_to_end_unless_told_otherwise() -> io::Result<()> {
         "{ sleep 5 &>/dev/null; echo x; } & kill %1; wait %1; echo $?",
         "f() { sleep 5 &>/dev/null; echo x; }; f & kill -KILL $!; wait $!; echo $?",
         "(while :; do :; done) & kill $!; wait $!; echo $?",
+        "(while :; do echo y; done) >/dev/null & sleep 0.05; kill $!; wait $!; echo $?",
+        "(for ((;;)); do x=1; done) & sleep 0.05; kill $!; wait $!; echo $?",
         "(trap 'echo t; exit 7' TERM; >up; while :; do sleep 0.02; done) & \
             while [ ! -e up ]; do sleep 0.02; done; kill $!; wait $!; echo $?",
         "(trap 'echo t' TERM; >up; sleep 0.3; echo after) & \

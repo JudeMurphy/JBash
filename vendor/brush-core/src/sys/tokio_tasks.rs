@@ -63,9 +63,11 @@ impl Drop for Spawned {
 /// Asking the system what has happened takes much longer than a short command, so a loop does
 /// that now and then, not after each one.
 pub(crate) async fn let_others_run() {
-    const TURN: Duration = Duration::from_micros(200);
+    const TURN: Duration = Duration::from_millis(5);
 
-    if SPAWNED.load(Relaxed) > 0 && LAST_TURN.get().is_none_or(|last| last.elapsed() > TURN) {
+    // A job on a thread of its own has to look for a signal that ends it.
+    let others = SPAWNED.load(Relaxed) > 0 || APART.get();
+    if others && LAST_TURN.get().is_none_or(|last| last.elapsed() > TURN) {
         tokio::task::yield_now().await;
         LAST_TURN.set(Some(Instant::now()));
     }
