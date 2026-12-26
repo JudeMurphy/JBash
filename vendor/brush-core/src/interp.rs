@@ -1245,7 +1245,7 @@ impl Execute for (WhileOrUntil, &ast::WhileOrUntilClauseCommand) {
             }
             if try_batch {
                 try_batch = false;
-                let _ = crate::numeric_loop::batch(shell, test_condition, &body.list);
+                let _ = crate::numeric_loop::batch(shell, params, test_condition, &body.list);
             }
         }
 

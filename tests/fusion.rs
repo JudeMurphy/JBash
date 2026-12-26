@@ -746,3 +746,32 @@ fn builtin_write_errors_stop_errexit() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn numeric_loops_keep_the_last_test_and_input_tail() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::write(home.join("rows"), b"1\n2\n3\n4\nlast")?;
+    for code in [
+        r#"i=0; x=1; while [ "$i" -lt 50 ]; do x=$(((x*17+3)%10007)); i=$((i+1)); done; echo "$? $i $x""#,
+        r#"i=0; while IFS= read -r line; do i=$((i+1)); done < rows; echo "$? $i $line""#,
+        r#"i=0; while IFS= read -r line; do i=$((i+line)); done < rows; echo "$? $i $line""#,
+        r#"i=0; test(){ [ "$i" -lt 2 ]; }; while test "$i" -lt 9; do i=$((i+1)); done; echo "$i""#,
+        r#"x=010; echo "$((x+1))""#,
+    ] {
+        compare(home, code, true).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn cat_relays_drain_only_after_all_stages_are_checked() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    let code = "cat src/binary | cat | cat | wc -l";
+    compare(home, code, true).await?;
+    assert!(!forked(home, code, true).await?);
+    compare(home, "cat(){ echo override; }; cat src/binary | cat | wc -l", true).await?;
+    Ok(())
+}

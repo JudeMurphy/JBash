@@ -63,6 +63,7 @@ fn pure(e: &Expr, shell: &Shell<impl ShellExtensions>) -> bool {
 
 pub(crate) fn batch(
     shell: &mut Shell<impl ShellExtensions>,
+    params: &crate::ExecutionParameters,
     condition: &ast::CompoundList,
     body: &ast::CompoundList,
 ) -> Option<()> {
@@ -84,8 +85,7 @@ pub(crate) fn batch(
     };
     let c = simple(item)?;
     let test = &c.word_or_name.as_ref()?.value;
-    if c.prefix.is_some()
-        || !matches!(test.as_str(), "[" | "test")
+    if !matches!(test.as_str(), "[" | "test" | "read")
         || !shell.builtins().get(test)?.is_enabled()
         || shell.funcs().get(test).is_some()
         || shell.aliases().contains_key(test)
@@ -93,6 +93,105 @@ pub(crate) fn batch(
         return None;
     }
     let args = c.suffix.as_ref()?.0.as_slice();
+    let input = if test == "read" {
+        let [Item::AssignmentWord(_, ifs)] = c.prefix.as_ref()?.0.as_slice() else {
+            return None;
+        };
+        let [Item::Word(opt), Item::Word(dst)] = args else {
+            return None;
+        };
+        if ifs.value != "IFS="
+            || shell.env_var("IFS").is_some_and(|v| {
+                v.is_readonly() || v.is_treated_as_integer() || v.ascii_string().is_none()
+            })
+            || opt.value != "-r"
+            || !crate::env::valid_variable_name(&dst.value)
+            || !dst.value.as_bytes()[0].is_ascii_lowercase()
+            || shell.jobs().current_job().is_some()
+        {
+            return None;
+        }
+        let v = shell.env_var(&dst.value)?;
+        if v.is_readonly()
+            || v.is_treated_as_integer()
+            || v.is_trace_enabled()
+            || v.ascii_string().is_none()
+        {
+            return None;
+        }
+        Some(dst.value.as_str())
+    } else {
+        if c.prefix.is_some() {
+            return None;
+        }
+        None
+    };
+    let mut steps = Vec::new();
+    for item in &body.0 {
+        let cmd = simple(item)?;
+        if cmd.word_or_name.is_some() || cmd.suffix.is_some() {
+            return None;
+        }
+        let [Item::AssignmentWord(a, _)] = cmd.prefix.as_ref()?.0.as_slice() else {
+            return None;
+        };
+        let (ast::AssignmentName::VariableName(dst), ast::AssignmentValue::Scalar(word)) =
+            (&a.name, &a.value)
+        else {
+            return None;
+        };
+        if a.append {
+            return None;
+        }
+        number(shell, dst)?;
+        let text = word.value.strip_prefix("$((")?.strip_suffix("))")?;
+        if text.len() > 256
+            || !text
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_+-*/%() \t".contains(&c))
+        {
+            return None;
+        }
+        // All reads have the same effect on the body only when no expression
+        // can observe the input variable. The last read runs normally.
+        if let Some(input) = input {
+            if dst == input
+                || text
+                    .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                    .any(|name| name == input)
+            {
+                return None;
+            }
+        }
+        let e = brush_parser::arithmetic::parse(text).ok()?;
+        if !pure(&e, shell) {
+            return None;
+        }
+        steps.push((dst, e));
+    }
+    if steps.is_empty() {
+        return None;
+    }
+    let iterate = |shell: &mut Shell<_>| -> Option<()> {
+        for (dst, e) in &steps {
+            let n = e.eval(shell).ok()?;
+            shell
+                .env_mut()
+                .get_mut(dst)?
+                .1
+                .assign(ShellValueLiteral::Scalar(n.to_string()), false)
+                .ok()?;
+        }
+        Some(())
+    };
+    #[cfg(unix)]
+    if input.is_some() {
+        let n = complete_records(params.try_stdin(shell)?, 1_000_000 / steps.len())?;
+        for _ in 0..n {
+            iterate(shell)?;
+        }
+        return Some(());
+    }
     let args = if test == "[" {
         let [rest @ .., Item::Word(end)] = args else {
             return None;
@@ -124,58 +223,56 @@ pub(crate) fn batch(
     if !compare(current, bound) {
         return None;
     }
-    let mut steps = Vec::new();
-    for item in &body.0 {
-        let cmd = simple(item)?;
-        if cmd.word_or_name.is_some() || cmd.suffix.is_some() {
-            return None;
-        }
-        let [Item::AssignmentWord(a, _)] = cmd.prefix.as_ref()?.0.as_slice() else {
-            return None;
-        };
-        let (ast::AssignmentName::VariableName(dst), ast::AssignmentValue::Scalar(word)) =
-            (&a.name, &a.value)
-        else {
-            return None;
-        };
-        if a.append {
-            return None;
-        }
-        number(shell, dst)?;
-        let text = word.value.strip_prefix("$((")?.strip_suffix("))")?;
-        if text.len() > 256
-            || !text
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_+-*/%() \t".contains(&c))
-        {
-            return None;
-        }
-        let e = brush_parser::arithmetic::parse(text).ok()?;
-        if !pure(&e, shell) {
-            return None;
-        }
-        steps.push((dst, e));
-    }
     if !steps.iter().any(|(dst, _)| *dst == name) {
         return None;
     }
     // Bound uninterrupted work even for nonterminating input.
     for _ in 0..(1_000_000 / steps.len()) {
-        for (dst, e) in &steps {
-            let n = e.eval(shell).ok()?;
-            shell
-                .env_mut()
-                .get_mut(dst)?
-                .1
-                .assign(ShellValueLiteral::Scalar(n.to_string()), false)
-                .ok()?;
-            if *dst == name {
-                current = n;
-            }
-        }
+        iterate(shell)?;
+        current = number(shell, name)?;
         if !compare(current, bound) {
             break;
         }
     }
     Some(())
+}
+
+// Only regular, seekable redirect files. A positional read leaves the file
+// position untouched on every refusal. Retain the last complete record and
+// any partial tail for the builtin, including its normal EOF assignment.
+#[cfg(unix)]
+fn complete_records(input: crate::openfiles::OpenFile, limit: usize) -> Option<usize> {
+    use std::{
+        io::{Seek, SeekFrom},
+        os::unix::fs::FileExt,
+    };
+    let crate::openfiles::OpenFile::File(file) = input else {
+        return None;
+    };
+    if std::sync::Arc::strong_count(&file) > 3 {
+        return None;
+    }
+    let mut f = file.as_ref();
+    let info = f.metadata().ok()?;
+    if !info.is_file() {
+        return None;
+    }
+    let start = f.stream_position().ok()?;
+    let len = usize::try_from(info.len().checked_sub(start)?).ok()?;
+    if !(2..=8 * 1024 * 1024).contains(&len) {
+        return None;
+    }
+    let mut data = vec![0; len];
+    f.read_exact_at(&mut data, start).ok()?;
+    if !data.is_ascii() || memchr::memchr3(0, 3, 4, &data).is_some() {
+        return None;
+    }
+    let last = memchr::memrchr(b'\n', &data)?;
+    let end = memchr::memrchr(b'\n', &data[..last])? + 1;
+    let n = memchr::memchr_iter(b'\n', &data[..end]).count();
+    if n > limit || f.stream_position().ok()? != start {
+        return None;
+    }
+    f.seek(SeekFrom::Start(start + end as u64)).ok()?;
+    Some(n)
 }
