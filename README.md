@@ -1,6 +1,4 @@
-<h1 align="center">
-  <img src="docs/images/jbash.webp" width="100%" alt="JBash, a fast shell for macOS by Jude Murphy">
-</h1>
+![JBash, a fast shell for macOS by Jude Murphy](https://raw.githubusercontent.com/JudeMurphy/JBash/main/docs/images/jbash.jpg)
 
 **A Bash-style shell for macOS that does the work itself.** Other shells start a new program for every `cat`, `grep` and `wc`. JBash runs the common ones inside the shell.
 
