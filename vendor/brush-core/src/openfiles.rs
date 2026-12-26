@@ -98,8 +98,14 @@ impl<'de> serde::Deserialize<'de> for OpenFile {
 
 /// Returns an open file that will discard all I/O.
 pub fn null() -> Result<OpenFile, error::Error> {
-    let file = sys::fs::open_null_file()?;
-    Ok(file.into())
+    /// JBash: each background job reads from it, and hundreds of them may run.
+    static NULL: std::sync::OnceLock<OpenFile> = std::sync::OnceLock::new();
+
+    if let Some(file) = NULL.get() {
+        return Ok(file.clone());
+    }
+    let file = sys::fs::open_null_file()?.into();
+    Ok(NULL.get_or_init(|| file).clone())
 }
 
 impl Clone for OpenFile {
@@ -231,7 +237,13 @@ impl From<std::io::PipeWriter> for OpenFile {
 
 impl std::io::Read for OpenFile {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
+        // JBash: a signal that ends the shell ends a blocked `read` too. Its readers retry an
+        // interrupted read, but not one that timed out.
+        #[cfg(target_os = "macos")]
+        if crate::sys::unix::pending::ending() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let result = match self {
             Self::Stdin(f) => f.read(buf),
             Self::Stdout(_) => Err(std::io::Error::other(
                 error::ErrorKind::OpenFileNotReadable("stdout"),
@@ -247,7 +259,12 @@ impl std::io::Read for OpenFile {
                 error::ErrorKind::OpenFileNotReadable("pipe writer"),
             )),
             Self::Stream(s) => s.read(buf),
+        };
+        #[cfg(target_os = "macos")]
+        if crate::sys::unix::pending::ending() {
+            return Err(std::io::ErrorKind::TimedOut.into());
         }
+        result
     }
 }
 

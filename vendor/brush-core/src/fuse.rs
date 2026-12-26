@@ -29,6 +29,7 @@ fn check_process_limits(
     if !jutils_reads::stdio::writable(fd)
         || unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0
         || limit.rlim_cur != libc::RLIM_INFINITY
+        || !shell.limits().same_file_size()
         || shell.funcs().iter().any(|(_, f)| f.is_exported())
     {
         return None;
@@ -125,7 +126,9 @@ pub(crate) fn run(
         ["cat", file]
             if stages.len() > 2
                 && last == ["wc", "-l"]
-                && stages[1..stages.len() - 1].iter().all(|s| s.as_slice() == ["cat"]) =>
+                && stages[1..stages.len() - 1]
+                    .iter()
+                    .all(|s| s.as_slice() == ["cat"]) =>
         {
             jutils_reads::count_lines(shell.working_dir(), file)?
         }
@@ -193,13 +196,18 @@ pub(crate) fn run(
                     return None;
                 }
                 drop(crate::sys::pipes::pipe().ok()?);
-                (0, count(memchr_iter(b'\n', input.as_bytes()).count()), false)
+                (
+                    0,
+                    count(memchr_iter(b'\n', input.as_bytes()).count()),
+                    false,
+                )
             } else if single
                 && !opts.read_commands_from_stdin
                 && matches!(
                     first,
                     ["tr", ..] | ["rev"] | ["cut", ..] | ["sort"] | ["uniq"]
-                ) {
+                )
+            {
                 // Never consume a pipe, terminal or script speculatively.
                 if first[0] == "tr"
                     || first.len() == 1
@@ -365,11 +373,13 @@ fn stage<'a>(
     let mut argv = Vec::with_capacity(6);
     argv.push(tool);
     for item in cmd.suffix.iter().flat_map(|s| &s.0) {
-        if single && tool == "wc"
+        if single
+            && tool == "wc"
             && let CommandPrefixOrSuffixItem::IoRedirect(
                 brush_parser::ast::IoRedirect::HereDocument(None | Some(0), doc),
             ) = item
-            && !doc.requires_expansion && here.is_none()
+            && !doc.requires_expansion
+            && here.is_none()
         {
             *here = Some(&doc.doc.value);
             continue;

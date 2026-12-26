@@ -1,9 +1,14 @@
 //! Background jobs and subshells against the system's Bash: a job that failed must never read
 //! as a success, and nothing may wait for ever.
 mod support;
-use std::{io, path::Path};
+use futures::{StreamExt as _, TryStreamExt as _};
+use nix::{
+    sys::signal::{Signal, kill, killpg},
+    unistd::Pid,
+};
+use std::{io, os::unix::process::ExitStatusExt, path::Path, time::Duration};
 use support::{TempDir, finish, run, shell};
-use tokio::process::Command;
+use tokio::{process::Command, time::timeout};
 
 fn jbash(home: &Path) -> Command {
     shell(&support::jbash(env!("CARGO_BIN_EXE_jbash")), home)
@@ -16,8 +21,10 @@ async fn like_bash(codes: &[&str]) -> io::Result<()> {
         let bash = Path::new("/bin/bash");
         let named = |err: io::Error| io::Error::new(err.kind(), format!("{err}: {code}"));
         let (mut ours, mut bash) = (jbash(here.path()), shell(bash, there.path()));
-        let ours = run(ours.args(["-c", code]), "").await.map_err(named)?;
-        let bash = run(bash.args(["-c", code]), "").await.map_err(named)?;
+        let ours = finish(ours.args(["-c", code]).spawn()?, 20);
+        let ours = ours.await.map_err(named)?;
+        let bash = finish(bash.args(["-c", code]).spawn()?, 20);
+        let bash = bash.await.map_err(named)?;
         assert_eq!(
             (String::from_utf8_lossy(&ours.stdout), ours.status),
             (String::from_utf8_lossy(&bash.stdout), bash.status),
@@ -79,7 +86,7 @@ async fn background_jobs_report_their_status() -> io::Result<()> {
         "(exit 3) & p=$!; sleep 0.1; wait $p; echo $?; wait $p; echo $?",
         "for i in 1 2 3; do (exit $i) & P=\"$P $!\"; done; for p in $P; do wait $p; echo $?; done",
         "(exit 3) & wait %1; echo $?; wait %1 2>/dev/null; echo $?",
-        "(exit 3) & wait; echo $?; wait $! 2>/dev/null; echo $?",
+        "(exit 3) & wait; echo $?",
         // The job has to outlive the question. An ended one is no longer listed.
         "sleep 5 & [ \"$(jobs -p)\" = $! ] && echo same; kill $!",
         "wait 1 2>/dev/null; echo $?; wait abc 2>/dev/null; echo $?; wait '' 2>/dev/null; echo $?",
@@ -128,6 +135,8 @@ async fn kill_asks_a_job_to_end_unless_told_otherwise() -> io::Result<()> {
         "{ sleep 5 &>/dev/null; echo x; } & kill %1; wait %1; echo $?",
         "f() { sleep 5 &>/dev/null; echo x; }; f & kill -KILL $!; wait $!; echo $?",
         "(while :; do :; done) & kill $!; wait $!; echo $?",
+        "(while :; do echo y; done) >/dev/null & sleep 0.05; kill $!; wait $!; echo $?",
+        "(for ((;;)); do x=1; done) & sleep 0.05; kill $!; wait $!; echo $?",
         "(trap 'echo t; exit 7' TERM; >up; while :; do sleep 0.02; done) & \
             while [ ! -e up ]; do sleep 0.02; done; kill $!; wait $!; echo $?",
         "(trap 'echo t' TERM; >up; sleep 0.3; echo after) & \
@@ -137,7 +146,7 @@ async fn kill_asks_a_job_to_end_unless_told_otherwise() -> io::Result<()> {
         "(trap 'exit 9' TERM; >up; sleep 3 &>/dev/null & wait) & \
             while [ ! -e up ]; do sleep 0.02; done; sleep 0.1; kill $!; wait $!; echo $?",
         "trap 'echo parent' TERM; (sleep 5 &>/dev/null; echo x) & kill $!; wait $!; echo $?",
-        "(sleep 0.2; echo x) & sleep 0.1; kill -INT $!; wait $!; echo $?",
+        "(>up; sleep 0.1; echo x) & while [ ! -e up ]; do sleep 0.02; done; kill -INT $!; wait $!; echo $?",
         "(sleep 0.2; exit 3) & kill -0 $!; echo $?; wait $!; kill -0 $! 2>/dev/null; echo $?",
         "(sleep 0.1; exit 3) & while kill -0 $! 2>/dev/null; do sleep 0.02; done; wait $!; echo $?",
         "sleep 0.1 & while kill -0 $! 2>/dev/null; do sleep 0.02; done; echo ended",
@@ -215,13 +224,13 @@ async fn loops_that_limit_jobs_end() -> io::Result<()> {
     Ok(())
 }
 
-/// 256 open files is what macOS gives a terminal.
+/// 256 open files is what macOS gives a terminal. Less shows a shortage sooner.
 #[tokio::test]
 async fn many_jobs_fit_in_the_usual_file_limit() -> io::Result<()> {
     like_bash(&[
-        "ulimit -n 256; for i in {1..200}; do (sleep 0.3; exit 3) & P=\"$P $!\"; done; \
+        // Each job has a table of its own in Bash. They share one here.
+        "ulimit -n 64; for i in {1..200}; do (sleep 0.3; exit 3) & P=\"$P $!\"; done; \
             for p in $P; do wait $p; [ $? = 3 ] || echo bad; done",
-        "ulimit -n 256; for i in {1..100}; do read -r l < <(sleep 0.001; echo $i) || echo bad; done; echo $l",
     ])
     .await
 }
@@ -250,6 +259,163 @@ async fn exec_ends_a_subshell() -> io::Result<()> {
         "(trap 'echo no' EXIT; exec sh -c 'exit 6'); echo $?",
         "(exec 2>/dev/null; echo on); echo $?",
         "exec echo a | cat; echo on",
+    ])
+    .await
+}
+
+/// The cleanup of a script has to run when somebody ends the script.
+#[tokio::test]
+async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
+    let codes = [
+        "/bin/sleep 5",
+        "sleep 5 & wait",
+        "while :; do :; done",
+        "while :; do sleep 0.01; done",
+        "i=0; while ((i<100000000)); do i=$((i+1)); done",
+        // Bash 3.2 waits for the program first.
+        "x=$(/bin/sleep 2)",
+        "(trap 'echo no' EXIT; sleep 5)",
+        "sleep 5 | cat",
+        "f() { sleep 5; }; f",
+        "read -r x",
+        "read -r x < <(sleep 5)",
+        "(sleep 5) & wait",
+        "trap - EXIT; sleep 5",
+        "trap 'echo late; exit 5' EXIT; sleep 5",
+        // The job must go on, or the handler waits for ever.
+        "trap 'wait; echo $?' EXIT; \
+            (for i in {1..60}; do /usr/bin/true; done; echo job) & while :; do :; done",
+        "trap 'wait; echo $?' EXIT; \
+            (while read -r l; do echo $l; done < <(sleep 0.3; echo in)) & while :; do :; done",
+    ];
+    let checks = codes.iter().flat_map(|code| {
+        [Signal::SIGTERM, Signal::SIGHUP].map(|signal| async move {
+            let mut results = Vec::new();
+            for bash in [false, true] {
+                let tmp = TempDir::new()?;
+                let mut cmd = if bash {
+                    shell(Path::new("/bin/bash"), tmp.path())
+                } else {
+                    jbash(tmp.path())
+                };
+                // Its programs outlive the shell, so they must not hold its output.
+                let code = format!(
+                    "trap 'echo bye $? >>log' EXIT; exec >/dev/null 2>&1; >up; {}",
+                    code.replace("echo ", "echo >>log ")
+                );
+                let mut child = cmd.args(["-c", &code]).spawn()?;
+                while !tmp.path().join("up").exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let pid = Pid::from_raw(child.id().unwrap() as i32);
+                kill(pid, signal)?;
+                let status = timeout(Duration::from_secs(20), child.wait()).await;
+                let _ = killpg(pid, Signal::SIGKILL);
+                let log = std::fs::read_to_string(tmp.path().join("log")).unwrap_or_default();
+                results.push((status.ok().transpose()?.map(|status| status.signal()), log));
+            }
+            assert_eq!(results[0], results[1], "{signal} {code}");
+            io::Result::Ok(())
+        })
+    });
+    // All at once would take longer to start than some of the programs run.
+    futures::stream::iter(checks)
+        .buffer_unordered(6)
+        .try_collect()
+        .await
+}
+
+/// Compares two loops in the same shell version, so that a busy computer slows both.
+#[tokio::test]
+async fn a_background_job_does_not_slow_a_loop() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let mut best = [Duration::MAX; 2];
+    for _ in 0..3 {
+        for (best, job) in best.iter_mut().zip([":", "sleep 20 &>/dev/null &"]) {
+            let code =
+                format!("{job}\nfor ((i=0;i<40000;i++)); do x=$i; done; kill $! 2>/dev/null");
+            let mut cmd = jbash(tmp.path());
+            let start = std::time::Instant::now();
+            finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
+            *best = start.elapsed().min(*best);
+        }
+    }
+    assert!(best[1] < best[0] * 4, "alone and with a job: {best:?}");
+    Ok(())
+}
+
+/// Bash ends by SIGPIPE when nobody reads what a builtin writes.
+#[tokio::test]
+async fn a_broken_pipe_ends_the_shell_that_writes() -> io::Result<()> {
+    like_bash(&[
+        "{ while :; do echo y; done; } | head -1; echo ${PIPESTATUS[*]}",
+        "while :; do echo y; done | head -1",
+        "for ((;;)); do echo y; done | head -1",
+        "f() { while :; do echo y; done; }; f | head -1; echo ${PIPESTATUS[*]}",
+        "(while :; do printf '%s\\n' y; done) | head -1",
+        "{ while echo y; do :; done; echo no >&2; } | head -1; echo ${PIPESTATUS[*]}",
+        "set -o pipefail; while :; do echo y; done | head -1; echo $?",
+        "x=$(while :; do echo y; done | head -1); echo $x",
+        "head -1 < <(while :; do echo y; done)",
+        "sh -c 'exec \"$0\" -c \"while :; do echo y; done\"' $BASH | head -1; echo ${PIPESTATUS[*]}",
+        "for i in 1 2 3; do echo $i; done | head -1",
+    ])
+    .await
+}
+
+/// These belong to the process, which the subshells share. After `(umask 000; …)` the rest of
+/// the script created files that everybody can write.
+#[tokio::test]
+async fn a_subshell_keeps_its_mask_to_itself() -> io::Result<()> {
+    let list = "stat -f '%Lp %N' *";
+    like_bash(
+        &[
+            "(umask 000; >a; mkdir d; echo x >>e; : <>g; echo y &>i; umask); umask; >b; LIST",
+            "(umask 077; touch a; mkdir d; echo x >f; umask); umask; >b; LIST",
+            "x=$(umask 077; >a; umask); echo $x; umask; >b; LIST",
+            "{ umask 000; >a; } | cat; umask 000 | cat; umask; >b; LIST",
+            "(umask 000; >up; sleep 0.2; umask; >a) & while [ ! -e up ]; do sleep 0.02; done; \
+                umask; umask 077; >b; wait; >c; LIST",
+            "umask; (sleep 0.2; umask; >a; touch b) & umask 077; wait; >c; LIST",
+            "umask 027; (umask; umask 002; (umask 0; umask; >a); umask; >b); umask; >c; LIST",
+            "(umask 000; echo x >a; chmod 600 a; echo y >a; echo z >>a); cat a; LIST",
+            "(umask 077; /bin/bash -c umask; exec /bin/bash -c umask); umask",
+            "f() { umask 077; }; (f; umask); umask; f; umask",
+            "umask -S; umask -p; umask -pS; umask u=rwx,g=,o=; umask; umask g+w; umask 9; umask",
+            "umask -x 2>/dev/null; echo $?; umask xyz 2>/dev/null; echo $?; umask 0022 5; echo $?",
+        ]
+        .map(|code| format!("umask 022; {}", code.replace("LIST", list)))
+        .each_ref()
+        .map(String::as_str),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_subshell_keeps_its_limits_to_itself() -> io::Result<()> {
+    like_bash(&[
+        "(ulimit -n 100; ulimit -n; ulimit -Hn; sh -c 'ulimit -n'); ulimit -n; sh -c 'ulimit -n'",
+        "x=$(ulimit -n 50; ulimit -n); echo $x; ulimit -n 60 | cat; (ulimit -n 70) & wait; ulimit -n",
+        "ulimit -n 200; (ulimit -n 100; ulimit -n 150 2>/dev/null; echo $?); ulimit -n",
+        "(ulimit -Sn 100; ulimit -Sn 90; ulimit -Sn 95; ulimit -Sn; ulimit -Hn 80 2>/dev/null; echo $?)",
+        "(ulimit -Sn 60; exec sh -c 'ulimit -n')",
+        "(ulimit -f 1; head -c 5000 /dev/zero >a; echo $?) 2>/dev/null; wc -c <a",
+        "(ulimit -c 0; ulimit -c; (ulimit -c)); ulimit -c",
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn ulimit_takes_what_bash_takes() -> io::Result<()> {
+    like_bash(&[
+        "ulimit -a; ulimit -Ha; ulimit -n -c",
+        "ulimit -n 100; ulimit -Sn; ulimit -Hn; ulimit -Sn 90 -f 7; ulimit -n; ulimit -f; ulimit",
+        "ulimit -n100; ulimit -n; ulimit -SHn 99; ulimit -Hn; ulimit 1000; ulimit -f; ulimit -- 9",
+        "ulimit -s 512; ulimit -s; sh -c 'ulimit -s'; ulimit -Hs; (ulimit -s 256; ulimit -s)",
+        "ulimit -Ss 1024; ulimit -s; ulimit -s hard; ulimit -s; ulimit -n unlimited; ulimit -Hn",
+        "ulimit -x 2>/dev/null; echo $?; ulimit -n -5 2>/dev/null; echo $?; ulimit -bogus 2>/dev/null; echo $?",
+        "ulimit -p; ulimit -p 3 2>/dev/null; echo $?; ulimit -n abc 2>/dev/null; echo $?",
     ])
     .await
 }

@@ -944,6 +944,12 @@ async fn wait_for_pipeline_processes_and_update_status(
             child => child.wait().await?,
         };
 
+        // A signal ends the shell: whoever waits for that drops this future.
+        #[cfg(target_os = "macos")]
+        if sys::unix::pending::ending() {
+            std::future::pending::<()>().await;
+        }
+
         match wait_result {
             ExecutionWaitResult::Completed(current_result) => {
                 result = current_result;

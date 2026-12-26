@@ -1,6 +1,9 @@
 //! Process management utilities
 
-use std::process::Stdio;
+use std::{
+    process::Stdio,
+    sync::{Condvar, Mutex, PoisonError},
+};
 
 use futures::FutureExt as _;
 
@@ -16,6 +19,32 @@ use crate::{
 
 pub(crate) type ProcessId = i32;
 
+/// JBash: a program needs some descriptors of the shell while it starts. When many jobs start one
+/// at the same moment, they must not use up the shell's limit.
+struct Starting;
+
+static STARTING: Mutex<usize> = Mutex::new(0);
+static STARTED: Condvar = Condvar::new();
+
+impl Starting {
+    const MOST: usize = 4;
+
+    fn wait() -> Self {
+        let count = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        *STARTED
+            .wait_while(count, |count| *count >= Self::MOST)
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        *STARTING.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        STARTED.notify_one();
+    }
+}
+
 /// Starts a native child process.
 ///
 /// # Arguments
@@ -26,6 +55,7 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     // See `CreateOptions::kill_external_commands_on_drop` (false for ordinary shells).
     let kill_on_drop = command.kill_on_drop;
 
+    let starting = Starting::wait();
     // The standard library starts such a program by `fork`, with a pipe of its own.
     let forks = !matches!(
         process_group,
@@ -36,6 +66,7 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
             }
     ) || command.open_files.iter_fds().any(|(fd, _)| fd > 2)
         || (0..=2).any(|fd| command.open_files.try_fd(fd).is_none())
+        || command.limits.any()
         // Darwin's posix_spawn reports a wrong error for `./program` in another folder.
         || !command.program.is_absolute();
     let mut command = tokio::process::Command::from(compose_std_command(command)?);
@@ -49,6 +80,8 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         command.spawn()?
     };
     drop(io);
+    drop(command);
+    drop(starting);
 
     #[expect(clippy::cast_possible_wrap)]
     let pid = child.id().map(|id| id as ProcessId);
@@ -128,6 +161,10 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
         // setsid() makes a new process group too.
         ProcessGroup::NewSession => cmd.lead_session(),
     }
+
+    // After the descriptors, which a limit could forbid.
+    #[cfg(unix)]
+    command.limits.apply(&mut cmd);
 
     // Keep posix_spawn available for ordinary commands. On explicit closures,
     // release reserved standard descriptors after other child mappings are set.

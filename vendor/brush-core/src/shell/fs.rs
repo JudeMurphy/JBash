@@ -13,6 +13,18 @@ use crate::{
 };
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
+    /// JBash: returns the shell's file mode mask and resource limits.
+    #[cfg(unix)]
+    pub const fn limits(&self) -> &crate::sys::limits::Limits {
+        &self.limits
+    }
+
+    /// JBash: returns the shell's file mode mask and resource limits, to change them.
+    #[cfg(unix)]
+    pub const fn limits_mut(&mut self) -> &mut crate::sys::limits::Limits {
+        &mut self.limits
+    }
+
     /// Sets the shell's current working directory to the given path.
     ///
     /// # Arguments
@@ -264,7 +276,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             return Ok(open_file);
         }
 
-        Ok(options.open(path_to_open)?.into())
+        #[cfg(unix)]
+        let file = self.limits().open(options, &path_to_open)?;
+        #[cfg(not(unix))]
+        let file = options.open(path_to_open)?;
+        Ok(file.into())
     }
 
     /// Replaces the shell's currently configured open files with the given set.

@@ -42,15 +42,26 @@ pub fn shell(exe: &Path, home: &Path) -> Command {
     cmd
 }
 
-pub async fn finish(child: Child, seconds: u64) -> io::Result<Output> {
-    let group = Pid::from_raw(child.id().unwrap() as i32);
-    let mut output = std::pin::pin!(child.wait_with_output());
-    match timeout(Duration::from_secs(seconds), &mut output).await {
-        Ok(result) => result,
-        Err(_) => {
+/// Ends a shell and all it started, unless it has ended. A test that fails drops the others it
+/// runs at the same time, and an endless loop among them must not go on.
+struct Group(Option<Pid>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
             let _ = killpg(group, Signal::SIGKILL);
-            Err(io::Error::new(io::ErrorKind::TimedOut, "shell timed out"))
         }
+    }
+}
+
+pub async fn finish(child: Child, seconds: u64) -> io::Result<Output> {
+    let mut group = Group(Some(Pid::from_raw(child.id().unwrap() as i32)));
+    match timeout(Duration::from_secs(seconds), child.wait_with_output()).await {
+        Ok(result) => {
+            group.0 = None;
+            result
+        }
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "shell timed out")),
     }
 }
 

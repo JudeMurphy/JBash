@@ -392,9 +392,7 @@ fn builtin_error(
 ) -> ExecutionResult {
     let err = error::Error::from(error::ErrorKind::BuiltinError(Box::new(err), name));
     match err.as_io_error() {
-        Some(io) if io.kind() == std::io::ErrorKind::BrokenPipe => {
-            crate::ExecutionExitCode::from(io).into()
-        }
+        Some(io) if io.kind() == std::io::ErrorKind::BrokenPipe => commands::broken_pipe(shell),
         _ => report(shell, params, err),
     }
 }
