@@ -1,8 +1,30 @@
 //! Tasks run on tokio's runtime.
 
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
 use futures::FutureExt as _;
 
 use crate::{error, tasks::TaskHandle};
+
+/// How many futures started with [`spawn`] haven't ended.
+static SPAWNED: AtomicUsize = AtomicUsize::new(0);
+
+struct Spawned;
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        SPAWNED.fetch_sub(1, Relaxed);
+    }
+}
+
+/// Lets the futures started with [`spawn`] go on. They share the shell's thread, and a loop
+/// that starts no program never waits for anything, so it would hold up a background job for
+/// as long as it runs.
+pub(crate) async fn let_others_run() {
+    if SPAWNED.load(Relaxed) > 0 {
+        tokio::task::yield_now().await;
+    }
+}
 
 /// Starts running a future concurrently with the caller.
 ///
@@ -14,6 +36,12 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
+    SPAWNED.fetch_add(1, Relaxed);
+    let spawned = Spawned;
+    let future = async move {
+        let _spawned = spawned;
+        future.await
+    };
     TaskHandle::from_future(tokio::spawn(future).map(|r| r.map_err(join_error)))
 }
 
