@@ -91,8 +91,7 @@ pub(crate) fn run(
             } else {
                 Some(head(second)?)
             };
-            let byte_locale = matches!(locale("LC_CTYPE"), "C" | "POSIX");
-            let (result, matched) = grep(shell, args, limit, byte_locale)?;
+            let (result, matched) = grep(shell, args, limit, locale("LC_CTYPE"))?;
             statuses[0] = u8::from(!matched);
             result
         }
@@ -215,10 +214,11 @@ fn grep(
     shell: &Shell<impl ShellExtensions>,
     args: &[&str],
     limit: Option<usize>,
-    byte_locale: bool,
+    locale: &str,
 ) -> Option<(Vec<u8>, bool)> {
     let (number, fixed, needle, file) = match args {
         [needle, file] => (false, false, *needle, *file),
+        ["-n", "-F", needle, file] | ["-F", "-n", needle, file] => (true, true, *needle, *file),
         [flag @ ("-n" | "-F" | "-Fn" | "-nF"), needle, file] => {
             (flag.contains('n'), flag.contains('F'), *needle, *file)
         }
@@ -236,8 +236,15 @@ fn grep(
         return None;
     }
     let bytes = read(shell, file)?;
-    if memchr(0, &bytes).is_some() || (!byte_locale && (!needle.is_ascii() || !bytes.is_ascii())) {
+    if memchr(0, &bytes).is_some() {
         return None;
+    }
+    // A valid UTF-8 literal cannot start inside another scalar.
+    if !matches!(locale, "C" | "POSIX") {
+        if locale != "UTF-8" && !locale.ends_with(".UTF-8") {
+            return None;
+        }
+        std::str::from_utf8(&bytes).ok()?;
     }
     let pattern = memmem::Finder::new(needle);
     let mut rest = bytes.as_slice();

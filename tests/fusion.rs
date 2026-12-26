@@ -182,6 +182,56 @@ fn closed_output_matches_native() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn utf8_literal_pipelines_skip_children_by_default() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::write(home.join("text"), "first ä\r\n😀\né\ne\u{301}\nlast")?;
+    for locale in ["C.UTF-8", "en_US.UTF-8"] {
+        for pipeline in [
+            "grep -F first text | wc -l",
+            "grep -n -F 'é' text | head -2",
+            "grep -F -n 'e\u{301}' text | head -2",
+            "grep -nF '😀' text | wc -l",
+            "grep -F absent text | wc -l",
+        ] {
+            let code = format!("LC_ALL={locale}; {pipeline}; echo \"$? ${{PIPESTATUS[*]}}\"");
+            compare(home, &code, true).await?;
+            assert!(!forked(home, &code, true).await?, "{code}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn split_fixed_flags_skip_children() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    let code = "grep -n -F fn src/a.rs | head -2";
+    compare(home, code, true).await?;
+    assert!(!forked(home, code, true).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn locale_fallback_keeps_native_stages() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    for (locale, bytes, arg) in [
+        ("en_US.UTF-8", b"first\n\xff".as_slice(), "-F first"),
+        ("C.UTF-8", b"first\n\0last", "-F first"),
+        ("en_US.ISO8859-1", "first ä".as_bytes(), "-F first"),
+        ("en_US.UTF-8", "K\nK\ns\nſ".as_bytes(), "-i k"),
+    ] {
+        fs::write(home.join("text"), bytes)?;
+        let code = format!("LC_ALL={locale}; grep {arg} text | wc -l");
+        compare(home, &code, true).await?;
+        assert!(forked(home, &code, true).await?, "{code}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn bounded_fusion_avoids_children() -> io::Result<()> {
     let tmp = TempDir::new()?;
     let home = tmp.path();

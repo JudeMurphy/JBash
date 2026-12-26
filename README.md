@@ -105,7 +105,7 @@ The [Rust dispatcher](vendor/brush-core/src/fuse.rs) inspects parsed commands af
 
 Use simple words, quoted literals or a double-quoted scalar such as `"$file"` or `"$1"`. The shell runs ordinary stages for terminals, active traps, tracing, redirections inside the pipeline and unsupported arguments. Large inputs to a truncating `head` stay on real pipes to preserve possible SIGPIPE behavior. [The tests](tests/fusion.rs) use macOS kqueue to check that eligible examples actually avoid child processes.
 
-Line counts work across locales. Sorting requires byte collation (`C`, `POSIX` or macOS `C.UTF-8`). Outside the C or POSIX character locale, grep fusion requires ASCII input and pattern. JBash preserves the caller’s locale and delegates other cases.
+Line counts work across locales. Sorting requires byte collation (`C`, `POSIX` or macOS `C.UTF-8`). In UTF-8 locales, grep fusion accepts valid UTF-8 text and fixed strings without normalization. `grep -n -F 'café' notes | head -2` works like `grep -nF 'café' notes | head -2`. NUL bytes, invalid UTF-8 in a UTF-8 locale, case folding and other encodings use the original commands. C and POSIX keep byte matching.
 
 For new optimizations, enable the compatible cases automatically. Cover the default and fallback paths in `tests/fusion.rs` and compare their output, statuses and child creation. The benchmark labels `fused` and `jbash` select fusion and `--no-fuse` respectively.
 
