@@ -462,6 +462,20 @@ impl ShellEnvironment {
         Err(error::ErrorKind::MissingScopeForNewVariable.into())
     }
 
+    /// Empties an ordinary string variable, keeping its storage, and returns the text to fill
+    /// in. `None` when assigning to it involves more than replacing the text. With `global`,
+    /// the variable must be a global one without attributes.
+    pub(crate) fn plain_text(&mut self, name: &str, global: bool) -> Option<&mut String> {
+        if self.export_variables_on_modification {
+            return None;
+        }
+        let (scope, var) = self.get_mut(name)?;
+        if global && !(scope == EnvironmentScope::Global && var.has_no_attributes()) {
+            return None;
+        }
+        var.plain_text()
+    }
+
     /// Sets a global variable in the environment.
     ///
     /// # Arguments
@@ -496,7 +510,7 @@ fn login_shell() -> Option<(String, ShellVariable)> {
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShellVariableMap {
-    variables: HashMap<String, ShellVariable>,
+    variables: crate::names::NameMap<ShellVariable>,
     /// The unassigned `SHELL`, resolved on first use. See
     /// [`ShellEnvironment::set_login_shell_on_demand`].
     #[cfg_attr(feature = "serde", serde(skip))]

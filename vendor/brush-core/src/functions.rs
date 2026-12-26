@@ -1,12 +1,12 @@
 //! Structures for managing function registrations and calls.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 /// An environment for defined, named functions.
 #[derive(Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FunctionEnv {
-    functions: HashMap<String, Registration>,
+    functions: crate::names::NameMap<Registration>,
 }
 
 impl FunctionEnv {

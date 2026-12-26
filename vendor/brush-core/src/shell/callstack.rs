@@ -125,6 +125,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         Ok(ShellGuard::new(self, leave))
     }
 
+    /// Guards again what a suspended guard had entered.
+    pub(crate) const fn resume(&mut self, leave: Leave) -> ShellGuard<'_, SE> {
+        ShellGuard::new(self, leave)
+    }
+
     /// Enters a new variable scope on the shell, until the returned guard is dropped.
     pub(crate) fn enter_scope(&mut self, scope: env::EnvironmentScope) -> ShellGuard<'_, SE> {
         self.env.push_scope(scope);
@@ -198,7 +203,7 @@ pub(crate) struct ShellGuard<'a, SE: crate::extensions::ShellExtensions> {
 /// What a [`ShellGuard`] leaves when it's dropped, with how deep the call stack (`frames`)
 /// and variable scopes (`scopes`) were once it was entered.
 #[derive(Clone, Copy, Debug)]
-enum Leave {
+pub(crate) enum Leave {
     Function {
         frames: usize,
         scopes: usize,
@@ -220,6 +225,13 @@ enum Leave {
 impl<'a, SE: crate::extensions::ShellExtensions> ShellGuard<'a, SE> {
     const fn new(shell: &'a mut crate::Shell<SE>, leave: Leave) -> Self {
         Self { shell, leave }
+    }
+
+    /// Lets go of the shell without leaving. [`crate::Shell::resume`] picks it up again.
+    pub(crate) fn suspend(self) -> Leave {
+        let leave = self.leave;
+        std::mem::forget(self);
+        leave
     }
 }
 

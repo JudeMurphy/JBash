@@ -629,7 +629,10 @@ pub(crate) fn string_parameter<'a>(
 
 // Use only canonical decimal literals and variables holding them. General
 // arithmetic can mutate the source, evaluate substitutions, or use another base.
-fn simple_index(shell: &Shell<impl extensions::ShellExtensions>, expr: &str) -> Option<usize> {
+pub(crate) fn simple_index(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    expr: &str,
+) -> Option<usize> {
     let token = expr.trim_matches([' ', '\t']);
     let digits = if let Some(name) = token.strip_prefix('$') {
         string_parameter(shell, name)?
@@ -784,8 +787,16 @@ fn simple_word(
     word: &str,
     scalar: bool,
 ) -> Option<String> {
+    borrow_word(shell, word, scalar).map(Cow::into_owned)
+}
+
+pub(crate) fn borrow_word<'a>(
+    shell: &'a Shell<impl extensions::ShellExtensions>,
+    word: &'a str,
+    scalar: bool,
+) -> Option<Cow<'a, str>> {
     if let Some(body) = word.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-        return (!body.contains('\'')).then(|| body.to_owned());
+        return (!body.contains('\'')).then_some(Cow::Borrowed(body));
     }
     let quoted = word.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
     if !scalar && quoted.is_none() {
@@ -794,7 +805,7 @@ fn simple_word(
     let body = quoted.unwrap_or(word);
     let get = |name: &str| string_parameter(shell, name);
     if let Some(value) = body.strip_prefix('$').and_then(get) {
-        return Some(value.to_owned());
+        return Some(Cow::Borrowed(value));
     }
     if quoted.is_some() && !body.contains(['"', '`']) {
         // Backslashes before ordinary characters survive double quotes, e.g. printf "%s\n".
@@ -803,23 +814,23 @@ fn simple_word(
                 && !body.contains("\\\\")
                 && !body.contains("\\\n")
                 && !body.ends_with('\\'))
-            .then(|| body.to_owned());
+            .then_some(Cow::Borrowed(body));
         }
         // A single double-quoted field cannot split or expand globs.
         if !body.contains('$') {
-            return Some(body.to_owned());
+            return Some(Cow::Borrowed(body));
         }
         if !body.contains(['#', '%']) {
-            return join_fields(shell, body);
+            return join_fields(shell, body).map(Cow::Owned);
         }
     }
     let expr = body.strip_prefix('$')?;
     let Some(expr) = expr.strip_prefix('{') else {
-        return get(expr).map(str::to_owned);
+        return get(expr).map(Cow::Borrowed);
     };
     let expr = expr.strip_suffix('}')?;
     let Some(op) = expr.find(['#', '%']) else {
-        return get(expr).map(str::to_owned);
+        return get(expr).map(Cow::Borrowed);
     };
     let (name, pattern) = expr.split_at(op);
     let value = get(name)?;
@@ -848,11 +859,9 @@ fn simple_word(
     } else {
         value.split_once(sep)
     };
-    Some(
-        parts
-            .map_or(value, |(left, right)| if prefix { right } else { left })
-            .to_owned(),
-    )
+    Some(Cow::Borrowed(parts.map_or(value, |(left, right)| {
+        if prefix { right } else { left }
+    })))
 }
 
 /// Applies all basic expansion to the given word (represented as a string).
