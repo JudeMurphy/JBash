@@ -106,6 +106,7 @@ pub(crate) fn lead_new_process_group() -> Result<(), error::Error> {
 }
 
 pub(crate) fn tstp_signal_listener() -> Result<tokio::signal::unix::Signal, error::Error> {
+    let _io = crate::sys::tasks::enter_io()?;
     let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(
         nix::libc::SIGTSTP,
     ))?;
@@ -113,6 +114,7 @@ pub(crate) fn tstp_signal_listener() -> Result<tokio::signal::unix::Signal, erro
 }
 
 pub(crate) fn chld_signal_listener() -> Result<tokio::signal::unix::Signal, error::Error> {
+    let _io = crate::sys::tasks::enter_io()?;
     let signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
     Ok(signal)
 }

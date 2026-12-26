@@ -213,3 +213,14 @@ async fn loops_that_limit_jobs_end() -> io::Result<()> {
     );
     Ok(())
 }
+
+/// 256 open files is what macOS gives a terminal.
+#[tokio::test]
+async fn many_jobs_fit_in_the_usual_file_limit() -> io::Result<()> {
+    like_bash(&[
+        "ulimit -n 256; for i in {1..200}; do (sleep 0.3; exit 3) & P=\"$P $!\"; done; \
+            for p in $P; do wait $p; [ $? = 3 ] || echo bad; done",
+        "ulimit -n 256; for i in {1..100}; do read -r l < <(sleep 0.001; echo $i) || echo bad; done; echo $l",
+    ])
+    .await
+}
