@@ -40,6 +40,29 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
+    /// JBash: ends a subshell with its body's result. Its own `EXIT` handler runs first, and
+    /// an `exit` there gives the status.
+    pub(crate) async fn leave_subshell(
+        &mut self,
+        result: Result<ExecutionResult, error::Error>,
+        params: &ExecutionParameters,
+    ) -> ExecutionResult {
+        let result = self.end_subshell(result, || params.try_stderr(self));
+        if !self.traps.handles(TrapSignal::Exit) || self.traps.is_inherited(TrapSignal::Exit) {
+            return result;
+        }
+        self.set_last_exit_status(result.exit_code.into());
+        let handler = Box::pin(self.invoke_trap_handler(TrapSignal::Exit, params)).await;
+        match handler {
+            Ok(handler) if handler.is_exit() => handler.exit_code.into(),
+            Ok(_) => result,
+            Err(err) => {
+                let _ = self.end_subshell(Err(err), || params.try_stderr(self));
+                result
+            }
+        }
+    }
+
     /// Invokes the handler registered for `signal`, if any.
     ///
     /// Behavior varies by signal type:
