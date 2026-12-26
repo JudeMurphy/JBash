@@ -1,10 +1,43 @@
 //! Tasks run on tokio's runtime.
 
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{
+    Mutex, OnceLock, PoisonError,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
 
 use futures::FutureExt as _;
 
 use crate::{error, tasks::TaskHandle};
+
+std::thread_local! {
+    /// Whether this thread's runtime leaves files and signals to [`io_runtime`].
+    static APART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes what is created until the guard is dropped, such as a child process or the reader of a
+/// pipe, belong to a runtime that watches files and signals.
+///
+/// Such a runtime holds three descriptors. With one for each job, 60 jobs would use up macOS'
+/// usual limit of 256, so those of [`spawn_apart`] share one that does nothing else.
+pub(crate) fn enter_io() -> std::io::Result<Option<tokio::runtime::EnterGuard<'static>>> {
+    APART.get().then(|| Ok(io_runtime()?.enter())).transpose()
+}
+
+fn io_runtime() -> std::io::Result<&'static tokio::runtime::Handle> {
+    static HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+    static STARTING: Mutex<()> = Mutex::new(());
+
+    let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(handle) = HANDLE.get() {
+        return Ok(handle);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let handle = runtime.handle().clone();
+    std::thread::Builder::new().spawn(move || runtime.block_on(std::future::pending::<()>()))?;
+    Ok(HANDLE.get_or_init(|| handle))
+}
 
 /// How many futures started with [`spawn`] haven't ended.
 static SPAWNED: AtomicUsize = AtomicUsize::new(0);
@@ -61,8 +94,11 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let handle =
-        tokio::task::spawn_blocking(move || tokio::runtime::Handle::current().block_on(future));
+    let apart = APART.get();
+    let handle = tokio::task::spawn_blocking(move || {
+        APART.set(apart);
+        tokio::runtime::Handle::current().block_on(future)
+    });
     let task = TaskHandle::from_future(handle.map(|r| r.map_err(join_error)));
     std::future::ready(task)
 }
@@ -88,8 +124,9 @@ where
         .stack_size(STACK)
         .spawn(move || {
             let _spawned = spawned;
+            APART.set(true);
             let output = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
+                .enable_time()
                 .thread_stack_size(STACK)
                 .build()
                 .map(|runtime| {

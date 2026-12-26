@@ -25,7 +25,9 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
 
     let mut command = tokio::process::Command::from(compose_std_command(command)?);
     command.kill_on_drop(kill_on_drop);
+    let io = super::tasks::enter_io()?;
     let child = command.spawn()?;
+    drop(io);
 
     #[expect(clippy::cast_possible_wrap)]
     let pid = child.id().map(|id| id as ProcessId);
