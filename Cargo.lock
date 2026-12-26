@@ -230,6 +230,7 @@ dependencies = [
  "inherent",
  "itertools",
  "jiff",
+ "jutils-reads",
  "libc",
  "memchr",
  "nix 0.31.4",
@@ -1009,6 +1010,14 @@ dependencies = [
  "futures-util",
  "tokio",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "jutils-reads"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "memchr",
 ]
 
 [[package]]

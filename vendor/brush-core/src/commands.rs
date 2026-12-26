@@ -722,6 +722,14 @@ pub(crate) fn execute_external_command(
         ProgramEnvironment::Command,
     );
 
+    #[cfg(target_os = "macos")]
+    if context.params.grep_from_stdin && let Some(path) = request.args.pop() {
+        // BSD grep reports the original name for binary matches on stdin.
+        let index = usize::from(executable_path.file_name().is_some_and(|s| s == "jutils"));
+        request.args.insert(index, format!("--label={path}"));
+        request.args.push("-".to_owned());
+    }
+
     // Set up process group state.
     request.process_group = if new_pg {
         if child_stdin_is_terminal && context.shell.options().external_cmd_leads_session {

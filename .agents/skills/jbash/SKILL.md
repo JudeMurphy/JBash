@@ -65,6 +65,8 @@ Command substitution strips trailing newlines. Use streaming search for large fi
 
 ## Fuse approved read-only pipelines
 
+With the paired JUtils reader, ordinary single commands and compatible `jutils batch` calls can also stay in the shell. For example, `jbash -c 'grep -nF key file; head -n 2 file; wc -l file'` can run without children. A redirection such as `head -n 2 file >out` runs separately. Build with a sibling JUtils checkout containing `reads/`.
+
 Builds advertising `--no-fuse` automatically fuse eligible noninteractive pipelines with captured output. Pass `--no-fuse` when separate launches are required for approvals, sandboxing or auditing. On older builds use `--fuse` only when the runner permits in-process reads. Preserve locale-sensitive behavior. Use `LC_ALL=C` only for byte semantics.
 
 ```sh

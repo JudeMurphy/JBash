@@ -1,7 +1,7 @@
-//! Automatic macOS read pipelines. Prepare every result before writing or delegating.
+//! Automatic macOS reads and pipelines. Prepare every result before writing or delegating.
 use crate::{ExecutionParameters, Shell, ShellExtensions, expansion, literal};
 use brush_parser::ast::{Command, CommandPrefixOrSuffixItem, Pipeline};
-use memchr::{memchr, memchr_iter, memmem, memrchr};
+use memchr::{memchr_iter, memmem};
 use std::{
     ffi::{CStr, CString},
     fs::{self, OpenOptions},
@@ -13,15 +13,16 @@ use std::{
 // An early head can change upstream PIPESTATUS through SIGPIPE. Only truncate
 // output that fits one Darwin stdio block, before anything reaches the pipe.
 const SHORT: usize = 4096;
-const FILE_LIMIT: u64 = 8 << 20;
 
 pub(crate) fn run(
     pipeline: &Pipeline,
-    shell: &Shell<impl ShellExtensions>,
+    shell: &mut Shell<impl ShellExtensions>,
     params: &ExecutionParameters,
+    original: &mut Option<fs::File>,
 ) -> Option<[u8; 3]> {
     let opts = shell.options();
-    if !(2..=3).contains(&pipeline.seq.len())
+    let single = pipeline.seq.len() == 1;
+    if !(1..=3).contains(&pipeline.seq.len())
         || pipeline.timed.is_some()
         || opts.interactive
         || opts.posix_mode
@@ -38,17 +39,19 @@ pub(crate) fn run(
     {
         return None;
     }
-    let mut stdout = params.try_stdout(shell)?;
-    if stdout.is_terminal() {
-        return None;
-    }
+    // Keep builtins and unrelated commands off the descriptor/locale path.
     let stages = pipeline
         .seq
         .iter()
         .map(|cmd| stage(cmd, shell))
         .collect::<Option<Vec<_>>>()?;
+    let mut stdout = params.try_stdout(shell)?;
+    if stdout.is_terminal() || (single && !matches!(stdout, crate::openfiles::OpenFile::Stdout(_)))
+    {
+        return None;
+    }
     let first = stages[0].as_slice();
-    let second = stages[1].as_slice();
+    let second = stages.get(1).map_or(&[][..], Vec::as_slice);
     let last = stages.last()?.as_slice();
     let mut statuses = [0; 3];
     let locale = |category| {
@@ -59,10 +62,15 @@ pub(crate) fn run(
                 if !var.is_exported() {
                     return None;
                 }
-                var.ascii_string().filter(|s| !s.is_empty())
+                Some(var.ascii_string().unwrap_or("unknown")).filter(|s| !s.is_empty())
             })
             .unwrap_or("C")
     };
+    let ctype = locale("LC_CTYPE");
+    let shell_c = matches!(ctype, "C" | "POSIX");
+    let scoped_c = matches!(&pipeline.seq[0], Command::Simple(cmd) if cmd.prefix.is_some());
+    let c = scoped_c || shell_c;
+    let mut completed = None;
     let output = match first {
         ["find", root, args @ ..]
             if second == ["sort"] || (second == ["wc", "-l"] && stages.len() == 2) =>
@@ -82,20 +90,74 @@ pub(crate) fn run(
                 sort(found, limit)?
             }
         }
-        ["cat", file] if stages.len() == 2 && second == ["wc", "-l"] => {
-            count(memchr_iter(b'\n', &read(shell, file)?).count())
-        }
-        ["grep", args @ ..] if stages.len() == 2 => {
-            let limit = if second == ["wc", "-l"] {
-                None
+        _ => {
+            if !scoped_c
+                && first[0] == "jutils"
+                && c
+                && ["LC_COLLATE", "LC_NUMERIC"]
+                    .iter()
+                    .any(|key| !matches!(locale(key), "C" | "POSIX"))
+            {
+                return None;
+            }
+            if first.contains(&"ls")
+                && ((!scoped_c && !matches!(locale("LC_COLLATE"), "C" | "POSIX"))
+                    || [
+                        "CLICOLOR",
+                        "CLICOLOR_FORCE",
+                        "LSCOLORS",
+                        "LS_COLORS",
+                        "BLOCKSIZE",
+                    ]
+                    .iter()
+                    .any(|key| shell.env().is_set(key)))
+            {
+                return None;
+            }
+            if !c && !ctype.ends_with(".UTF-8") && ctype != "UTF-8" {
+                return None;
+            }
+            if stages.len() > 2
+                || (!single
+                    && second != ["wc", "-l"]
+                    && head(second).is_none()
+                    && !(shell_c && second.first() == Some(&"tr")))
+            {
+                return None;
+            }
+            let (status, mut bytes, counted) =
+                read(shell.working_dir(), first, second, c, original)?;
+            statuses[0] = status;
+            if single {
+                let Command::Simple(cmd) = &pipeline.seq[0] else {
+                    return None;
+                };
+                let name = cmd.word_or_name.as_ref()?.value.as_str();
+                let arg = if first.len() == 1 {
+                    name
+                } else {
+                    first.last()?
+                }
+                .to_owned();
+                // Normal simple commands populate the command hash and update $_.
+                completed = Some((name, arg));
+                bytes
+            } else if stages.len() == 2 && counted {
+                bytes
+            } else if stages.len() == 2 && second == ["wc", "-l"] {
+                count(memchr_iter(b'\n', &bytes).count())
+            } else if let ["tr", args @ ..] = second {
+                jutils_reads::translate(args, &bytes)?
+            } else if bytes.len() < SHORT {
+                let limit = head(second)?;
+                if let Some(end) = memchr_iter(b'\n', &bytes).nth(limit - 1) {
+                    bytes.truncate(end + 1);
+                }
+                bytes
             } else {
-                Some(head(second)?)
-            };
-            let (result, matched) = grep(shell, args, limit, locale("LC_CTYPE"))?;
-            statuses[0] = u8::from(!matched);
-            result
+                return None;
+            }
         }
-        _ => return None,
     };
     if let Err(error) = stdout.write_all(&output).and_then(|()| stdout.flush()) {
         let status = &mut statuses[stages.len() - 1];
@@ -105,6 +167,10 @@ pub(crate) fn run(
             let _ = writeln!(params.stderr(shell), "{}: stdout: {error}", last[0]);
             *status = 1;
         }
+    }
+    if let Some((name, arg)) = completed {
+        let _ = shell.resolve_external_command(name);
+        shell.update_last_arg_variable(Some(arg));
     }
     Some(statuses)
 }
@@ -123,17 +189,63 @@ fn stage<'a>(command: &'a Command, shell: &'a Shell<impl ShellExtensions>) -> Op
         "wc" | "/usr/bin/wc" => ("wc", "/usr/bin/wc"),
         "grep" | "/usr/bin/grep" => ("grep", "/usr/bin/grep"),
         "cat" | "/bin/cat" => ("cat", "/bin/cat"),
+        "ls" | "/bin/ls" => ("ls", "/bin/ls"),
+        "sed" | "/usr/bin/sed" => ("sed", "/usr/bin/sed"),
+        "tail" | "/usr/bin/tail" => ("tail", "/usr/bin/tail"),
+        "cut" | "/usr/bin/cut" => ("cut", "/usr/bin/cut"),
+        "nl" | "/usr/bin/nl" => ("nl", "/usr/bin/nl"),
+        "tr" | "/usr/bin/tr" => ("tr", "/usr/bin/tr"),
+        "jutils" | "~/.local/bin/jutils" => ("jutils", ""),
+        path if path.starts_with('/')
+            && path.ends_with("/jutils")
+            && literal::literal(path.as_bytes()) =>
+        {
+            ("jutils", "")
+        }
         _ => return None,
     };
-    if cmd.prefix.is_some()
-        || shell.funcs().get(name).is_some()
+    if let Some(prefix) = &cmd.prefix {
+        let [CommandPrefixOrSuffixItem::AssignmentWord(_, word)] = prefix.0.as_slice() else {
+            return None;
+        };
+        if tool != "jutils"
+            || word.value != "LC_ALL=C"
+            || shell.env().get("LC_ALL").is_some_and(|(_, v)| {
+                v.is_readonly()
+                    || v.is_treated_as_integer()
+                    || v.ascii_string().is_none()
+                    || !matches!(
+                        v.get_update_transform(),
+                        crate::variables::ShellVariableUpdateTransform::None
+                    )
+            })
+        {
+            return None;
+        }
+    }
+    if shell.funcs().get(name).is_some()
         || shell.builtins().get(name).is_some()
         || shell.aliases().contains_key(name)
-        || nix::unistd::access(expected, nix::unistd::AccessFlags::X_OK).is_err()
+        || (tool != "jutils"
+            && nix::unistd::access(expected, nix::unistd::AccessFlags::X_OK).is_err())
     {
         return None;
     }
-    if name == tool {
+    if tool == "jutils" {
+        let path = if name.starts_with('~') {
+            shell.home_dir()?.join(".local/bin/jutils")
+        } else if name.starts_with('/') {
+            name.into()
+        } else {
+            shell
+                .program_location_cache()
+                .get(name)
+                .or_else(|| shell.resolve_command_in_path(name))?
+        };
+        if !path.is_absolute() || !compatible_jutils(&path) {
+            return None;
+        }
+    } else if name == tool {
         let system_first = expected.starts_with("/usr/bin/")
             && shell.env_str("PATH")?.split(':').next() == Some("/usr/bin");
         if let Some(cached) = shell.program_location_cache().get(name) {
@@ -163,7 +275,7 @@ fn stage<'a>(command: &'a Command, shell: &'a Shell<impl ShellExtensions>) -> Op
                 (!value.contains(['"', '`', '\\', '$'])).then_some(value)?
             }
         };
-        if argv.len() >= 6 || arg.contains('\0') {
+        if argv.len() >= 64 || arg.contains('\0') {
             return None;
         }
         argv.push(arg);
@@ -188,96 +300,56 @@ fn count(n: usize) -> Vec<u8> {
     format!("{n:8}\n").into_bytes()
 }
 
-fn read(shell: &Shell<impl ShellExtensions>, file: &str) -> Option<Vec<u8>> {
-    if file.starts_with('-') || file.is_empty() || file.starts_with("/dev/") {
-        return None;
+// A PATH wrapper, unrelated tool or older JUtils must still be executed.
+// Check the Mach-O section name on every call, including after replacement.
+fn compatible_jutils(path: &Path) -> bool {
+    if path.file_name().is_none_or(|n| n != "jutils")
+        || nix::unistd::access(path, nix::unistd::AccessFlags::X_OK).is_err()
+        || !fs::metadata(path).is_ok_and(|m| m.is_file())
+    {
+        return false;
     }
-    let path = shell.absolute_path(file);
-    let m = fs::symlink_metadata(&path).ok()?;
-    if !m.is_file() || m.len() > FILE_LIMIT {
-        return None;
-    }
-    let f = OpenOptions::new()
+    let mut header = [0u8; 32768];
+    let Ok(n) = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
-        .ok()?;
-    if !f.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(m.len() as usize + 1);
-    f.take(FILE_LIMIT + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= FILE_LIMIT).then_some(bytes)
+        .and_then(|mut file| file.read(&mut header))
+    else {
+        return false;
+    };
+    // A thin 64-bit Mach-O executable with the read ABI section.
+    &header[..4] == b"\xcf\xfa\xed\xfe"
+        && header[12..16] == 2u32.to_le_bytes()
+        && memmem::find(&header[..n], b"__jutils_read1\0\0__TEXT\0")
+            .is_some_and(|i| header[..n].get(i + 40..i + 48) == Some(1u64.to_le_bytes().as_slice()))
 }
 
-fn grep(
-    shell: &Shell<impl ShellExtensions>,
-    args: &[&str],
-    limit: Option<usize>,
-    locale: &str,
-) -> Option<(Vec<u8>, bool)> {
-    let (number, fixed, needle, file) = match args {
-        [needle, file] => (false, false, *needle, *file),
-        ["-n", "-F", needle, file] | ["-F", "-n", needle, file] => (true, true, *needle, *file),
-        [flag @ ("-n" | "-F" | "-Fn" | "-nF"), needle, file] => {
-            (flag.contains('n'), flag.contains('F'), *needle, *file)
-        }
-        _ => return None,
-    };
-    if needle.is_empty()
-        || needle.len() > 4096
-        || needle.starts_with('-')
-        || needle.contains('\n')
-        || (!fixed
-            && !needle
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b" _-".contains(&b)))
-    {
-        return None;
-    }
-    let bytes = read(shell, file)?;
-    if memchr(0, &bytes).is_some() {
-        return None;
-    }
-    // A valid UTF-8 literal cannot start inside another scalar.
-    if !matches!(locale, "C" | "POSIX") {
-        if locale != "UTF-8" && !locale.ends_with(".UTF-8") {
-            return None;
-        }
-        std::str::from_utf8(&bytes).ok()?;
-    }
-    let pattern = memmem::Finder::new(needle);
-    let mut rest = bytes.as_slice();
-    let mut result = Vec::new();
-    let mut keep = None;
-    let (mut matches, mut line) = (0, 0);
-    while let Some(pos) = pattern.find(rest) {
-        let end = pos + memchr(b'\n', &rest[pos..]).unwrap_or(rest.len() - pos);
-        matches += 1;
-        if let Some(max) = limit {
-            if number {
-                line += memchr_iter(b'\n', &rest[..pos]).count() + 1;
-                write!(result, "{line}:").ok()?;
+fn read(
+    cwd: &Path,
+    first: &[&str],
+    second: &[&str],
+    c: bool,
+    original: &mut Option<fs::File>,
+) -> Option<(u8, Vec<u8>, bool)> {
+    if second == ["wc", "-l"] {
+        let args = match first {
+            ["cat", file] => return Some((0, jutils_reads::count_lines(cwd, file)?, true)),
+            ["grep", "-F" | "-nF" | "-Fn", needle, file]
+            | ["grep", "-n", "-F", needle, file]
+            | ["grep", "-F", "-n", needle, file] => Some(["grep", "-Fc", *needle, *file]),
+            ["grep", needle, file] | ["grep", "-n", needle, file] => {
+                Some(["grep", "-c", *needle, *file])
             }
-            let start = memrchr(b'\n', &rest[..pos]).map_or(0, |i| i + 1);
-            if result.len() + end - start >= SHORT {
-                return None;
-            }
-            result.extend_from_slice(&rest[start..end]);
-            result.push(b'\n');
-            if matches == max {
-                keep = Some(result.len());
-            }
+            _ => None,
+        };
+        if let Some(args) = args {
+            let (status, total) = jutils_reads::read(cwd, &args, c, original)?;
+            let n = std::str::from_utf8(&total).ok()?.trim_end().parse().ok()?;
+            return Some((status, count(n), true));
         }
-        rest = rest.get(end + 1..).unwrap_or_default();
     }
-    if limit.is_none() {
-        result = count(matches);
-    }
-    if let Some(n) = keep {
-        result.truncate(n);
-    }
-    Some((result, matches != 0))
+    jutils_reads::read(cwd, first, c, original).map(|(status, bytes)| (status, bytes, false))
 }
 
 fn sort(mut bytes: Vec<u8>, limit: Option<usize>) -> Option<Vec<u8>> {

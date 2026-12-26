@@ -161,6 +161,8 @@ fn closed_output_matches_native() -> io::Result<()> {
     for code in [
         "grep -n fn src/a.rs | head -2",
         "cat src/a.rs | wc -l",
+        "cat src/a.rs",
+        "head -n 1 src/a.rs",
         "find src -name '*.rs' | sort",
     ] {
         let invoke = |fuse: bool| -> io::Result<_> {
@@ -177,6 +179,153 @@ fn closed_output_matches_native() -> io::Result<()> {
                 .output()
         };
         assert_eq!(invoke(true)?, invoke(false)?, "{code}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    let code = r#"set -o pipefail
+        grep -n -F fn src/a.rs
+        printf '%s\n' "$?" "${PIPESTATUS[*]}" "$_"
+        grep -F absent src/a.rs
+        printf '%s\n' "$?" "${PIPESTATUS[*]}"
+        sed -n '2,3p' src/a.rs
+        head -n 2 src/a.rs
+        tail -n 2 src/a.rs
+        wc -l src/a.rs
+        cat src/a.rs
+        cut -b1-2 src/a.rs
+        nl -ba src/a.rs
+        ls -1 src
+        cat src/a.rs | tr a z
+        cd src
+        for f in a.rs a.rs; do wc -l "$f"; done
+        sed -n 2,3p a.rs | wc -l
+        grep -F absent a.rs | head -n 2
+        echo "$? ${PIPESTATUS[*]}"
+        hash -t grep"#;
+    compare(home, code, true).await?;
+    assert!(forked(home, code, false).await?);
+    assert!(!forked(home, code, true).await?);
+
+    // Also exercise a real paired CLI when running the cross-repository checks.
+    if let Some(exe) = std::env::var_os("JBASH_TEST_JUTILS") {
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin)?;
+        symlink(exe, bin.join("jutils"))?;
+        let script = r#"PATH=$HOME/.local/bin:$PATH
+            jutils grep -nF fn src/a.rs
+            LC_ALL=C ~/.local/bin/jutils batch head -n 2 src/a.rs ::: wc -l src/a.rs
+            echo "$? ${PIPESTATUS[*]} $_"
+            jutils batch grep -F absent src/a.rs ::: cat src/a.rs
+            echo "$? ${PIPESTATUS[*]} $_""#;
+        compare(home, script, false).await?;
+        assert!(!forked(home, script, true).await?);
+        compare(
+            home,
+            "LC_ALL=C ~/.local/bin/jutils grep -F fn src/binary",
+            false,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn fallback_grep_uses_the_original_input_after_rename() -> io::Result<()> {
+    use brush_core::{
+        Shell,
+        extensions::{
+            DefaultErrorFormatter, DefaultProcessLauncher, ProcessLauncher, ShellExtensionsImpl,
+        },
+        processes::{ChildProcess, LaunchRequest},
+    };
+    use std::io::Read;
+
+    #[derive(Clone, Default)]
+    struct ReplaceBeforeGrep;
+    impl ProcessLauncher for ReplaceBeforeGrep {
+        fn spawn(&self, req: LaunchRequest) -> io::Result<ChildProcess> {
+            if req.program == Path::new("/usr/bin/grep") {
+                fs::rename(req.working_dir.join("other"), req.working_dir.join("a"))?;
+            }
+            DefaultProcessLauncher.spawn(req)
+        }
+    }
+
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    type Hooks = ShellExtensionsImpl<DefaultErrorFormatter, ReplaceBeforeGrep>;
+    let mut shell = Shell::builder_with_extensions::<Hooks>()
+        .do_not_inherit_env(true)
+        .working_dir(home.to_owned())
+        .build()
+        .await
+        .unwrap();
+    shell.options_mut().fuse_pipelines = true;
+    for (bytes, filter, expected) in [
+        (b"hit\0\n".to_vec(), "/usr/bin/wc -l", "       1\n"),
+        (
+            [b"hit first\nhit ".as_slice(), &[b'x'; 4096]].concat(),
+            "/usr/bin/head -1",
+            "1:hit first\n",
+        ),
+    ] {
+        fs::write(home.join("a"), bytes)?;
+        fs::write(home.join("other"), "miss\n")?;
+        let (mut r, w) = std::io::pipe()?;
+        let (mut err, ew) = std::io::pipe()?;
+        let mut params = shell.default_exec_params();
+        params.set_fd(1, w.into());
+        params.set_fd(2, ew.into());
+        let code = format!("/usr/bin/grep -n -F hit a | {filter}");
+        let result = shell
+            .run_string(code, &brush_core::SourceInfo::from("-c"), &params)
+            .await
+            .unwrap();
+        drop(params);
+        assert!(result.is_success());
+        assert_eq!(shell.last_pipeline_statuses(), &[0, 0]);
+        assert!(!home.join("other").exists());
+        let mut out = String::new();
+        r.read_to_string(&mut out)?;
+        assert_eq!(out, expected);
+        assert_eq!(err.read(&mut [0])?, 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn single_reads_delegate_before_effects() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    for name in ["cat", "jutils"] {
+        let tool = home.join(name);
+        fs::write(&tool, b"#!/bin/sh\necho custom\n")?;
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o700))?;
+    }
+    for code in [
+        "PATH=$PWD:$PATH; cat src/a.rs",
+        "PATH=$PWD:$PATH; jutils cat src/a.rs",
+        "hash -p \"$PWD/cat\" cat; cat src/a.rs",
+        "cat() { echo function; }; cat src/a.rs",
+        "shopt -s expand_aliases\nalias cat='echo alias'\ncat src/a.rs",
+        "trap 'echo debug' DEBUG; cat src/a.rs",
+        "head -n 2 src/a.rs >saved; cat saved",
+        "set -e; grep -F absent src/a.rs; echo unreachable",
+        "head -n 1 missing; echo \"$?\"",
+        "wc -l <src/a.rs",
+        "set -x; wc -l src/a.rs",
+        "grep -nF fn src/binary",
+        "LC_ALL=en_US.UTF-8; cut -c1 src/a.rs",
+        "echo old >changing; cat changing; echo new >changing; cat changing",
+    ] {
+        compare(home, code, false).await?;
     }
     Ok(())
 }

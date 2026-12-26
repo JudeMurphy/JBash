@@ -34,6 +34,8 @@ struct PipelineExecutionContext<'a, SE: extensions::ShellExtensions> {
 pub struct ExecutionParameters {
     /// The open files tracked by the current context.
     open_files: openfiles::OpenFiles,
+    #[cfg(target_os = "macos")]
+    pub(crate) grep_from_stdin: bool,
     /// Policy for how to manage spawned external processes.
     pub process_group_policy: ProcessGroupPolicy,
     /// Whether `errexit` (exit on error) behavior should be
@@ -352,6 +354,10 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
 
     // Mark the child shell as not interactive; we don't want it messing with the terminal too much.
     cloned_shell.options_mut().interactive = false;
+    #[cfg(target_os = "macos")]
+    {
+        cloned_shell.options_mut().fuse_pipelines = false;
+    }
 
     // Redirect stdin to null, per spec.
     if let Ok(null) = openfiles::null() {
@@ -454,7 +460,31 @@ impl Execute for ast::Pipeline {
         // as needed.
         // A single command runs in this shell, without a pipe, job group or
         // heap-allocated queue. Keep the shared wait and status handling.
-        let (single, stages) = if let [command] = self.seq.as_slice() {
+        #[cfg(target_os = "macos")]
+        let fused = if shell.options().fuse_pipelines {
+            let mut original = None;
+            let result = crate::fuse::run(self, shell, &params, &mut original);
+            if result.is_none() && let Some(mut file) = original {
+                // Finish reading the original inode, even after rename or unlink.
+                use std::io::Seek as _;
+                file.rewind()?;
+                params.to_mut().set_fd(OpenFiles::STDIN_FD, file.into());
+                params.to_mut().grep_from_stdin = true;
+            }
+            result
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "macos"))]
+        let fused: Option<[u8; 3]> = None;
+        let (single, stages) = if let Some(codes) = fused {
+            let completed = |&code| ExecutionSpawnResult::Completed(ExecutionResult::new(code));
+            if self.seq.len() == 1 {
+                (Some(completed(&codes[0])), Vec::new())
+            } else {
+                (None, codes[..self.seq.len()].iter().map(completed).collect())
+            }
+        } else if let [command] = self.seq.as_slice() {
             let context = PipelineExecutionContext {
                 shell: commands::ShellForCommand::ParentShell(shell),
                 process_group_id: None,
@@ -562,15 +592,6 @@ async fn spawn_pipeline_processes(
     params: &ExecutionParameters,
 ) -> Result<Vec<ExecutionSpawnResult>, error::Error> {
     let pipeline_len = pipeline.seq.len();
-    #[cfg(target_os = "macos")]
-    if shell.options().fuse_pipelines
-        && let Some(statuses) = crate::fuse::run(pipeline, shell, params)
-    {
-        return Ok(statuses[..pipeline_len]
-            .iter()
-            .map(|&code| ExecutionSpawnResult::Completed(ExecutionResult::new(code)))
-            .collect());
-    }
     let mut pipe_readers = vec![];
     let mut pipe_writers = vec![];
     let mut spawn_results = Vec::with_capacity(pipeline_len);
@@ -608,6 +629,10 @@ async fn spawn_pipeline_processes(
 
         // Set up parameters appropriate for this command.
         let mut cmd_params = params.clone();
+        #[cfg(target_os = "macos")]
+        if current_pipeline_index > 0 {
+            cmd_params.grep_from_stdin = false;
+        }
 
         // Install pipes.
         if let Some(Some(reader)) = pipe_readers.pop() {

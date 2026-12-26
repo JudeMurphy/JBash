@@ -38,7 +38,10 @@ The glob, search and agent tests shuffled the order of the shells each round. Th
 
 The release targets macOS 11 or newer. Install the Xcode Command Line Tools and rustup. [Rust 1.100.0](rust-toolchain.toml) is pinned. Both architectures built and passed signature checks. Runtime tests used an M4 on macOS 26.6.2. Intel, earlier macOS versions and other Apple Silicon chips remain untested.
 
+Keep [JUtils](https://github.com/JudeMurphy/JUtils) beside JBash for Cargo to build the shared `JUtils/reads` library. The resulting executable runs without that checkout.
+
 ```sh
+git clone https://github.com/JudeMurphy/JUtils.git
 git clone https://github.com/JudeMurphy/JBash.git
 cd JBash
 cargo build --release --locked
@@ -81,7 +84,7 @@ Keep one private worker per task and project. Approve each operation and close t
 
 ### Fuse read-only pipelines
 
-JBash automatically fuses eligible noninteractive macOS pipelines with captured output. Use `--no-fuse` when a runner requires separate processes for approval, sandboxing or auditing. `--fuse` remains available for compatibility.
+JBash automatically runs eligible noninteractive macOS reads and pipelines in the shell with captured output. Use `--no-fuse` when a runner requires separate processes for approval, sandboxing or auditing. `--fuse` remains available for compatibility.
 
 ```sh
 LC_ALL=C target/universal/jbash -c \
@@ -93,6 +96,10 @@ target/universal/jbash -o pipefail -c '
   done
 ' inspect src/main.rs src/printf.rs > target/function-lines.txt
 ```
+
+For example, `jbash -c 'grep -nF item data.txt; sed -n 2,5p data.txt; wc -l data.txt'` can read the same file three times without starting a child. The shared JUtils library accepts regular inputs and buffered output up to 8 MiB. Examples include `head -n 2`, `tail -n 3`, `cat`, `cut -b1-20` and `nl -ba`. With byte semantics it also handles `ls -1 DIR`, `cut -c1-20` and `cat FILE | tr a-z A-Z`. A bounded read can feed `wc -l` or a short `head`.
+
+A matching native macOS `jutils` executable can also run reads such as `jutils batch head -n 2 data.txt ::: wc -l data.txt` in the shell. JBash checks for the paired read ABI at the resolved executable on each call. Scripts, older binaries and other builds run normally. No write operation uses this library. Run `JBASH_TEST_JUTILS="$PWD/../JUtils/target/release/jutils" cargo test --release --test fusion` after building both tools to include the cross-repository checks.
 
 The [Rust dispatcher](vendor/brush-core/src/fuse.rs) inspects parsed commands after startup files have run. It can also recognize pipelines in scripts, loops, conditions and command substitutions. It checks the shell’s command cache, PATH, functions and options. For eligible pipelines it reads each input anew, prepares all output and passes each stage’s result to the usual `PIPESTATUS`, `pipefail` and `errexit` handling.
 
