@@ -151,7 +151,7 @@ async fn invoke<SE: extensions::ShellExtensions, B: Builtin<SE>>(
         .map_err(|e| error::ErrorKind::BuiltinError(Box::new(e), name).into())
 }
 
-type FastBuiltin<SE> =
+pub(crate) type FastBuiltin<SE> =
     fn(&mut commands::ExecutionContext<'_, SE>, &[CommandArg]) -> Option<Result<u8, error::Error>>;
 
 /// Encapsulates a registration for a built-in command.
@@ -216,7 +216,8 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
         &self,
         mut context: commands::ExecutionContext<'a, SE>,
         args: Vec<commands::CommandArg>,
-    ) -> impl Future<Output = Result<results::ExecutionResult, error::Error>> + Send + 'a + use<'a, SE> {
+    ) -> impl Future<Output = Result<results::ExecutionResult, error::Error>> + Send + 'a + use<'a, SE>
+    {
         use futures::future::Either;
 
         if let Some(result) = self.fast.and_then(|check| check(&mut context, &args)) {
@@ -252,6 +253,11 @@ impl<SE: extensions::ShellExtensions> Registration<SE> {
     /// Returns whether the builtin is enabled; `enable -n` disables one.
     pub const fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Returns what runs the simple cases. It returns `None` when it ran nothing.
+    pub(crate) const fn fast(&self) -> Option<FastBuiltin<SE>> {
+        self.fast
     }
 
     pub(crate) fn has_fast_handler(&self) -> bool {

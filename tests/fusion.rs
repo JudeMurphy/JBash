@@ -1001,3 +1001,47 @@ async fn integer_variables_evaluate_every_assignment() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Assignments, tests, writers and function calls take a shortcut. What scripts can
+/// see afterwards, and every case the shortcut refuses, stays as in Bash.
+#[tokio::test]
+async fn shortcut_commands_leave_the_same_state() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let state = r#"st(){ echo "[$? ${PIPESTATUS[*]} ${_-} $x|$n|${a[*]}]"; }
+        x=1; n=2; a=(one two); s=al.be.ta
+        f(){ x=$1; }; g(){ local x=$1 y; y=$x; x=$2; echo "$x $y $#"; return "$n"; }
+    "#;
+    for code in [
+        "x=yes; st; x=; st; x+=ab; st; x=\"$x-$s\"; st; x=${s%.*}; st; x=${a[1]}; st; x=${a[n-1]}; st",
+        "x=$((n*3+(n-1)%2)); st; x=$((7/n - 10)); st; x=$(( -3 )); st; x=$((010)); st; x=$((1<n)); st",
+        "n=-5; x=$((3-n)); st; x=$((2*$n)); st; x=$((9223372036854775807+1)); st; x=$((x=4)); st",
+        "x=08; x=$((x+1)); st; n=; x=$((n+1)); st",
+        "x=5; x=$((x/0)); st",
+        "x=~; st; x=*; st; x=$(false); st; x=$(printf yes); st; x=a\\ b; st; x=$nope; st",
+        "[ \"$n\" -lt 3 ]; st; [ \"$n\" != 2 ]; st; test -z \"$x\"; st; [ 1 -lt a ] 2>/dev/null; st",
+        "f yes; st; g 1 \"b c\"; st; f; st; f $s; st; f \"$@\"; st; true; st; false; st; echo \"$_\"",
+        "set -e; [ 1 = 1 ]; f 3; echo \"$x\"; [ 1 = 2 ] || echo or; [ 1 = 2 ] && echo and; false; echo no",
+        "set -u; x=$n; echo \"$x\"; (x=$nope; echo no) 2>/dev/null; echo \"$x\"",
+        "readonly x; x=2; echo \"$x\"",
+        "set -a; x=5; /usr/bin/env | /usr/bin/grep ^x=; set +a; declare -i x; x=2+3; st",
+        "trap 'echo exit $x' EXIT; trap 'echo err $?' ERR; x=2; [ 1 = 2 ]; f 7; false",
+        "shopt -s expand_aliases; alias f=echo\nf 5\n[(){ echo bracket; }; [ 1 = 2 ]; st",
+        "echo(){ builtin echo \"E $*\"; }; echo 1; unset -f echo; echo 2; enable -n echo; echo 3",
+        "i=0; while [ \"$i\" -lt 3 ]; do i=$((i+1)); [ \"$i\" = 2 ] && continue; f \"$i\"; st; done; echo $?",
+        "h(){ [ \"$1\" = 0 ] && return 4; h $(($1-1)); echo \"$1 $?\"; }; h 3; st",
+    ] {
+        let code = format!("{state}{code}\n");
+        for (args, input) in [(vec!["-c", &code], ""), (vec!["-s"], code.as_str())] {
+            let ours = run(jbash(home).args(&args), input).await?;
+            let bash = run(shell(Path::new("/bin/bash"), home).args(&args), input).await?;
+            assert_eq!(ours.stdout, bash.stdout, "{args:?} {code}");
+            assert_eq!(ours.status, bash.status, "{args:?} {code}");
+        }
+    }
+    // A refused test expands its words a second time and must see the previous command.
+    let code = "echo a b; [ -n \"$BASH_COMMAND\" -a 1 = 1 ]; echo \"$BASH_COMMAND\"";
+    let ours = run(jbash(home).args(["-c", code]), "").await?;
+    assert_eq!(ours.stdout, b"a b\n[ -n echo a b -a 1 = 1 ]\n".as_slice());
+    Ok(())
+}

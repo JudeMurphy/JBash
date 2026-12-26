@@ -28,6 +28,7 @@ pub type ShellFd = i32;
 mod builder;
 mod builtin_registry;
 mod callstack;
+pub(crate) use callstack::{Leave, ShellGuard};
 mod completion;
 mod env;
 mod execution;
@@ -307,6 +308,13 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             .set_current_pos(cmd.location().map(|span| span.start));
     }
 
+    pub(crate) fn set_current_pos(
+        &mut self,
+        position: Option<std::sync::Arc<brush_parser::SourcePosition>>,
+    ) {
+        self.call_stack.set_current_pos(position);
+    }
+
     /// Updates the `$_` shell variable (last-argument of the previous simple
     /// command).
     ///
@@ -338,6 +346,15 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         let _ = self
             .env
             .set_global("_", crate::variables::ShellVariable::new(value));
+    }
+
+    /// Updates `$_` as [`Self::update_last_arg_variable`] does, reusing its storage.
+    pub(crate) fn set_last_arg(&mut self, last_arg: Option<&str>) {
+        if let Some(text) = self.env.plain_text("_", true) {
+            text.push_str(last_arg.unwrap_or_default());
+        } else {
+            self.update_last_arg_variable(last_arg.map(str::to_owned));
+        }
     }
 
     /// Captures the state the last command left behind; see [`SavedCommandStatus`].

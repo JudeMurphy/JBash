@@ -91,6 +91,33 @@ impl ShellVariable {
             .then_some(s.as_str())
     }
 
+    /// Whether the variable is as [`Self::new`] makes it, apart from its value.
+    pub(crate) const fn has_no_attributes(&self) -> bool {
+        !self.exported && !self.trace && self.enumerable
+    }
+
+    /// Empties an ordinary string to refill it in place. `None` for any variable
+    /// whose assignment does more than replace the text.
+    pub(crate) fn plain_text(&mut self) -> Option<&mut String> {
+        if self.readonly
+            || self.treat_as_integer
+            || self.treat_as_nameref
+            || !matches!(self.transform_on_update, ShellVariableUpdateTransform::None)
+        {
+            return None;
+        }
+        let ShellValue::String(text) = &mut self.value else {
+            return None;
+        };
+        self.ascii.take();
+        text.clear();
+        // Don't keep the memory of one huge value for the rest of the session.
+        if text.capacity() > 4096 {
+            *text = String::new();
+        }
+        Some(text)
+    }
+
     /// Returns whether or not the variable is exported to child processes.
     pub const fn is_exported(&self) -> bool {
         self.exported
