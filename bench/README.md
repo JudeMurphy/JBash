@@ -4,13 +4,13 @@
 
 ## Run
 
-1. Use macOS with Python 3, Xcode Command Line Tools and a release build of JBash at `~/.local/bin/jbash`. The recorded pair used JBash `5764784` and JUtils `af6c3cd`.
+1. Use macOS with Python 3, Xcode Command Line Tools and a release build of JBash at `~/.local/bin/jbash`. The recorded pair used JBash `073cc34` and JUtils `0f52d19`.
 2. Put `brush`, `fish` and `nu` on PATH. Set `BASH5` to the absolute path of Homebrew Bash if it differs from `/opt/homebrew/bin/bash`. The [versions](shell-results.json#L8) identify the builds. Bash, Fish and Nushell came from privately unpacked Homebrew bottles. Upstream [brush-shell 0.5.0](https://crates.io/crates/brush-shell/0.5.0) used its published lockfile and default features. In the extracted crate, run `cargo build --release --locked --bin brush` and add its `target/release` to PATH. That release uses the same brush-core 0.6.0 baseline as the [patched core](../vendor/brush-core/Cargo.toml).
 3. From the JBash checkout, run the following. Set `--revision` to your release commit. The script writes `shell-results.json` in the new directory.
 
 ```sh
 script="$PWD/bench/compare_shells.py"
-work=$(mktemp -d) && cd "$work" && python3 -I "$script" --revision 5764784
+work=$(mktemp -d) && cd "$work" && python3 -I "$script" --revision 073cc34
 ```
 
 ## What was timed
