@@ -23,7 +23,7 @@ pub(crate) mod stubs;
 #[cfg(any(unix, windows))]
 pub(crate) mod hostname;
 #[cfg(any(unix, windows))]
-pub(crate) mod os_pipes;
+pub mod os_pipes;
 #[cfg(any(unix, windows))]
 pub mod tokio_process;
 #[cfg(any(unix, windows))]
@@ -40,7 +40,7 @@ pub use platform::input;
 #[cfg(unix)]
 pub use platform::limits;
 pub(crate) use platform::network;
-pub(crate) use platform::pipes;
+pub use platform::pipes;
 pub use platform::poll;
 pub use platform::process;
 pub use platform::resource;

@@ -414,3 +414,23 @@ async fn ulimit_takes_what_bash_takes() -> io::Result<()> {
     ])
     .await
 }
+
+/// A program that starts while another job makes a pipe must not get that pipe. The job would
+/// wait for the end of its input until the program ends.
+#[tokio::test]
+async fn programs_get_no_files_of_other_jobs() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let code = "for j in 1 2 3 4 5 6; do \
+            (while :; do x=$(echo a; echo b); { echo c; } | read -r y; done) & P=\"$P $!\"; \
+        done; \
+        for j in 1 2 3 4; do \
+            (for i in {1..100}; do /bin/ls /dev/fd >$j.$i </dev/null; done) & L=\"$L $!\"; \
+        done; \
+        for l in $L; do wait $l; done; kill $P; cat ?.* | sort | uniq -c";
+    let ours = finish(jbash(tmp.path()).args(["-c", code]).spawn()?, 60).await?;
+    // What only some of them have came from elsewhere.
+    let stdout = String::from_utf8_lossy(&ours.stdout);
+    assert!(stdout.lines().count() > 3, "{stdout}");
+    assert!(stdout.lines().all(|l| l.starts_with(" 400 ")), "{stdout}");
+    Ok(())
+}

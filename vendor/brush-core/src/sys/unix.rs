@@ -5,7 +5,7 @@ pub mod fd;
 pub mod fs;
 pub mod input;
 pub mod limits;
-pub(crate) use crate::sys::os_pipes as pipes;
+pub use crate::sys::os_pipes as pipes;
 pub(crate) mod network;
 #[cfg(target_os = "macos")]
 pub(crate) mod pending;

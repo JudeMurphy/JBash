@@ -78,7 +78,7 @@ pub(crate) async fn ended() -> i32 {
 /// Arranges for [`ended`] to see the signals that end the shell.
 fn arm() -> Result<(), error::Error> {
     if WRITER.load(Ordering::Relaxed) < 0 && !ending() {
-        let (reader, writer) = std::io::pipe()?;
+        let (reader, writer) = crate::sys::pipes::pipe()?;
         WRITER.store(writer.into_raw_fd(), Ordering::Relaxed);
         *READER.lock().unwrap_or_else(PoisonError::into_inner) = Some(reader);
         ARMED.wake();

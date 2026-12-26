@@ -142,12 +142,17 @@ impl Limits {
         options.open(path)
     }
 
+    /// Returns whether a program needs [`Self::apply`].
+    pub(crate) fn any(&self) -> bool {
+        !self.resources.is_empty() || self.effective_mask().1
+    }
+
     /// Makes a program start with these limits.
     pub(crate) fn apply(self, command: &mut std::process::Command) {
-        let mask = Some(self.effective_mask()).filter(|mask| mask.1);
-        if mask.is_none() && self.resources.is_empty() {
+        if !self.any() {
             return;
         }
+        let mask = Some(self.effective_mask()).filter(|mask| mask.1);
         // SAFETY: the child makes only async-signal-safe calls, and allocates nothing.
         unsafe {
             command.pre_exec(move || {
@@ -189,7 +194,7 @@ fn setrlimit(resource: c_int, limit: rlimit) -> io::Result<()> {
 
 /// Runs a function that only makes async-signal-safe calls in a process of its own.
 fn in_child(function: impl FnOnce() -> io::Result<rlimit>) -> io::Result<rlimit> {
-    let (mut reader, writer) = io::pipe()?;
+    let (mut reader, writer) = crate::sys::pipes::pipe()?;
     let writer = writer.into_raw_fd();
     // SAFETY: the descriptor is ours, and this process or the child closes it once.
     let mut writer = unsafe { File::from_raw_fd(writer) };
