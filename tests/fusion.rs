@@ -827,3 +827,20 @@ fn constrained_descriptors_keep_native_pipeline_and_document_errors() -> io::Res
     }
     Ok(())
 }
+
+#[test]
+fn subshell_writers_keep_broken_pipes_silent() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    for name in ["echo", "printf"] {
+        let (reader, writer) = io::pipe()?;
+        drop(reader);
+        let script = format!("({name} ok) 2>err; test $? = 141 && test ! -s err");
+        let out = jbash(tmp.path())
+            .as_std_mut()
+            .args(["-c", &script])
+            .stdout(writer)
+            .output()?;
+        assert!(out.status.success() && out.stderr.is_empty(), "{name}: {out:?}");
+    }
+    Ok(())
+}

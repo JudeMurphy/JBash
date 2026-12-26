@@ -890,7 +890,7 @@ impl Execute for ast::CompoundCommand {
                     ];
                     let context =
                         commands::ExecutionContext::new(shell, name.value.clone(), params.clone());
-                    let result = builtin.execute(context, args).await;
+                    let result = commands::execute_builtin_command(&builtin, context, args).await;
                     return Ok(shell.end_subshell(result, || Some(params.stderr(shell))));
                 }
                 // Clone off a new subshell, and run the body of the subshell there.

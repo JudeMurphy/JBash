@@ -782,7 +782,7 @@ fn spawn_error(
     }
 }
 
-async fn execute_builtin_command<SE: extensions::ShellExtensions>(
+pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     builtin: &builtins::Registration<SE>,
     context: ExecutionContext<'_, SE>,
     args: Vec<CommandArg>,
