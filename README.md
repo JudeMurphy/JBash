@@ -2,42 +2,42 @@
 
 **A Bash-style shell for macOS that does the work itself.** Other shells start a new program for every `cat`, `grep` and `wc`. JBash runs the common ones inside the shell.
 
-In all four file tasks below, JBash beat **every one of the eight shells we tested**: up to **9.02× macOS Bash · 9.20× Zsh · 10.13× Bash 5 · 6.12× Fish · 6.33× Nushell**. Same output, checked byte for byte.
+In all four file tasks below, JBash beat **every one of the eight shells we tested**. Same output, checked byte for byte.
 
-Counting lines across [16 files](bench/shell-results.json#L32) takes **8 ms** instead of **74 ms**.
+Count the lines in [16 files](bench/shell-results.json#L32): **JBash 8.2 ms** · Fish 38 ms · Nushell 47 ms · macOS Bash 74 ms · Zsh 75 ms
 
 ## How it compares
-JBash shows median time in ms including startup, and ratios show how many times as long the other shells took (below 1× means faster).
+Every number is the median time for the whole script, startup included. Lower is better, bold is the lowest.
 
 ### [Count across 16 files](bench/shell-results.json#L32)
 
 Count lines with `cat | wc -l`, hits with `grep | wc -l` or matches directly with `grep -cF`.
 
-| Shell | Lines | Hits | Direct |
+| Shell | Count lines | Count hits | Count directly |
 |---|---:|---:|---:|
 | **JBash** | **8.2 ms** | **9.4 ms** | **8.8 ms** |
-| Bash | 9.0× | 8.9× | 7.6× |
-| Zsh | 9.2× | 9.0× | 7.6× |
-| Dash | 8.3× | 8.7× | 6.5× |
-| Ksh | 9.0× | 8.6× | 7.3× |
-| Brush | 12× | 11× | 8.4× |
-| Bash 5 | 10× | 10× | 8.3× |
-| Fish | 4.7× | 6.1× | 5.2× |
-| Nushell | 5.7× | 6.3× | 5.9× |
+| Bash | 74 ms | 84 ms | 67 ms |
+| Zsh | 75 ms | 84 ms | 66 ms |
+| Dash | 68 ms | 81 ms | 57 ms |
+| Ksh | 73 ms | 81 ms | 64 ms |
+| Brush | 94 ms | 107 ms | 74 ms |
+| Bash 5 | 83 ms | 94 ms | 72 ms |
+| Fish | 38 ms | 57 ms | 46 ms |
+| Nushell | 47 ms | 59 ms | 52 ms |
 
 ### [Hash and print](bench/shell-results.json#L182)
 
-| Shell | SHA-256 | Print ready |
+| Shell | SHA-256 of a file | Print “ready” |
 |---|---:|---:|
-| **JBash** | **8.9 ms** | **5.5 ms** |
-| Bash | 2.5× | 1.1× |
-| Zsh | 2.5× | 1.3× |
-| Dash | 2.2× | 0.8× |
-| Ksh | 2.2× | 0.9× |
-| Brush | 3.2× | 2.0× |
-| Bash 5 | 3.3× | 2.6× |
-| Fish | 2.7× | 1.6× |
-| Nushell | 3.4× | 2.8× |
+| **JBash** | **8.9 ms** | 5.5 ms |
+| Bash | 22 ms | 6.3 ms |
+| Zsh | 22 ms | 7.0 ms |
+| Dash | 19 ms | **4.2 ms** |
+| Ksh | 20 ms | 4.8 ms |
+| Brush | 29 ms | 11 ms |
+| Bash 5 | 30 ms | 14 ms |
+| Fish | 24 ms | 9.1 ms |
+| Nushell | 30 ms | 15 ms |
 
 [Apple M3 Ultra · macOS 27.0.1 · JBash 5764784 · Bash 3.2.57 and 5.3.20 · Zsh 5.9 · Dash build 16 · Ksh 93u+ · Brush 0.5.0 · Fish 4.10.0 · Nu 0.118.0](bench/shell-results.json)
 
