@@ -17,7 +17,7 @@ use crate::variables::{
     ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType, ShellVariable,
 };
 use crate::{
-    ShellFd, builtins, error, expansion, extendedtests, extensions, ioutils, jobs, openfiles, sys,
+    ShellFd, background, builtins, error, expansion, extendedtests, extensions, ioutils, jobs, openfiles, sys,
     tasks, timing,
 };
 
@@ -310,54 +310,161 @@ fn spawn_compound_in_subshell<SE: extensions::ShellExtensions>(
     let spawner = shell.task_spawner().clone();
     spawner.spawn_blocking(async move {
         let result = compound.execute(&mut shell, &params).await;
-        Ok(shell.end_subshell(result, || params.try_stderr(&shell)))
+        Ok(shell.leave_subshell(result, &params).await)
     })
 }
 
-// JBash: expose a real child PID without waiting for it. Keep expansions,
-// redirects, compound lists and shell code asynchronous in a cloned shell.
+/// JBash: returns the program that a background list is, if it is just that. It then starts
+/// right away and has a process ID. The rest runs as a task, and so does whatever could hold
+/// up the shell here: substitutions, here documents and named pipes.
+async fn background_program<'a, SE: extensions::ShellExtensions>(
+    mut list: &'a ast::AndOrList,
+    shell: &mut Shell<SE>,
+    params: &ExecutionParameters,
+) -> Option<&'a ast::Pipeline> {
+    let single = |list: &ast::AndOrList| {
+        list.additional.is_empty() && !list.first.bang && list.first.timed.is_none()
+    };
+    // `( program ) &` is the program too.
+    while single(list)
+        && let [ast::Command::Compound(ast::CompoundCommand::Subshell(sub), None)] =
+            list.first.seq.as_slice()
+        && let [ast::CompoundListItem(inner, ast::SeparatorOperator::Sequence)] =
+            sub.list.0.as_slice()
+    {
+        list = inner;
+    }
+    let [ast::Command::Simple(cmd)] = list.first.seq.as_slice() else {
+        return None;
+    };
+    let plain = |word: &str| !word.contains("$(") && !word.contains('`');
+    let name = cmd.word_or_name.as_ref()?.value.as_str();
+    if !single(list)
+        || !plain(name)
+        || shell.options().do_not_execute_commands
+        || shell.traps().handles(crate::traps::TrapSignal::Debug)
+        || (shell.options().shell_functions_inherit_err_trap
+            && shell.traps().handles(crate::traps::TrapSignal::Err))
+    {
+        return None;
+    }
+    // Only a program has a slash in its name.
+    let variable = name.trim_matches('"').strip_prefix('$');
+    let is_program = if crate::literal::literal(name.as_bytes()) {
+        shell.builtins().get(name).is_none()
+            && shell.funcs().get(name).is_none()
+            && !shell.aliases().contains_key(name)
+    } else if let Some(variable) = variable.filter(|v| valid_variable_name(v)) {
+        shell.env_str(variable).is_some_and(|v| v.contains('/'))
+    } else {
+        name.contains('/')
+    };
+    if !is_program {
+        return None;
+    }
+
+    let prefix = cmd.prefix.iter().flat_map(|prefix| &prefix.0);
+    let suffix = cmd.suffix.iter().flat_map(|suffix| &suffix.0);
+    let mut files = vec![];
+    for item in prefix.chain(suffix) {
+        let word = match item {
+            CommandPrefixOrSuffixItem::Word(word)
+            | CommandPrefixOrSuffixItem::AssignmentWord(
+                ast::Assignment {
+                    value: ast::AssignmentValue::Scalar(_),
+                    ..
+                },
+                word,
+            ) => word,
+            CommandPrefixOrSuffixItem::IoRedirect(
+                ast::IoRedirect::File(_, _, ast::IoFileRedirectTarget::Filename(word))
+                | ast::IoRedirect::OutputAndError(word, _),
+            ) => {
+                files.push(word);
+                word
+            }
+            CommandPrefixOrSuffixItem::IoRedirect(ast::IoRedirect::File(
+                _,
+                _,
+                ast::IoFileRedirectTarget::Duplicate(word),
+            )) => word,
+            CommandPrefixOrSuffixItem::IoRedirect(ast::IoRedirect::File(
+                _,
+                _,
+                ast::IoFileRedirectTarget::Fd(_),
+            )) => continue,
+            _ => return None,
+        };
+        if !plain(&word.value) {
+            return None;
+        }
+    }
+    // Opening anything but a file can wait for its other end.
+    for file in files {
+        let path = expansion::basic_expand_word(shell, params, &file.value)
+            .await
+            .ok()?;
+        if path != "/dev/null"
+            && std::fs::metadata(shell.absolute_path(&path))
+                .is_ok_and(|found| !found.is_file() && !found.is_dir())
+        {
+            return None;
+        }
+    }
+    Some(&list.first)
+}
+
 async fn start_background<'a, SE: extensions::ShellExtensions>(
     list: &ast::AndOrList,
     shell: &'a mut Shell<SE>,
     params: &ExecutionParameters,
 ) -> Result<&'a jobs::Job, error::Error> {
-    let pipeline = &list.first;
-    if let [ast::Command::Simple(cmd)] = pipeline.seq.as_slice()
-        && list.additional.is_empty() && !pipeline.bang && pipeline.timed.is_none()
-        && cmd.prefix.is_none()
-        && let Some(name) = cmd.word_or_name.as_ref().map(|w| w.value.as_str())
-        && crate::literal::literal(name.as_bytes())
-        && cmd.suffix.as_ref().is_none_or(|s| s.0.iter().all(|item| {
-            matches!(item, CommandPrefixOrSuffixItem::Word(w) if crate::literal::literal(w.value.as_bytes()))
-        }))
-        && shell.builtins().get(name).is_none()
-        && shell.funcs().get(name).is_none()
-        && !shell.aliases().contains_key(name)
-        && shell.traps().iter_handlers().next().is_none()
-        && !shell.options().do_not_execute_commands
+    let mut sub = shell.clone();
+    sub.options_mut().interactive = false;
+    let Some(pipeline) = background_program(list, &mut sub, params).await else {
+        return Ok(spawn_async_ao_list_in_task(list, shell, params));
+    };
+    let mut child_params = params.clone();
+    child_params.set_fd(OpenFiles::STDIN_FD, openfiles::null()?);
+    let started = spawn_pipeline_processes(pipeline, &mut sub, &child_params).await;
+    let task = match started.map(|stages| stages.into_iter().next()) {
+        Ok(Some(ExecutionSpawnResult::StartedProcess(child))) => {
+            jobs::JobTask::External(child.reaped_by(shell.task_spawner()))
+        }
+        Ok(Some(ExecutionSpawnResult::StartedTask(task))) => jobs::JobTask::Internal(task),
+        Ok(Some(ExecutionSpawnResult::Completed(result))) => ended_task(result),
+        Ok(None) => return Err(error::ErrorKind::ChildCreationFailure.into()),
+        Err(err) => ended_task(sub.end_subshell(Err(err), || child_params.try_stderr(&sub))),
+    };
+    let job = jobs::Job::new([task], list.to_string(), jobs::JobState::Running);
+    Ok(shell.jobs_mut().add_as_current(job.or_pid(background::number)))
+}
+
+fn ended_task(result: ExecutionResult) -> jobs::JobTask {
+    jobs::JobTask::Internal(tasks::TaskHandle::from_future(std::future::ready(Ok(Ok(
+        result,
+    )))))
+}
+
+async fn run_background(
+    list: &ast::AndOrList,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &mut ExecutionParameters,
+) -> Result<ExecutionResult, error::Error> {
+    // `( … ) &` needs only the one subshell it is in already. A signal then finds the handlers
+    // that its commands set.
+    if list.additional.is_empty()
+        && !list.first.bang
+        && list.first.timed.is_none()
+        && let [ast::Command::Compound(ast::CompoundCommand::Subshell(sub), redirects)] =
+            list.first.seq.as_slice()
     {
-        let mut sub = shell.clone();
-        sub.options_mut().interactive = false;
-        let mut child_params = params.clone();
-        child_params.set_fd(OpenFiles::STDIN_FD, openfiles::null()?);
-        let task = match spawn_pipeline_processes(pipeline, &mut sub, &child_params).await {
-            Ok(stages) => match stages.into_iter().next() {
-                Some(ExecutionSpawnResult::StartedProcess(child)) => jobs::JobTask::External(child),
-                Some(ExecutionSpawnResult::StartedTask(task)) => jobs::JobTask::Internal(task),
-                Some(ExecutionSpawnResult::Completed(result)) =>
-                    jobs::JobTask::Internal(tasks::TaskHandle::from_future(async move { Ok(Ok(result)) })),
-                None => return Err(error::ErrorKind::ChildCreationFailure.into()),
-            },
-            Err(err) => {
-                let result = sub.end_subshell(Err(err), || child_params.try_stderr(&sub));
-                jobs::JobTask::Internal(tasks::TaskHandle::from_future(async move { Ok(Ok(result)) }))
-            }
-        };
-        return Ok(shell.jobs_mut().add_as_current(jobs::Job::new(
-            [task], list.to_string(), jobs::JobState::Running,
-        )));
+        for redirect in redirects.iter().flat_map(|redirects| &redirects.0) {
+            setup_redirect(shell, params, redirect).await?;
+        }
+        return sub.list.execute(shell, params).await;
     }
-    Ok(spawn_async_ao_list_in_task(list, shell, params))
+    list.execute(shell, params).await
 }
 
 fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
@@ -382,19 +489,43 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
         cloned_params.set_fd(openfiles::OpenFiles::STDIN_FD, null);
     }
 
+    let running = background::start();
+    let pid = running.0.pid;
+    cloned_shell.traps_mut().background = Some(running.0.clone());
+    let _ = cloned_shell
+        .env_mut()
+        .set_global("BASHPID", ShellVariable::new(pid.to_string()));
+
     // The job runs in a shell of its own, so only its status leaves it.
-    let join_handle = shell.task_spawner().spawn(async move {
-        let result = cloned_ao_list
-            .execute(&mut cloned_shell, &cloned_params)
-            .await;
-        Ok(cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell)))
+    let join_handle = shell.task_spawner().spawn_apart(async move {
+        let ended = tokio::select! {
+            biased;
+            signal = running.0.ended() => Err(signal),
+            result = run_background(&cloned_ao_list, &mut cloned_shell, &mut cloned_params) => {
+                Ok(result)
+            }
+        };
+        Ok(match ended {
+            Ok(result) => cloned_shell.leave_subshell(result, &cloned_params).await,
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Err(signal) => {
+                let result = ExecutionResult::new(128 + signal as u8);
+                if signal != 9 {
+                    let _ = cloned_shell
+                        .leave_subshell(Ok(ExecutionResult::new(128 + signal as u8)), &cloned_params)
+                        .await;
+                }
+                result
+            }
+        })
     });
 
-    shell.jobs_mut().add_as_current(jobs::Job::new(
+    let job = jobs::Job::new(
         [jobs::JobTask::Internal(join_handle)],
         ao_list.to_string(),
         jobs::JobState::Running,
-    ))
+    );
+    shell.jobs_mut().add_as_current(job.or_pid(|| pid))
 }
 
 #[async_trait::async_trait]
@@ -531,11 +662,16 @@ impl Execute for ast::Pipeline {
 
         // JBash: run trap commands between pipelines, outside signal context.
         #[cfg(target_os = "macos")]
-        if !shell.is_subshell() {
-            if shell.traps().changed {
-                sys::unix::pending::update(shell.traps_mut())?;
-            }
-            for signal in sys::unix::pending::take() {
+        if !shell.is_subshell() || shell.traps().background.is_some() {
+            let signals = if let Some(background) = &shell.traps().background {
+                background.take()
+            } else {
+                if shell.traps().changed {
+                    sys::unix::pending::update(shell.traps_mut())?;
+                }
+                sys::unix::pending::take().collect()
+            };
+            for signal in signals {
                 let handler = shell.invoke_trap_handler(signal, &params).await?;
                 if handler.is_return_or_exit() {
                     shell.set_last_exit_status(handler.exit_code.into());
@@ -900,7 +1036,7 @@ impl Execute for ast::CompoundCommand {
                 // Handle errors within the subshell context to prevent fatal errors
                 // from propagating to the parent shell.
                 let result = list.execute(&mut subshell, params).await;
-                Ok(shell.end_subshell(result, || Some(params.stderr(shell))))
+                Ok(subshell.leave_subshell(result, params).await)
             }
             Self::ForClause(f) => f.execute(shell, params).await,
             Self::CaseClause(c) => c.execute(shell, params).await,
@@ -971,7 +1107,7 @@ impl Execute for ast::CoprocessCommand {
             .set_fd(OpenFiles::STDOUT_FD, stdout_writer.into());
 
         let body = self.body.clone();
-        let join_handle = shell.task_spawner().spawn(async move {
+        let join_handle = shell.task_spawner().spawn_apart(async move {
             let pipeline_context = PipelineExecutionContext {
                 shell: commands::ShellForCommand::ParentShell(&mut child_shell),
                 process_group_id: None,
@@ -985,12 +1121,15 @@ impl Execute for ast::CoprocessCommand {
             }
         });
 
-        let job = shell.jobs_mut().add_as_current(jobs::Job::new(
+        let job = jobs::Job::new(
             [jobs::JobTask::Internal(join_handle)],
             format!("coproc {name}"),
             jobs::JobState::Running,
-        ));
-        let job_id = job.id;
+        )
+        .or_pid(background::number);
+        let pid = job.representative_pid();
+        shell.jobs_mut().add_as_current(job);
+        shell.jobs_mut().last_background_pid = pid;
 
         // Fill out the fd variable.
         let arr_value = ShellValue::from(vec![stdout_fd.to_string(), stdin_fd.to_string()]);
@@ -998,11 +1137,12 @@ impl Execute for ast::CoprocessCommand {
             .env_mut()
             .set_global(name.clone(), ShellVariable::new(arr_value))?;
 
-        // Set the job ID for the coprocess in a separate variable with the _PID suffix.
+        // Set the process ID of the coprocess in a separate variable with the _PID suffix.
         let pid_name = format!("{name}_PID");
+        let pid = pid.map(|pid| pid.to_string()).unwrap_or_default();
         shell
             .env_mut()
-            .set_global(pid_name, ShellVariable::new(job_id.to_string()))?;
+            .set_global(pid_name, ShellVariable::new(pid))?;
 
         Ok(ExecutionResult::success())
     }
@@ -2297,12 +2437,13 @@ fn setup_process_substitution(
     // Asynchronously spawn off the subshell; we intentionally don't block on its
     // completion.
     let subshell_cmd = subshell_cmd.to_owned();
-    shell.task_spawner().spawn(async move {
+    shell.task_spawner().spawn_apart(async move {
         // Intentionally ignore the result of the subshell command.
-        let _ = subshell_cmd
+        let result = subshell_cmd
             .list
             .execute(&mut subshell, &child_params)
             .await;
+        let _ = subshell.leave_subshell(result, &child_params).await;
     });
 
     // Starting at 63 (a.k.a. 64-1)--and decrementing--look for an

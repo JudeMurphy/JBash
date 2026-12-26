@@ -2,9 +2,10 @@ use brush_core::{
     Error, ExecutionContext, ExecutionResult,
     builtins::Builtin,
     env::{self, EnvironmentLookup, EnvironmentScope},
-    jobs::JobState,
+    jobs::{JobManager, JobState},
+    traps::Watch,
 };
-use std::io::Write;
+use std::{io::Write, time::Duration};
 
 /// Wait for jobs or process IDs.
 #[derive(winnow_args::Args)]
@@ -35,24 +36,70 @@ impl Builtin<brush_core::extensions::DefaultShellExtensions> for Wait {
             }
             shell.env_mut().unset(name)?;
         }
-        if !self.next && self.ids.is_empty() {
-            shell.jobs_mut().wait_all().await?;
-            return Ok(ExecutionResult::success());
+        let watch = shell.watch_traps();
+        let ended = tokio::select! {
+            biased;
+            ended = self.ended(shell.jobs_mut(), &mut stderr) => ended,
+            signal = trapped(watch.as_ref()) => Ok((ExecutionResult::new(128 + signal), None)),
+        };
+        shell.jobs_mut().remove_ended();
+        let (mut status, pid) = ended?;
+        // The signal may have come just before the end of the job.
+        if let Some(signal) = watch.and_then(|watch| watch.signal()) {
+            status = ExecutionResult::new(128_u8.saturating_add(signal.try_into().unwrap_or(0)));
         }
-        let jobs = shell.jobs_mut();
+        if let (Some(name), Some(pid)) = (self.variable, pid) {
+            shell.env_mut().update_or_add(
+                name,
+                pid.to_string().into(),
+                |_| Ok(()),
+                EnvironmentLookup::Anywhere,
+                EnvironmentScope::Global,
+            )?;
+        }
+        Ok(status)
+    }
+}
+
+/// Waits for a signal that has a handler, and returns its number.
+async fn trapped(watch: Option<&Watch>) -> u8 {
+    let Some(watch) = watch else {
+        return std::future::pending().await;
+    };
+    loop {
+        if let Some(signal) = watch.signal().and_then(|signal| signal.try_into().ok()) {
+            return signal;
+        }
+        // shortcut: looks every 10 ms, only while a handler is set. A signal handler can't wake
+        // a task; give it a pipe to write to if this ever shows in a profile.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+impl Wait {
+    /// Waits, and returns the status and the process ID of the job it belongs to.
+    async fn ended(
+        &self,
+        jobs: &mut JobManager,
+        stderr: &mut impl Write,
+    ) -> Result<(ExecutionResult, Option<i32>), Error> {
+        if !self.next && self.ids.is_empty() {
+            jobs.wait_all().await?;
+            return Ok((ExecutionResult::success(), None));
+        }
         let mut status = ExecutionResult::new(127);
         let mut selected = vec![];
         let mut pid = None;
         for id in &self.ids {
-            let job = if id.starts_with('%') {
-                jobs.resolve_job_spec(id)
-            } else if let Ok(n) = id.parse::<i32>() {
-                jobs.jobs
+            let number = id.parse::<i32>().ok();
+            let job = match number {
+                Some(n) => jobs
+                    .jobs
                     .iter_mut()
-                    .find(|j| j.representative_pid() == Some(n))
-            } else {
-                None
-            };
+                    .find(|j| j.representative_pid() == Some(n)),
+                None => jobs.resolve_job_spec(id),
+            }
+            .filter(|j| !j.inherited);
             if let Some(job) = job {
                 if self.next {
                     selected.push(job.id);
@@ -60,10 +107,22 @@ impl Builtin<brush_core::extensions::DefaultShellExtensions> for Wait {
                     pid = job.representative_pid();
                     status = job.wait().await?.exit_code.into();
                 }
+                continue;
+            }
+            pid = None;
+            status = ExecutionResult::new(127);
+            if let Some(ended) = number.and_then(|n| jobs.ended_status(n)) {
+                if !self.next {
+                    pid = number;
+                    status = ExecutionResult::new(ended);
+                }
+            } else if number.is_some() {
+                writeln!(stderr, "wait: pid {id} is not a child of this shell")?;
+            } else if id.starts_with('%') {
+                writeln!(stderr, "wait: {id}: no such job")?;
             } else {
-                writeln!(stderr, "wait: {id}: no such child")?;
-                status = ExecutionResult::new(127);
-                pid = None;
+                writeln!(stderr, "wait: `{id}\': not a pid or valid job spec")?;
+                status = ExecutionResult::general_error();
             }
         }
         if self.next {
@@ -72,6 +131,7 @@ impl Builtin<brush_core::extensions::DefaultShellExtensions> for Wait {
                 .iter_mut()
                 .filter(|j| {
                     matches!(j.state, JobState::Running)
+                        && !j.inherited
                         && (self.ids.is_empty() || selected.contains(&j.id))
                 })
                 .map(|j| {
@@ -87,16 +147,6 @@ impl Builtin<brush_core::extensions::DefaultShellExtensions> for Wait {
                 status = result?.exit_code.into();
             }
         }
-        jobs.jobs.retain(|j| !matches!(j.state, JobState::Done));
-        if let (Some(name), Some(pid)) = (self.variable, pid) {
-            shell.env_mut().update_or_add(
-                name,
-                pid.to_string().into(),
-                |_| Ok(()),
-                EnvironmentLookup::Anywhere,
-                EnvironmentScope::Global,
-            )?;
-        }
-        Ok(status)
+        Ok((status, pid))
     }
 }

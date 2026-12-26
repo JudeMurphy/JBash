@@ -3,6 +3,14 @@
 use crate::{ExecutionParameters, ExecutionResult, ProcessGroupPolicy, error, traps::TrapSignal};
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
+    /// JBash: returns what a builtin that waits has to look at to stop for a signal with a
+    /// handler, if there can be one.
+    pub fn watch_traps(&self) -> Option<crate::traps::Watch> {
+        let background = self.traps.background.clone();
+        (self.traps.catches_signals() && (background.is_some() || !self.is_subshell()))
+            .then_some(crate::traps::Watch(background))
+    }
+
     /// Runs any exit steps for the shell.
     ///
     /// This currently includes invoking the `EXIT` trap handler, if any. If the handler
@@ -29,6 +37,29 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             Ok(Some(status))
         } else {
             Ok(None)
+        }
+    }
+
+    /// JBash: ends a subshell with its body's result. Its own `EXIT` handler runs first, and
+    /// an `exit` there gives the status.
+    pub(crate) async fn leave_subshell(
+        &mut self,
+        result: Result<ExecutionResult, error::Error>,
+        params: &ExecutionParameters,
+    ) -> ExecutionResult {
+        let result = self.end_subshell(result, || params.try_stderr(self));
+        if !self.traps.handles(TrapSignal::Exit) || self.traps.is_inherited(TrapSignal::Exit) {
+            return result;
+        }
+        self.set_last_exit_status(result.exit_code.into());
+        let handler = Box::pin(self.invoke_trap_handler(TrapSignal::Exit, params)).await;
+        match handler {
+            Ok(handler) if handler.is_exit() => handler.exit_code.into(),
+            Ok(_) => result,
+            Err(err) => {
+                let _ = self.end_subshell(Err(err), || params.try_stderr(self));
+                result
+            }
         }
     }
 
@@ -99,10 +130,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 self.options()
                     .shell_functions_inherit_debug_and_return_traps
             }
-            // EXIT and system signals are always inherited — i.e. their visibility is
-            // not gated by errtrace/functrace options. (The actual trap *state* for
-            // subshells is managed separately via `Shell::clone`.)
-            TrapSignal::Exit | TrapSignal::Signal(_) => true,
+            // JBash: functions have the EXIT and system signal handlers of their shell; a
+            // subshell has only the ones it set itself.
+            TrapSignal::Exit | TrapSignal::Signal(_) => !self.traps.is_inherited(signal),
         }
     }
 }
