@@ -1,7 +1,6 @@
 mod cli;
 mod condition;
 mod core;
-mod kill;
 mod printf;
 mod session;
 mod wait;
@@ -154,10 +153,6 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
         .builtin(
             "wait",
             brush_core::builtins::Registration::of::<wait::Wait>(),
-        )
-        .builtin(
-            "kill",
-            brush_core::builtins::Registration::of::<kill::Kill>(),
         )
         .build()
         .await?;
