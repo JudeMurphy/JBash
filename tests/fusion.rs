@@ -439,3 +439,87 @@ async fn concurrent_readers() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn read_only_stdout_preserves_tool_errors_and_errexit() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    tree(tmp.path())?;
+    for (code, status) in [
+        ("set -e; grep -F fn src/a.rs; echo continued >&2", 2),
+        ("set -e; cat src/a.rs; echo continued >&2", 1),
+    ] {
+        let invoke = |fuse: bool| -> io::Result<_> {
+            let mut cmd = jbash(tmp.path());
+            if !fuse {
+                cmd.arg("--no-fuse");
+            }
+            cmd.as_std_mut()
+                .args(["-c", code])
+                .stdout(fs::File::open("/dev/null")?)
+                .output()
+        };
+        let control = invoke(false)?;
+        assert_eq!(control.status.code(), Some(status));
+        assert_eq!(invoke(true)?, control, "{code}");
+    }
+    Ok(())
+}
+
+#[test]
+fn file_size_limit_kills_only_the_writer() -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let tmp = TempDir::new()?;
+    tree(tmp.path())?;
+    for code in [
+        r#"cat src/a.rs; echo "after $?" >&2"#,
+        r#"cat src/a.rs | wc -l; echo "after $?" >&2"#,
+    ] {
+        let invoke = |fuse: bool| -> io::Result<_> {
+            let mut cmd = jbash(tmp.path());
+            if !fuse {
+                cmd.arg("--no-fuse");
+            }
+            let cmd = cmd
+                .as_std_mut()
+                .args(["-c", code])
+                .stdout(fs::File::create(tmp.path().join("out"))?);
+            // SAFETY: only set the child limit between fork and exec.
+            unsafe {
+                cmd.pre_exec(|| {
+                    let limit = nix::libc::rlimit {
+                        rlim_cur: 0,
+                        rlim_max: 0,
+                    };
+                    if nix::libc::setrlimit(nix::libc::RLIMIT_FSIZE, &limit) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            cmd.output()
+        };
+        let control = invoke(false)?;
+        assert!(control.status.success() && control.stderr.ends_with(b"after 153\n"));
+        assert_eq!(invoke(true)?, control, "{code}");
+    }
+    Ok(())
+}
+
+#[test]
+fn oversized_export_still_fails_exec() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    tree(tmp.path())?;
+    let code =
+        "pad=0123456789abcdef; for i in {1..16}; do pad=$pad$pad; done; export pad; cat src/a.rs";
+    let invoke = |fuse: bool| -> io::Result<_> {
+        let mut cmd = jbash(tmp.path());
+        if !fuse {
+            cmd.arg("--no-fuse");
+        }
+        cmd.as_std_mut().args(["-c", code]).output()
+    };
+    let control = invoke(false)?;
+    assert_eq!(control.status.code(), Some(126));
+    assert_eq!(invoke(true)?, control);
+    Ok(())
+}

@@ -14,6 +14,45 @@ use std::{
 // output that fits one Darwin stdio block, before anything reaches the pipe.
 const SHORT: usize = 4096;
 
+// A native writer must receive SIGXFSZ itself. Rust stdout also suppresses EBADF.
+fn check_process_limits(
+    shell: &Shell<impl ShellExtensions>,
+    stages: &[Vec<&str>],
+    fd: std::os::fd::RawFd,
+) -> Option<()> {
+    use crate::variables::ShellValue;
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: fd is borrowed for this call, limit is writable and F_GETFL takes no argument.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0
+        || flags & libc::O_ACCMODE == libc::O_RDONLY
+        || flags & libc::O_NONBLOCK != 0
+        || unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0
+        || limit.rlim_cur != libc::RLIM_INFINITY
+        || shell.funcs().iter().any(|(_, f)| f.is_exported())
+    {
+        return None;
+    }
+    // Stay well below Darwin ARG_MAX, reserving space for the executable and interpreter.
+    let mut budget = 64_usize * 1024;
+    for arg in stages.iter().flatten() {
+        budget = budget.checked_sub(arg.len() + 1 + size_of::<usize>())?;
+    }
+    for (name, var) in shell.env().iter_exported() {
+        match var.value() {
+            ShellValue::String(value) if name != "BASH_COMMAND" => {
+                budget = budget.checked_sub(name.len() + value.len() + 2 + size_of::<usize>())?;
+            }
+            ShellValue::Dynamic { .. } | ShellValue::String(_) => return None,
+            _ => {} // compose_env skips arrays and unset variables.
+        }
+    }
+    Some(())
+}
+
 pub(crate) fn run(
     pipeline: &Pipeline,
     shell: &mut Shell<impl ShellExtensions>,
@@ -50,6 +89,8 @@ pub(crate) fn run(
     {
         return None;
     }
+    use std::os::fd::AsRawFd as _;
+    check_process_limits(shell, &stages, stdout.try_borrow_as_fd().ok()?.as_raw_fd())?;
     let first = stages[0].as_slice();
     let second = stages.get(1).map_or(&[][..], Vec::as_slice);
     let last = stages.last()?.as_slice();
