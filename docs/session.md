@@ -39,10 +39,12 @@ Results preserve input order. Skipped jobs have `status: null` and `blocked_by`.
 
 ### In-process JUtils reads
 
-Build [JUtils](https://github.com/JudeMurphy/JUtils) with its v1 JCore library. Pass the reviewed library's absolute path at startup only. Loading it runs native code. Never obtain the path from a request or an untrusted checkout.
+Both JBash sessions and JTerm jobs automatically look for the [JUtils](https://github.com/JudeMurphy/JUtils) library at `~/.local/lib/libjcore.dylib` under the account home on macOS. The file must belong to the user. Directories through the home must belong to the user or root. No symlinks or group or other write bits are allowed. Discovery skips mismatched IDs, `DYLD_*` environments and isolated homes without a library. `HOME` can rule out a missing file. Only the account database supplies the path.
+
+Before loading, the host checks the native Mach-O slice and the four direct v1 function exports for open, read, free and close. An absent or incompatible installation leaves ordinary operations available and native reads disabled. A host can still require a reviewed library with `--jcore` and an absolute path. Explicit errors stop startup. Keep libraries outside projects and verify their provenance separately. Loading executes native code and symbol names alone cannot prove implementation safety. Never accept a library path from a request.
 
 ```sh
-target/universal/jbash --session --jcore /trusted/dist/libjcore.dylib <<'JSON'
+target/universal/jbash --session <<'JSON'
 {"id":1,"reads":[["head","-n","1","src/main.rs"],["understand","src","run"]]}
 JSON
 ```

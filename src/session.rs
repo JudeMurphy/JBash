@@ -355,7 +355,7 @@ async fn plan(shell: &Shell, steps: &[Object<Step>], width: usize) -> Value {
 }
 
 pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8> {
-    let mut core = args.jcore.as_deref().map(Core::open).transpose()?;
+    let mut core = Core::discover(args.jcore.as_deref())?;
     let root = shell.working_dir().to_owned();
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let width = args.jobs.unwrap_or(4).min(cores);

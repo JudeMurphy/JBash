@@ -1,12 +1,15 @@
-//! Opt-in JCore v1 ABI. A Core stays on its caller's thread, with one session per project.
+//! Installed JCore v1 ABI. A Core stays on its caller's thread, with one session per project.
 use nix::libc;
 use serde_json::Value;
 use std::{
-    ffi::{CStr, CString, c_char, c_void},
+    ffi::{CStr, CString, OsStr, c_char, c_void},
     io,
-    os::unix::ffi::OsStrExt,
-    path::Path,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
+    path::{Path, PathBuf},
 };
+
+#[cfg(target_os = "macos")]
+mod preflight;
 
 type Open = unsafe extern "C" fn() -> *mut c_void;
 type Read = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_char;
@@ -29,17 +32,142 @@ pub struct Core {
     close: Close,
 }
 
-impl Core {
-    /// The startup path must name a trusted JCore library. Loading it executes native code.
-    pub fn open(path: &Path) -> io::Result<Self> {
-        if !path.is_absolute() {
-            return Err(io::Error::other("JCore requires an absolute library path"));
+const LIBRARY: &str = ".local/lib/libjcore.dylib";
+
+// Resolve the account home independently of HOME, argv, and the project.
+fn account_home(uid: libc::uid_t) -> Option<PathBuf> {
+    let mut entry = std::mem::MaybeUninit::uninit();
+    let mut buf = [0; 16384];
+    let mut result = std::ptr::null_mut();
+    // SAFETY: getpwuid_r writes into our buffer. Copy pw_dir before dropping it.
+    unsafe {
+        if libc::getpwuid_r(
+            uid,
+            entry.as_mut_ptr(),
+            buf.as_mut_ptr(),
+            buf.len(),
+            &mut result,
+        ) != 0
+            || result.is_null()
+            || (*result).pw_dir.is_null()
+        {
+            return None;
         }
-        let path = CString::new(path.as_os_str().as_bytes())?;
+        let bytes = CStr::from_ptr((*result).pw_dir).to_bytes();
+        Some(PathBuf::from(OsStr::from_bytes(bytes)))
+    }
+}
+
+fn installed_path(home: &Path, uid: libc::uid_t) -> Option<PathBuf> {
+    let file = home.join(LIBRARY);
+    if !home.is_absolute() {
+        return None;
+    }
+    for path in file.ancestors() {
+        let meta = path.symlink_metadata().ok()?;
+        let expected_type = if path == file {
+            meta.is_file() && meta.uid() == uid
+        } else {
+            meta.is_dir()
+        };
+        if !expected_type || (meta.uid() != uid && meta.uid() != 0) || meta.mode() & 0o022 != 0 {
+            return None;
+        }
+        if path == home {
+            break;
+        }
+    }
+    Some(file)
+}
+
+impl Core {
+    /// Loading a library executes native code. Only the host names one at startup.
+    pub fn discover(chosen: Option<&Path>) -> io::Result<Option<Self>> {
+        if let Some(path) = chosen {
+            if !path.is_absolute() {
+                return Err(io::Error::other("JCore requires an absolute library path"));
+            }
+            return Self::open(path, false).map(Some);
+        }
+        // SAFETY: reading process identities has no preconditions.
+        let (uid, euid, gid, egid) = unsafe {
+            (
+                libc::getuid(),
+                libc::geteuid(),
+                libc::getgid(),
+                libc::getegid(),
+            )
+        };
+        // A missing file can skip directory services. HOME never authorizes a load.
+        let absent = std::env::var_os("HOME").is_some_and(|home| {
+            let home = Path::new(&home);
+            home.is_absolute() && matches!(home.join(LIBRARY).try_exists(), Ok(false))
+        });
+        if absent
+            || uid != euid
+            || gid != egid
+            || std::env::vars_os().any(|(key, _)| key.as_bytes().starts_with(b"DYLD_"))
+        {
+            return Ok(None);
+        }
+        Ok(account_home(uid).and_then(|home| Self::installed(&home, uid)))
+    }
+
+    fn installed(home: &Path, uid: libc::uid_t) -> Option<Self> {
+        let path = installed_path(home, uid)?;
+        Self::open(&path, true).ok()
+    }
+
+    fn open(path: &Path, installed: bool) -> io::Result<Self> {
+        #[cfg(target_os = "macos")]
+        let (_pinned, path, flags) = {
+            use std::{
+                fs::File,
+                os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+            };
+            unsafe extern "C" {
+                fn dlopen_preflight(path: *const c_char) -> bool;
+            }
+            // Explicit paths are approved by the host. Automatic selection must
+            // also reject symlinks anywhere above the file.
+            let nofollow = if installed {
+                libc::O_NOFOLLOW_ANY
+            } else {
+                libc::O_NOFOLLOW
+            };
+            let file = File::options()
+                .read(true)
+                .custom_flags(nofollow | libc::O_NONBLOCK | libc::O_NOCTTY)
+                .open(path)
+                .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", path.display())))?;
+            let meta = file.metadata()?;
+            // SAFETY: getuid has no preconditions.
+            let uid = unsafe { libc::getuid() };
+            if !meta.is_file()
+                || (meta.uid() != uid && (installed || meta.uid() != 0))
+                || meta.mode() & 0o022 != 0
+            {
+                return Err(io::Error::other("untrusted JCore library"));
+            }
+            let fd = CString::new(format!("/dev/fd/{}", file.as_raw_fd()))?;
+            // SAFETY: the descriptor stays open through dlopen. Preflight
+            // checks the platform and dependencies without calling initializers.
+            if !preflight::compatible(&file) || !unsafe { dlopen_preflight(fd.as_ptr()) } {
+                return Err(io::Error::other("expected a native JCore ABI v1 library"));
+            }
+            (file, fd, libc::RTLD_FIRST)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (path, flags) = {
+            if installed {
+                return Err(io::Error::other("requires Mach-O preflight"));
+            }
+            (CString::new(path.as_os_str().as_bytes())?, 0)
+        };
         // SAFETY: A trusted JCore v1 library implements these C function signatures.
         // Keep the handle alive until after the session is closed.
         unsafe {
-            let handle = libc::dlopen(path.as_ptr(), libc::RTLD_LOCAL | libc::RTLD_NOW);
+            let handle = libc::dlopen(path.as_ptr(), libc::RTLD_LOCAL | libc::RTLD_NOW | flags);
             if handle.is_null() {
                 let err = libc::dlerror();
                 return Err(io::Error::other(if err.is_null() {
@@ -94,5 +222,86 @@ impl Drop for Core {
     fn drop(&mut self) {
         // SAFETY: Only this value owns the session. Its library is still loaded.
         unsafe { (self.close)(self.session) }
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/temp.rs"]
+mod temp;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn only_private_installed_library_is_selected() {
+        let root = temp::TempDir::new().unwrap();
+        let home = root.path();
+        let dir = home.join(".local/lib");
+        let file = dir.join("libjcore.dylib");
+        let uid = home.metadata().unwrap().uid();
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = home.join("libjcore.dylib");
+        std::fs::write(&project, b"").unwrap();
+        assert!(installed_path(home, uid).is_none());
+        symlink(&project, &file).unwrap();
+        assert!(installed_path(home, uid).is_none());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        assert_eq!(installed_path(home, uid).as_ref(), Some(&file));
+        if uid != 0 {
+            assert!(installed_path(home, 0).is_none());
+        }
+        for path in [&file, &dir] {
+            let mut p = path.metadata().unwrap().permissions();
+            let mode = p.mode();
+            p.set_mode(mode | 0o020);
+            std::fs::set_permissions(path, p.clone()).unwrap();
+            assert!(installed_path(home, uid).is_none());
+            p.set_mode(mode);
+            std::fs::set_permissions(path, p).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installed_v1_works_and_invalid_replacement_falls_back() {
+        use std::{fs, process::Command};
+        let root = temp::TempDir::new().unwrap();
+        let home = root.path().canonicalize().unwrap();
+        let uid = home.metadata().unwrap().uid();
+        let file = home.join(LIBRARY);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        assert!(Core::installed(&home, uid).is_none());
+        let src = home.join("v1.c");
+        fs::write(
+            &src,
+            r#"
+            static int handle;
+            void *jcore_open_v1(void) { return &handle; }
+            char *jcore_read_v1(void *h, const char *req) { return "true"; }
+            void jcore_free_v1(char *s) {}
+            void jcore_close_v1(void *h) {}
+        "#,
+        )
+        .unwrap();
+        assert!(
+            Command::new("/usr/bin/cc")
+                .args(["-dynamiclib", "-arch", "x86_64", "-arch", "arm64"])
+                .arg(src)
+                .arg("-o")
+                .arg(&file)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let mut core = Core::installed(&home, uid).unwrap();
+        assert_eq!(core.read(&Value::Null).unwrap(), Value::Bool(true));
+        drop(core);
+        let bad = home.join("bad");
+        fs::write(&bad, b"invalid").unwrap();
+        fs::rename(bad, file).unwrap();
+        assert!(Core::installed(&home, uid).is_none());
     }
 }

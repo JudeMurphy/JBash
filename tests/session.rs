@@ -413,3 +413,48 @@ async fn jcore_native_reads_follow_edits_and_enforce_root() {
     assert_eq!(context["advisory"], true);
     assert_eq!(context["tests"], json!(["src/tests/check.rs"]));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn wrong_abi_is_rejected_before_initializers_run() {
+    let home = TempDir::new().unwrap();
+    let source = home.path().join("wrong.c");
+    let library = home.path().join("libjcore.dylib");
+    fs::write(
+        &source,
+        r#"
+        #include <unistd.h>
+        __attribute__((constructor)) static void init(void) { _exit(77); }
+        void jcore_open_v1(void) {}
+        void jcore_read_v1(void) {}
+        void jcore_free_v1(void) {}
+        #ifdef DATA_EXPORT
+        int jcore_close_v1 = 1;
+        #else
+        void jcore_close_v10(void) {}
+        #endif
+    "#,
+    )
+    .unwrap();
+    for case in ["-DMISSING_EXPORT", "-DDATA_EXPORT"] {
+        assert!(
+            std::process::Command::new("/usr/bin/cc")
+                .args(["-dynamiclib", case])
+                .arg(&source)
+                .arg("-o")
+                .arg(&library)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let output = std::process::Command::new(support::jbash(env!("CARGO_BIN_EXE_jbash")))
+            .arg("--session")
+            .arg("--jcore")
+            .arg(&library)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("ABI v1"));
+    }
+}
