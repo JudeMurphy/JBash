@@ -131,7 +131,6 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 ## Limits
 - Dash prints “ready” about 1 ms faster. macOS Bash and Ksh are level with JBash there. In very short scripts this start-up time decides. An open Dash session also answers trivial commands faster.
 - Terminal output, redirections and unsupported pipelines can require external programs.
-- `declare -i a=2 b=a*3` sets `b` to 0. Bash sets it to 6. Use two lines.
 - Bash compatibility is incomplete.
 
 JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The [patched core](vendor/brush-core) retains its [MIT license](vendor/brush-core/LICENSE).
