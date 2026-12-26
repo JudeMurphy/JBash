@@ -236,3 +236,19 @@ async fn jobs_ignore_what_their_shell_ignores() -> io::Result<()> {
     ])
     .await
 }
+
+#[tokio::test]
+async fn exec_ends_a_subshell() -> io::Result<()> {
+    like_bash(&[
+        "(exec true; echo no); echo $?",
+        "(exec false || echo no); echo $?",
+        "x=$(exec echo a; echo no); echo $x",
+        "(f() { exec sh -c 'exit 4'; }; f; echo no); echo $?",
+        "(exec sh -c 'exit 5'; echo no) & wait $!; echo $?",
+        "(exec nosuch 2>/dev/null; echo no); echo $?",
+        "(trap 'echo no' EXIT; exec sh -c 'exit 6'); echo $?",
+        "(exec 2>/dev/null; echo on); echo $?",
+        "exec echo a | cat; echo on",
+    ])
+    .await
+}
