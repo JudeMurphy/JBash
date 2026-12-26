@@ -109,3 +109,44 @@ async fn background_jobs_report_their_status() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn kill_asks_a_job_to_end_unless_told_otherwise() -> io::Result<()> {
+    like_bash(&[
+        "sleep 5 & kill $!; wait $!; echo $?",
+        "sleep 5 & kill %1; wait $!; echo $?",
+        "sleep 5 & kill -9 $!; wait $!; echo $?",
+        "sleep 5 >/dev/null & kill -s HUP $!; wait $!; echo $?",
+        "sleep 5 & kill -n 1 $!; wait $!; echo $?",
+        "sleep 5 & a=$!; sleep 5 & kill $a $!; wait $a; echo $?; wait $!; echo $?",
+        "sleep 5 & kill 99999 $! 2>/dev/null; echo $?; wait $!; echo $?",
+        "sh -c 'trap \"echo clean; exit 5\" TERM; echo >up; while :; do sleep 0.02; done' & \
+            while [ ! -e up ]; do sleep 0.02; done; kill $!; wait $!; echo $?",
+        // Shell code in the background.
+        "(sleep 5 &>/dev/null; echo x) & kill $!; wait $!; echo $?",
+        "{ sleep 5 &>/dev/null; echo x; } & kill %1; wait %1; echo $?",
+        "f() { sleep 5 &>/dev/null; echo x; }; f & kill -KILL $!; wait $!; echo $?",
+        "(while :; do :; done) & kill $!; wait $!; echo $?",
+        "(trap 'echo t; exit 7' TERM; >up; while :; do sleep 0.02; done) & \
+            while [ ! -e up ]; do sleep 0.02; done; kill $!; wait $!; echo $?",
+        "(trap 'echo t' TERM; >up; sleep 0.3; echo after) & \
+            while [ ! -e up ]; do sleep 0.02; done; kill $!; wait $!; echo $?",
+        "(trap '' TERM; >up; sleep 0.2; echo lives) & \
+            while [ ! -e up ]; do sleep 0.02; done; kill $!; wait $!; echo $?",
+        "(trap 'exit 9' TERM; >up; sleep 3 &>/dev/null & wait) & \
+            while [ ! -e up ]; do sleep 0.02; done; sleep 0.1; kill $!; wait $!; echo $?",
+        "trap 'echo parent' TERM; (sleep 5 &>/dev/null; echo x) & kill $!; wait $!; echo $?",
+        "(sleep 0.2; echo x) & sleep 0.1; kill -INT $!; wait $!; echo $?",
+        "(sleep 0.2; exit 3) & kill -0 $!; echo $?; wait $!; kill -0 $! 2>/dev/null; echo $?",
+        "(sleep 0.1; exit 3) & while kill -0 $! 2>/dev/null; do sleep 0.02; done; wait $!; echo $?",
+        "sleep 0.1 & while kill -0 $! 2>/dev/null; do sleep 0.02; done; echo ended",
+        // The shell itself, and what is wrong.
+        "trap 'echo T' TERM; kill $$; echo x",
+        "kill $$; echo no",
+        "kill 99999 2>/dev/null; echo $?; kill abc 2>/dev/null; echo $?; kill '' 2>/dev/null; echo $?",
+        "kill -FOO $$ 2>/dev/null; echo $?; kill -s 2>/dev/null; echo $?; kill -DEBUG $$ 2>/dev/null; echo $?",
+        "kill -TERM -99998 2>/dev/null; echo $?; kill -- -99998 2>/dev/null; echo $?",
+        "kill -l 143; kill -l TERM; kill -l 9 15; kill -l FOO 2>/dev/null; echo $?; kill -s 0 $$; echo $?",
+    ])
+    .await
+}
