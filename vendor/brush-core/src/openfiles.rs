@@ -98,8 +98,14 @@ impl<'de> serde::Deserialize<'de> for OpenFile {
 
 /// Returns an open file that will discard all I/O.
 pub fn null() -> Result<OpenFile, error::Error> {
-    let file = sys::fs::open_null_file()?;
-    Ok(file.into())
+    /// JBash: each background job reads from it, and hundreds of them may run.
+    static NULL: std::sync::OnceLock<OpenFile> = std::sync::OnceLock::new();
+
+    if let Some(file) = NULL.get() {
+        return Ok(file.clone());
+    }
+    let file = sys::fs::open_null_file()?.into();
+    Ok(NULL.get_or_init(|| file).clone())
 }
 
 impl Clone for OpenFile {

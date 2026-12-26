@@ -1,6 +1,9 @@
 //! Process management utilities
 
-use std::process::Stdio;
+use std::{
+    process::Stdio,
+    sync::{Condvar, Mutex, PoisonError},
+};
 
 use futures::FutureExt as _;
 
@@ -13,6 +16,32 @@ use crate::{
 
 pub(crate) type ProcessId = i32;
 
+/// JBash: a program needs some descriptors of the shell while it starts. When many jobs start one
+/// at the same moment, they must not use up the shell's limit.
+struct Starting;
+
+static STARTING: Mutex<usize> = Mutex::new(0);
+static STARTED: Condvar = Condvar::new();
+
+impl Starting {
+    const MOST: usize = 4;
+
+    fn wait() -> Self {
+        let count = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+        *STARTED
+            .wait_while(count, |count| *count >= Self::MOST)
+            .unwrap_or_else(PoisonError::into_inner) += 1;
+        Self
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        *STARTING.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        STARTED.notify_one();
+    }
+}
+
 /// Starts a native child process.
 ///
 /// # Arguments
@@ -23,11 +52,14 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     // See `CreateOptions::kill_external_commands_on_drop` (false for ordinary shells).
     let kill_on_drop = command.kill_on_drop;
 
+    let starting = Starting::wait();
     let mut command = tokio::process::Command::from(compose_std_command(command)?);
     command.kill_on_drop(kill_on_drop);
     let io = super::tasks::enter_io()?;
     let child = command.spawn()?;
     drop(io);
+    drop(command);
+    drop(starting);
 
     #[expect(clippy::cast_possible_wrap)]
     let pid = child.id().map(|id| id as ProcessId);
