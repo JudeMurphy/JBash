@@ -30,6 +30,20 @@ Fall back to the project's shell when a script needs something JBash does not su
 
 There is a [skill](.agents/skills/jbash/SKILL.md) for Codex and Claude Code. If an agent only needs to read files, the [JUtils MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) gives it no shell at all.
 
+## Why it beats the others
+
+Speed is one half, measured [below](#how-it-compares). The other half is what an agent gets back. We checked Bash 3.2 and 5.3, Zsh, Dash, Ksh, Brush, Fish and Nushell in the versions named under the tables.
+
+|You need|JBash|The others|
+|---|---|---|
+|**Small pipelines**|`cat`, `grep` and `wc` run inside the shell|They start a program for each part. Nushell has its own commands instead|
+|**Several file reads**|A `jutils batch` runs inside the shell|A program start for each read|
+|**A session for agents**|JSON in, JSON out: status, output, errors and folder for every command|Nushell has an MCP server, the others have nothing like it|
+|**Jobs side by side**|Up to four, answers stay separate and in order|Bash has `&` and `wait`, but the output mixes. Nushell has `par-each`|
+|**Your Bash scripts**|Bash syntax, the gaps are in the [matrix](docs/compatibility.md)|Bash runs all of them. Fish and Nushell have their own language|
+
+**Where they win:** Dash starts faster and answers trivial commands faster in an open session. Bash is the safe choice for a script that must behave exactly like Bash.
+
 ## How it compares
 
 **Time** is the median for the whole script, startup included. **Speed** is how often it finishes per second. The last column compares each shell with JBash.
