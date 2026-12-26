@@ -1,6 +1,6 @@
 # M4 measurements
 
-> Historical M4-only build. See the [current universal build and measurements](../README.md#m4-benchmarks).
+> Historical M4-only build. See the [current universal build and measurements](benchmarks.md#m4-benchmarks).
 
 These measurements used Python worker processes. The commands below use the [Rust driver](../examples/bench.rs) to repeat the same [workloads](../bench/cases.rs) with persistent worker threads. Both use the same seeded shell shuffle, clock boundaries and CSV columns. For comparisons, measure all shells with the same driver. The [Python driver](https://github.com/JudeMurphy/JBash/blob/fa6b90aaf25be69d971ae33f06e242d888d48f7b/bench/run.py) remains available in Git history.
 

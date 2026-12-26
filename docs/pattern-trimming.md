@@ -1,6 +1,6 @@
 # Trimming a diagnostic block
 
-This experiment used [build 54399af](https://github.com/JudeMurphy/JBash/tree/54399afbccc5e7400f305a55cfff255889cc3e2c). See [current measurements](../README.md#trimming-build-output).
+This experiment used [build 54399af](https://github.com/JudeMurphy/JBash/tree/54399afbccc5e7400f305a55cfff255889cc3e2c). See [current measurements](benchmarks.md#trimming-build-output).
 
 The [benchmark](../bench/cases.rs) writes a deterministic build transcript. For a leading block the script reads the file once, removes the shortest prefix between two markers including the markers, and prints the remaining build status.
 
@@ -19,7 +19,7 @@ The [new matcher](../vendor/brush-core/src/patterns.rs) recognizes supported lit
 
 ## Paired measurements
 
-Each shell had one warm-up and five timed runs on the [M4 MacBook Air](../README.md#m4-benchmarks). The `compare` binary is the universal [fc694ec control](https://github.com/JudeMurphy/JBash/tree/fc694ec421fcb4bfd703ec249dbe6387b4ed3da5). The [first six rows](https://github.com/JudeMurphy/JBash/blob/54399afbccc5e7400f305a55cfff255889cc3e2c/bench/results/trim.csv) include GNU Bash 5.3.20 in the same shuffled rounds. The [4,096-row case and ten other commands](../bench/results/trim-controls.csv) compare JBash builds. The full second group ran again because terminal cleanup overlapped the first run. Only the repeat contributes results. Ratios use unrounded medians.
+Each shell had one warm-up and five timed runs on the [M4 MacBook Air](benchmarks.md#m4-benchmarks). The `compare` binary is the universal [fc694ec control](https://github.com/JudeMurphy/JBash/tree/fc694ec421fcb4bfd703ec249dbe6387b4ed3da5). The [first six rows](https://github.com/JudeMurphy/JBash/blob/54399afbccc5e7400f305a55cfff255889cc3e2c/bench/results/trim.csv) include GNU Bash 5.3.20 in the same shuffled rounds. The [4,096-row case and ten other commands](../bench/results/trim-controls.csv) compare JBash builds. The full second group ran again because terminal cleanup overlapped the first run. Only the repeat contributes results. Ratios use unrounded medians.
 
 | Workload | JBash ms | Control ms | Speedup |
 | --- | ---: | ---: | ---: |

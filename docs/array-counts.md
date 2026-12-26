@@ -1,6 +1,6 @@
 # Counting files while reporting progress
 
-This experiment used [build 4fe4349](https://github.com/JudeMurphy/JBash/tree/4fe43494e6b2a87b99b2eec9062a7e7fa8c65570). See [current measurements](../README.md#reporting-progress).
+This experiment used [build 4fe4349](https://github.com/JudeMurphy/JBash/tree/4fe43494e6b2a87b99b2eec9062a7e7fa8c65570). See [current measurements](benchmarks.md#reporting-progress).
 
 The [Rust runner](../bench/cases.rs) passes a list of source paths to each shell. This example prints the current item, total count and path.
 
@@ -22,7 +22,7 @@ The [evaluator](../vendor/brush-core/src/expansion.rs) now asks the live indexed
 
 ## Paired measurements
 
-The [progress runs](https://github.com/JudeMurphy/JBash/blob/4fe43494e6b2a87b99b2eec9062a7e7fa8c65570/bench/results/counts.csv) compared the universal binary with [control build 54399af](https://github.com/JudeMurphy/JBash/tree/54399afbccc5e7400f305a55cfff255889cc3e2c) and GNU Bash 5.3.20 on the [M4 MacBook Air](../README.md#m4-benchmarks). A [separate control run](../bench/results/count-controls.csv) checked eleven other scripts. Each shell ran once to warm up, followed by five interleaved rounds with a fresh process per script. Ratios use unrounded median times.
+The [progress runs](https://github.com/JudeMurphy/JBash/blob/4fe43494e6b2a87b99b2eec9062a7e7fa8c65570/bench/results/counts.csv) compared the universal binary with [control build 54399af](https://github.com/JudeMurphy/JBash/tree/54399afbccc5e7400f305a55cfff255889cc3e2c) and GNU Bash 5.3.20 on the [M4 MacBook Air](benchmarks.md#m4-benchmarks). A [separate control run](../bench/results/count-controls.csv) checked eleven other scripts. Each shell ran once to warm up, followed by five interleaved rounds with a fresh process per script. Ratios use unrounded median times.
 
 | Workload | JBash ms | Control ms | Speedup |
 | --- | ---: | ---: | ---: |

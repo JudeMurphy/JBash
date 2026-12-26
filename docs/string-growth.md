@@ -1,8 +1,8 @@
 # Growing strings in JBash
 
-This is the [string growth experiment](https://github.com/JudeMurphy/JBash/tree/5c505027962a0b9c0c9240e1502bb88bd6b66bff) on build `5c50502`. See the [README](../README.md#m4-benchmarks) for current measurements.
+This is the [string growth experiment](https://github.com/JudeMurphy/JBash/tree/5c505027962a0b9c0c9240e1502bb88bd6b66bff) on build `5c50502`. See the [README](benchmarks.md#m4-benchmarks) for current measurements.
 
-On December 25, 2026, the M4 MacBook Air described in the [README](../README.md#m4-benchmarks) ran both universal releases natively. The [paired results](../bench/results/growth.csv) contain seven interleaved trials per build after a byte-for-byte preflight and a warm-up. The `compare` rows use the JBash release from before this change ([3b8d610](https://github.com/JudeMurphy/JBash/tree/3b8d610f4136c5ba04a2e44e93536b910e2c8678)). Times include startup and writing the final result to `/dev/null`.
+On December 25, 2026, the M4 MacBook Air described in the [README](benchmarks.md#m4-benchmarks) ran both universal releases natively. The [paired results](../bench/results/growth.csv) contain seven interleaved trials per build after a byte-for-byte preflight and a warm-up. The `compare` rows use the JBash release from before this change ([3b8d610](https://github.com/JudeMurphy/JBash/tree/3b8d610f4136c5ba04a2e44e93536b910e2c8678)). Times include startup and writing the final result to `/dev/null`.
 
 ## What changed
 

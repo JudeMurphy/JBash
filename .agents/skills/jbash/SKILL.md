@@ -81,7 +81,7 @@ jbash -o pipefail -c '
 
 Supported candidates include `find -name` into `sort` with optional `head`, `find` or `cat` into `wc -l`, and literal `grep` into `head` or `wc -l`. Use simple words and double-quoted scalar operands. Physical walks include hidden and ignored paths. Use `-print0` with a NUL-aware consumer for arbitrary names. A newline count can overcount paths containing newlines.
 
-JBash checks that the commands resolve to supported macOS tools at runtime, including inside loops. Unsupported pipelines run normally, including their side effects. File reads above 8 MiB, custom commands, traps, tracing and in-pipeline redirections can prevent fusion. See [exact limits](https://github.com/JudeMurphy/JBash#fuse-read-only-pipelines).
+JBash checks that the commands resolve to supported macOS tools at runtime, including inside loops. Unsupported pipelines run normally, including their side effects. File reads above 8 MiB, custom commands, traps, tracing and in-pipeline redirections can prevent fusion. See [exact limits](https://github.com/JudeMurphy/JBash/blob/main/docs/guide.md#fuse-read-only-pipelines).
 
 Save `$?` and `PIPESTATUS` in one assignment immediately after a pipeline. With `pipefail`, a grep miss can print a zero count and return 1. A missing input can also print zero while grep returns 2. Keep stderr and the exit status. With `errexit`, place expected failures in a conditional so execution can reach the status check. Check for partial effects before any retry.
 

@@ -1,6 +1,6 @@
 # Extracting fields from fixed-width records
 
-This experiment used [build fc694ec](https://github.com/JudeMurphy/JBash/tree/fc694ec421fcb4bfd703ec249dbe6387b4ed3da5). See [current measurements](../README.md#reading-fixed-width-records).
+This experiment used [build fc694ec](https://github.com/JudeMurphy/JBash/tree/fc694ec421fcb4bfd703ec249dbe6387b4ed3da5). See [current measurements](benchmarks.md#reading-fixed-width-records).
 
 The [Rust benchmark](../bench/cases.rs) creates an ASCII manifest of 512-byte records. Each starts with an eight-digit identifier followed by a path, spaces and a newline. The shell reads the manifest once. Each argument after the path gives the offset of a record. The script prints one ID per line.
 
@@ -22,7 +22,7 @@ Unicode slicing, indirect references, arrays, substitutions, expressions with si
 
 ## Paired results
 
-The [raw data](../bench/results/records.csv) comes from the M4 MacBook Air described in the [README](../README.md#m4-benchmarks), December 25, 2026. Both binaries are universal releases running on Apple Silicon. Each row uses five shuffled, interleaved rounds after preflight and one warm-up, including process startup. The `compare` control is [5c50502](https://github.com/JudeMurphy/JBash/tree/5c505027962a0b9c0c9240e1502bb88bd6b66bff). Ratios divide the control median by the JBash median before rounding.
+The [raw data](../bench/results/records.csv) comes from the M4 MacBook Air described in the [README](benchmarks.md#m4-benchmarks), December 25, 2026. Both binaries are universal releases running on Apple Silicon. Each row uses five shuffled, interleaved rounds after preflight and one warm-up, including process startup. The `compare` control is [5c50502](https://github.com/JudeMurphy/JBash/tree/5c505027962a0b9c0c9240e1502bb88bd6b66bff). Ratios divide the control median by the JBash median before rounding.
 
 | Records or control | Control ms | JBash ms | Speedup |
 | --- | ---: | ---: | ---: |

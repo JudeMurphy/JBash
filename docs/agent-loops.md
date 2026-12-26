@@ -2,7 +2,7 @@
 
 The [runner](../examples/bench.rs) compared the universal JBash build with [28d480e](https://github.com/JudeMurphy/JBash/tree/28d480eede5c09a4e5e41b3b747917680d16ace0) and five other shells on December 25, 2026. The 10-core Apple M4 MacBook Air ran macOS 26.6.2 (25G83) with 24 GiB of RAM. Rust 1.100.0 built both universal binaries. The ARM64 slices ran natively. Intel execution remains unverified.
 
-[All seven executables](../bench/results/agent-loops.csv) ran in shuffled order at each width. The competing shells were macOS Bash 3.2.57, GNU Bash 5.3.20, Zsh 5.9, system Dash and Ksh 93u+ 2012-08-01. The [README](../README.md#checking-paths-in-a-loop) compares median time per process against each Bash and the fastest competitor.
+[All seven executables](../bench/results/agent-loops.csv) ran in shuffled order at each width. The competing shells were macOS Bash 3.2.57, GNU Bash 5.3.20, Zsh 5.9, system Dash and Ksh 93u+ 2012-08-01. The [README](benchmarks.md#checking-paths-in-a-loop) compares median time per process against each Bash and the fastest competitor.
 
 ## Workloads
 
@@ -128,7 +128,7 @@ Latency speedup divides the control median by the JBash median. The throughput r
 
 ## Reproduce the paired comparison
 
-Use the [universal build instructions](../README.md#quick-start) in this checkout and in a separate checkout of [28d480e](https://github.com/JudeMurphy/JBash/tree/28d480eede5c09a4e5e41b3b747917680d16ace0). Set `CONTROL` to the absolute path of the second checkout’s `target/universal/jbash`. Provide a trusted GNU Bash 5.3.20 binary at `target/oracle/bash53`. Run from the current checkout.
+Use the [universal build instructions](guide.md#quick-start) in this checkout and in a separate checkout of [28d480e](https://github.com/JudeMurphy/JBash/tree/28d480eede5c09a4e5e41b3b747917680d16ace0). Set `CONTROL` to the absolute path of the second checkout’s `target/universal/jbash`. Provide a trusted GNU Bash 5.3.20 binary at `target/oracle/bash53`. Run from the current checkout.
 
 The first two invocations produce the 48 combinations above. The others cover the rest of the README. Concatenate `loops.csv` and `loops-p.csv` under one header for [agent-loops.csv](../bench/results/agent-loops.csv). Collect the `jbash` and `compare` rows from all ten outputs under one header for [builtin-controls.csv](../bench/results/builtin-controls.csv). For workloads measured here with only two JBash builds, the README pairs these new timings with [separate competitor results](https://github.com/JudeMurphy/JBash/tree/28d480eede5c09a4e5e41b3b747917680d16ace0/bench/results) from the same Mac.
 

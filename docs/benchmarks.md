@@ -1,0 +1,444 @@
+> Archived measurements and build notes. See the [latest comparison](../README.md) for current results.
+
+<h1 align="center">
+  <img src="images/jbash.webp" width="100%" alt="JBash — Rust shell for macOS by Jude Murphy">
+</h1>
+
+<p align="center">
+  <a href="guide.md#quick-start">Install</a> ·
+  <a href="guide.md#fuse-read-only-pipelines">Pipelines</a> ·
+  <a href="guide.md#agent-skill">Agent skill</a> ·
+  <a href="#m4-benchmarks">Benchmarks</a>
+</p>
+
+**A Rust shell for Intel and Apple Silicon Macs.** [Keep one shell open](guide.md#keep-an-agent-shell-open) per coding agent, preserve state across commands, and run supported read-only pipelines in the shell process.
+
+![18.65× vs GNU Bash. 16 files  ·  30 sessions  ·  JBash --fuse. macOS Bash 17.37× for counts and 2.34× for the agent script. GNU Bash 18.65× for counts and 2.81× for the agent script. Zsh 17.68× for counts and 2.34× for the agent script. Dash 16.20× for counts and 1.94× for the agent script. Ksh 17.11× for counts and 2.09× for the agent script. Bars show the count loop. Each ratio divides the shell’s time by JBash time.](images/compare.svg)
+
+With [`--fuse`](guide.md#fuse-read-only-pipelines), JBash posted the **lowest median time in [all 16 pipeline tests](#pipeline-fusion-at-1-to-30-sessions)** against five shells. The closest result was 1.02× against Dash. Dash led every [persistent file check](#persistent-agent-throughput).
+
+<details>
+<summary><strong>Compare scripts, globbing and repeated searches</strong></summary>
+
+| M4 MacBook Air | JBash median | Relative speed |
+| --- | ---: | --- |
+| [List 4,096 files with a glob](#listing-files) | **5.26 ms** | 1.25× macOS Bash · 36.87× GNU Bash · 0.58× Dash |
+| [Format 4,096 pairs of paths](#batching-paths) | **17.57 ms** | 174.46× GNU Bash |
+| [128 literal queries on 32,768 log lines](#single-session) | **8.04 ms** | 89.56× GNU Bash · 24.77× Ksh |
+| [Count matches across 16 files, 30 sessions, `--fuse`](#pipeline-fusion-at-1-to-30-sessions) | **15.40 ms** | 17.37× macOS Bash · 18.65× GNU Bash · 16.20× Dash |
+| [Run the agent script, 30 sessions, `--fuse`](#pipeline-fusion-at-1-to-30-sessions) | **24.94 ms** | 2.34× macOS Bash · 2.81× GNU Bash · 1.94× Dash |
+
+The opening chart uses [nine shuffled batches](../bench/results/fusion.csv) of 30 sessions per shell. Median times include startup. The count loop ran `grep -F 'fn ' "$f" | wc -l` for each of 16 files. The agent script checked a file, searched for a symbol, extracted source, listed a directory and counted lines. Bars show the count loop. Both columns compare each shell’s median with JBash running the same script.
+
+The glob, search and agent tests shuffled the order of the shells each round. The array comparison uses separate runs on the same M4. [See the build details and commands](#how-to-reproduce).
+
+</details>
+
+**Experimental.** Try it alongside Bash. Check [tested features](guide.md#what-runs-today) and [known differences](compatibility.md) before relying on it for a script.
+
+## M4 benchmarks
+
+The universal JBash binary ran natively on a 10-core M4 MacBook Air with 24 GiB of memory and macOS 26.6.2 (25G83) on December 25, 2026. The competing shells were macOS Bash 3.2.57, GNU Bash 5.3.20, Zsh 5.9, system Dash and Ksh 93u+ 2012-08-01.
+
+Times are medians in milliseconds, including process startup. Each speedup divides the named shell’s time by JBash’s time for the same task. Below 1× means the named shell finished first.
+
+### Persistent agent throughput
+
+![JBash at 100 agents. 11.99× vs fresh JBash. JBash session 25,534 per second, macOS Bash session 25,433 per second, Dash session 58,013 per second, Fresh JBash 2,129 per second.](images/scale.svg)
+
+Each agent checked four project files and printed their basenames 16 times, waiting for each response. The table gives completed requests per second, including shell startup and teardown. Persistent JBash uses JSON frames with separate output, status and diagnostics. Persistent macOS Bash and Dash stream the same script through `-s` with fixed, known output lengths. Dash led at every concurrency level.
+
+| Agents | JBash `--session` | JBash `-c` | Reuse gain | Persistent macOS Bash | Persistent Dash |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 4,438 | 404 | 10.98× | 5,474 | 11,578 |
+| 8 | 21,966 | 2,072 | 10.60× | 21,585 | 44,944 |
+| 16 | 21,122 | 2,234 | 9.45× | 23,090 | 52,842 |
+| 30 | 26,137 | 2,240 | 11.67× | 25,278 | 59,005 |
+| 100 | 25,534 | 2,129 | 11.99× | 25,433 | 58,013 |
+
+At 30 agents, the median first JBash response took 11.03 ms and subsequent p95 was 0.80 ms. For separate one-line reads of `src/main.rs`, JBash with JCore reached 25,343 requests/s. A fresh `jutils-agent` per request reached 3,795/s and a persistent one reached 42,861/s. Prefer the dedicated worker for read-only workloads.
+
+The [100-agent stress test](session.md#stream-integrity-and-memory) checked 2,000 replies and 4,000 external commands under a 64-descriptor limit per shell. A separate 32-job output test used **12.66 MiB** median peak RSS with a byte-identical response, down **66.4%** with bounded serialization.
+
+[Full data with CPU and peak RSS](../bench/results/sessions.csv) · [Reproduction and methodology](session.md#verification). These are local command rates on the M4. They exclude model and network latency. The other tables measure separate workloads with fresh processes.
+
+### Pipeline fusion at 1 to 30 sessions
+
+![1 session. First 20 paths 1.02× vs Dash. File counts 6.73× vs Dash. Filter by count 6.90× vs Dash. Agent script 1.20× vs Dash. 8 sessions. First 20 paths 1.51× vs Dash. File counts 11.64× vs Dash. Filter by count 10.87× vs Dash. Agent script 1.63× vs Dash. 16 sessions. First 20 paths 1.37× vs Dash. File counts 14.15× vs Dash. Filter by count 12.93× vs Dash. Agent script 1.87× vs Dash. 30 sessions. First 20 paths 1.63× vs Dash. File counts 16.20× vs Dash. Filter by count 13.99× vs Dash. Agent script 1.94× vs Dash. The closest result was 1.02× against Dash, within possible timing noise.](images/detail.svg)
+
+[Raw timings](../bench/results/fusion.csv) · [Task definitions](../bench/cases.rs) · [Defaults and limits](guide.md#fuse-read-only-pipelines)
+
+The same universal binary ran with and without `--fuse`. Each batch also included the previous JBash binary and all five competing shells. The table reports the fused run. Relative speeds compare median process time at the same concurrency. **Best rival** uses the lowest median among the five other shells. The CPU column is median user plus system time returned by `wait4`. Peak memory is maximum per-process RSS, excluding the rest of the process tree.
+
+<details>
+<summary><strong>Inspect all 16 medians, p95 latencies, CPU times and memory measurements</strong></summary>
+
+| Task | Sessions | Median ms | p95 ms | CPU ms | MiB | Scripts/s | vs default | vs macOS Bash | vs best rival |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Find first 20 paths | 1 | 3.38 | 3.80 | 2.14 | 3.94 | 296.0 | 1.48× | 1.44× | Dash 1.02× |
+| Count per file | 1 | 3.76 | 4.29 | 2.24 | 4.03 | 266.3 | 6.15× | 7.44× | Dash 6.73× |
+| Select by count | 1 | 4.28 | 4.52 | 2.87 | 5.06 | 233.6 | 5.49× | 7.59× | Dash 6.90× |
+| Agent script | 1 | 5.05 | 5.79 | 3.46 | 4.34 | 198.2 | 1.46× | 1.58× | Dash 1.20× |
+| Find first 20 paths | 8 | 6.54 | 7.11 | 4.42 | 3.97 | 1173.4 | 1.70× | 1.75× | Dash 1.51× |
+| Count per file | 8 | 5.69 | 8.10 | 3.72 | 4.06 | 1315.7 | 9.66× | 12.19× | Dash 11.64× |
+| Select by count | 8 | 6.69 | 7.36 | 4.91 | 5.11 | 1145.0 | 8.24× | 12.00× | Dash 10.87× |
+| Agent script | 8 | 8.09 | 9.26 | 5.89 | 4.38 | 910.5 | 1.72× | 1.97× | Dash 1.63× |
+| Find first 20 paths | 16 | 13.24 | 14.17 | 6.21 | 3.98 | 1146.3 | 1.56× | 1.65× | Dash 1.37× |
+| Count per file | 16 | 9.30 | 11.81 | 4.00 | 4.06 | 1443.6 | 11.61× | 15.58× | Dash 14.15× |
+| Select by count | 16 | 11.83 | 13.19 | 5.26 | 5.11 | 1259.0 | 9.43× | 14.18× | Dash 12.93× |
+| Agent script | 16 | 13.60 | 15.03 | 6.36 | 4.38 | 1065.9 | 1.82× | 2.21× | Dash 1.87× |
+| Find first 20 paths | 30 | 21.23 | 24.75 | 6.18 | 3.98 | 1252.6 | 1.75× | 1.89× | Dash 1.63× |
+| Count per file | 30 | 15.40 | 17.77 | 4.18 | 4.06 | 1673.8 | 13.21× | 17.37× | Dash 16.20× |
+| Select by count | 30 | 20.55 | 22.42 | 5.37 | 5.11 | 1349.0 | 10.42× | 15.66× | Dash 13.99× |
+| Agent script | 30 | 24.94 | 33.53 | 6.64 | 4.38 | 1072.8 | 1.89× | 2.34× | Dash 1.94× |
+
+</details>
+
+At 30 sessions, the fused count loop completed **1,674 scripts/s**. Dash completed **117/s**. The mixed agent script reached **1,073 scripts/s** in JBash with fusion and **573/s** in Dash. The one-session file listing was close, with only a 2% median latency difference between JBash with fusion and Dash. Across all 16 comparisons, median times for default JBash ranged from 2.1% lower to 3.2% higher than the control. Small differences can reflect scheduling noise.
+
+1. **Find first 20 paths** walks 1,024 files in 16 directories, sorts the 128 Rust paths and prints the first 20.
+2. **Count per file** loops over 16 files, each with 128 function lines and 128 comments. Each iteration runs `grep -F 'fn ' "$f" | wc -l`.
+3. **Select by count** captures each count with `$(…)`, checks it with `[ ]` and prints matching paths.
+4. **Agent script** runs the existing file check, numbered search, excerpt, directory listing and line count. Standalone `sed` and `wc` still launch normally.
+
+<details>
+<summary>Reproduce pipeline fusion results</summary>
+
+Build the universal binary here and in a separate checkout of [7840964](https://github.com/JudeMurphy/JBash/tree/78409646cb021a5b5eac8cc8dcf08adb2e9b8150). Set `CONTROL` to that checkout’s absolute `target/universal/jbash` path. Provide GNU Bash 5.3.20 at `target/oracle/bash53`. The runner verifies output, diagnostics and status first. It warms each executable once, then shuffles the eight entries for each batch. The `fused`, `jbash` and `compare` rows refer to the opt-in, default and control runs respectively.
+
+```sh
+cargo build --release --locked --example bench
+mkdir -p target/fusion
+export JBASH=target/universal/jbash
+runner=target/release/examples/bench
+"$runner" --compare "$CONTROL" --shells fused jbash compare mac-bash gnu-bash zsh dash ksh \
+  --sessions 1 --repeats 13 --cases find-head count-loop check-loop agent > target/fusion/one.csv
+"$runner" --compare "$CONTROL" --shells fused jbash compare mac-bash gnu-bash zsh dash ksh \
+  --sessions 8 16 30 --repeats 9 --cases find-head count-loop check-loop agent > target/fusion/many.csv
+{ cat target/fusion/one.csv; tail -n +2 target/fusion/many.csv; } > target/fusion/results.csv
+```
+
+</details>
+
+### Single session
+
+The remaining sections show ordinary JBash runs without fusion, measured separately on the same Mac with [the original benchmark build](https://github.com/JudeMurphy/JBash/tree/78409646cb021a5b5eac8cc8dcf08adb2e9b8150). See the [new controls](../bench/results/fusion.csv) for the default and opt-in modes measured together.
+
+For 128 searches across 32,768 log lines, JBash took **8.04 ms**. Ksh, the fastest competitor, took **199.11 ms**. Printing one literal took 0.92 ms in Dash and 1.62 ms in JBash. The chart shows all five competitors. The single-session and parallel tables use the fastest competitor for each workload and session count.
+
+![JBash on Apple M4. The mixed file test took 5.24 ms against 6.31 ms for macOS Bash. For 128 searches across 32,768 log lines, the ratios were macOS Bash 69.11×, GNU Bash 89.56×, Zsh 97.99×, Dash 98.13×, Ksh 24.77×. Listing 4,096 visible files with a shell glob took JBash 5.26 ms and GNU Bash 193.89 ms, a 36.87× speedup. At 30 sessions the 16-file count loop took 15.40 ms with --fuse, 17.37× faster than macOS Bash, 18.65× faster than GNU Bash and 16.20× faster than Dash.](images/shells.svg)
+
+<details>
+<summary>31 single-session workloads</summary>
+
+| Workload | JBash ms | Fastest rival ms | vs rival |
+| --- | ---: | ---: | ---: |
+| New home, no-op | 1.68 | Dash 0.97 | 0.58× |
+| Warm no-op | 1.65 | Dash 0.94 | 0.57× |
+| Print ready | 1.62 | Dash 0.92 | 0.57× |
+| 100 loop iterations | 2.74 | Dash 1.14 | 0.42× |
+| Syntax check | 2.18 | Dash 1.04 | 0.48× |
+| 48 paired expansions | 2.84 | Dash 1.04 | 0.36× |
+| 128 literal paths | 2.59 | Dash 0.99 | 0.38× |
+| Three-stage pipeline | 4.13 | Dash 2.61 | 0.63× |
+| Five external commands | 7.17 | Dash 6.31 | 0.88× |
+| Run large script | 3.46 | Dash 1.41 | 0.41× |
+| Agent script | 7.03 | Dash 5.90 | 0.84× |
+| 32 paths | 3.82 | Dash 2.88 | 0.75× |
+| 512 paths | 6.45 | Dash 34.78 | **5.40×** |
+| 1,024 paths | 8.70 | Dash 114.29 | **13.14×** |
+| 128 log lines | 3.93 | Ksh 3.67 | 0.93× |
+| 1,024 log lines | 4.28 | Ksh 9.43 | 2.20× |
+| 4,096 log lines | 4.71 | Ksh 28.88 | **6.14×** |
+| Print 128 arguments | 1.69 | Dash 0.99 | 0.59× |
+| Print 4,096 arguments | 2.04 | Dash 1.84 | 0.90× |
+| Print 8,192 arguments | 2.35 | Ksh 2.74 | 1.17× |
+| 1,024 calls to printf | 3.67 | Ksh 1.88 | 0.51× |
+| Build 128 paths | 2.56 | Dash 1.10 | 0.43× |
+| Build 2,048 paths | 5.19 | Ksh 2.09 | 0.40× |
+| Format 64 pairs | 1.65 | Dash 0.95 | 0.57× |
+| Format 1,024 pairs | 1.79 | Dash 1.25 | 0.70× |
+| Format 4,096 pairs | 2.32 | Dash 2.19 | 0.94× |
+| Filter 128 paths | 2.61 | Dash 1.10 | 0.42× |
+| Filter 2,048 paths | 5.14 | Ksh 2.72 | 0.53× |
+| Filter 8,192 paths | 12.49 | Ksh 7.28 | 0.58× |
+| 1,024 file tests | 5.48 | Ksh 2.21 | 0.40× |
+| 32,768 log lines | 8.04 | Ksh 199.11 | **24.77×** |
+
+</details>
+
+### Checking paths in a loop
+
+Run this in the JBash checkout after building the universal binary. The shell changes directories once for the whole list, then prints `src/main.rs` and `src/printf.rs`. The missing file, empty argument and directory are skipped.
+
+```sh
+target/universal/jbash -c '
+  root=src
+  cd "$root" || exit 1
+  for file in "$@"; do
+    if test -n "$file" && [ -f "$file" ]; then
+      printf "%s/%s\n" "$root" "$file"
+    fi
+  done
+  cd .. && test -f src/main.rs
+' inspect main.rs "missing file.rs" "" . printf.rs
+```
+
+The [mixed benchmark script](../bench/cases.rs) enters `src`, checks 1,024 arguments with `test -n`, applies `[ -f ]` to the 768 nonempty ones, prints 256 matching paths, then returns to the parent directory. The input repeats a regular file, a missing file with a space in its name, an empty argument and a directory.
+
+With 30 concurrent sessions, JBash completed **421.66 scripts/s**, with a per-process p95 of **72.50 ms**. Dash completed **1,007.18 scripts/s**. These results include process startup and exclude terminal rendering.
+
+| One session | JBash ms | vs macOS Bash | vs GNU Bash | Fastest rival ms | vs rival |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Run `:` 1,024 times | 3.09 | 1.11× | 1.69× | Ksh 1.35 | 0.44× |
+| Echo 1,024 paths with spaces | 3.60 | 1.22× | 1.68× | Ksh 1.52 | 0.42× |
+| Call `printf` 1,024 times | 3.67 | 1.25× | 1.74× | Ksh 1.88 | 0.51× |
+| Test 1,024 strings with `-n` | 3.27 | 1.41× | 1.78× | Ksh 1.50 | 0.46× |
+| Enter `src` and return 128 times | 3.15 | 1.12× | 1.84× | Dash 1.60 | 0.51× |
+| Check 1,024 paths with `-f` | 5.48 | 1.10× | 1.40× | Ksh 2.21 | 0.40× |
+| Check and print paths in `src` | 5.24 | 1.20× | 1.41× | Ksh 2.14 | 0.41× |
+| Expand 2,048 paths | 5.19 | 1.52× | 1.59× | Ksh 2.09 | 0.40× |
+| Run five external commands | 7.17 | 1.06× | 1.44× | Dash 6.31 | 0.88× |
+| Run the agent script | 7.03 | 1.06× | 1.42× | Dash 5.90 | 0.84× |
+| Run `echo ready` | 1.62 | 1.00× | 2.43× | Dash 0.92 | 0.57× |
+| Print 128 paths with double quotes | 1.60 | 1.15× | 2.51× | Dash 0.94 | 0.59× |
+
+[All 48 workload and concurrency combinations](agent-loops.md) · [Data for seven executables](../bench/results/agent-loops.csv)
+
+### Parallel sessions
+
+Each session runs a fresh process. The [agent script](../bench/cases.rs) searches and reads a generated source file, lists Rust paths, sorts them and counts lines. The benchmark measures shell commands without a live agent. See the [per-shell results](../bench/results/parallel.csv).
+
+With fusion off, JBash and Dash were within 1% on median latency for the agent script at 30 sessions. See the [fusion measurements](#pipeline-fusion-at-1-to-30-sessions) for the same script with eligible pipelines executed by the shell. Dash completed 614.89 scripts/s and JBash completed 606.35. With 1,024 calls to `printf` per script, JBash handled 920.05 scripts/s, macOS Bash 926.32, GNU Bash 748.30 and Ksh 2,876.70. [Full results](agent-loops.md#completed-scripts-per-second).
+
+The first three numeric columns show median time per JBash process. Each ratio uses the same number of concurrent sessions for both shells.
+
+| Task | 8 sessions (ms) | 16 (ms) | 30 (ms) | vs rival at 8 | 16 | 30 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Warm no-op | 2.46 | 4.28 | 6.83 | 0.64× | 0.64× | 0.64× |
+| Print ready | 2.44 | 4.34 | 7.26 | 0.66× | 0.63× | 0.59× |
+| Print 128 arguments | 2.45 | 4.17 | 6.98 | 0.67× | 0.67× | 0.65× |
+| Print 8,192 arguments | 3.29 | 5.42 | 9.78 | 1.26× | 1.19× | 1.10× |
+| Format 1,024 pairs | 2.63 | 4.69 | 8.20 | 0.79× | 0.72× | 0.66× |
+| Format 4,096 pairs | 3.20 | 5.14 | 9.50 | 1.01× | 1.01× | 0.92× |
+| Agent script | 12.70 | 24.92 | 44.89 | 0.97× | 1.00× | 1.01× |
+| Filter 2,048 paths | 10.64 | 18.46 | 33.68 | 0.37× | 0.34× | 0.37× |
+
+### Listing files
+
+From the JBash checkout, list the Rust files directly inside `src`. Replace the final `src` with a quoted directory path to inspect another folder.
+
+```sh
+target/release/jbash -c '
+  shopt -s nullglob
+  for file in "$1"/*.rs; do
+    if [ -f "$file" ]; then printf "%s\n" "$file"; fi
+  done
+' inspect src
+```
+
+Quoting `"$1"` preserves spaces in the directory name. Leaving `*.rs` outside the quotes lets JBash expand it. With `nullglob`, an unmatched pattern produces no iterations. The `-f` test accepts symlinks to regular files.
+
+For a known layout, try `"$1"/pkg-*/src/*.rs`. For recursive discovery, use `rg --files -g '*.rs'` to respect ignore rules or [JUtils find](https://github.com/JudeMurphy/JUtils/blob/main/docs/guide.md#inspect-a-checkout) to include hidden and ignored files without following symlinks.
+
+At 30 sessions, JBash completed **603.54 listings/s** with a **60.83 ms p95** per process. Dash completed **691.08 listings/s**. The [parallel results](../bench/results/glob-parallel.csv) include throughput and memory. The table compares median time per process.
+
+| Workload | JBash ms | vs macOS Bash | vs GNU Bash | Fastest rival ms | vs rival |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 128 files, `*.rs` | 2.63 | 0.82× | 4.25× | Dash 1.16 | 0.44× |
+| 4,096 files, `*.rs` | 4.02 | 1.06× | 47.33× | Dash 2.81 | 0.70× |
+| 4,096 files, all | 5.26 | 1.25× | 36.87× | Dash 3.03 | 0.58× |
+| 4,096 files, bracket pattern | 4.36 | 0.87× | 39.33× | Dash 2.71 | 0.62× |
+| 4,096 files, `*.rs` then `-f` | 7.48 | 1.01× | 23.52× | Ksh 4.26 | 0.57× |
+| 64 packages | 3.51 | 0.78× | 9.04× | Dash 1.85 | 0.53× |
+| 512 packages | 11.54 | 0.89× | 19.37× | Dash 7.89 | 0.68× |
+| 4,096 files, 8 sessions | 14.93 | 2.41× | 50.11× | Dash 11.63 | 0.78× |
+| 4,096 files, 16 sessions | 26.14 | 2.38× | 53.45× | Dash 21.78 | 0.83× |
+| 4,096 files, 30 sessions | 47.84 | 2.36× | 54.69× | Dash 39.86 | 0.83× |
+
+The [single-session tests](../bench/results/globs.csv) use the same five competitors. A quarter of the visible files end in `.rs`. Each package contains eight visible files. Each source directory includes a hidden Rust file. See the [benchmark scripts](glob-traversal.md) and [GNU Bash differences](compatibility.md) for `failglob` diagnostics, multibyte `?` matches and locale-specific sorting.
+
+### Batching paths
+
+The 8,192-argument benchmark slices an array two entries at a time and prints 4,096 colon-separated pairs. It measures argument handling and formatting. The shell never opens the named files.
+
+```sh
+target/release/jbash -c '
+  files=("$@")
+  for ((i=0; i<${#files[@]}; i+=2)); do
+    printf "%s:%s\n" "${files[@]:i:2}"
+  done
+' pairs "src/my file.rs" "out/my file.rs" src/lib.rs out/lib.rs
+```
+
+The quoted slice copies only the requested items and preserves spaces. The example prints two lines.
+
+```text
+src/my file.rs:out/my file.rs
+src/lib.rs:out/lib.rs
+```
+
+The other benchmarks slice positional arguments, format 16 paths at a time or join each pair with `IFS=:`.
+
+| Workload | JBash ms | GNU Bash ms | vs GNU Bash |
+| --- | ---: | ---: | ---: |
+| 128 paths | 2.87 | 4.99 | 1.74× |
+| 1,024 paths | 4.57 | 53.63 | 11.75× |
+| 4,096 paths | 10.05 | 781.56 | 77.74× |
+| 8,192 paths | 17.57 | 3,065.93 | 174.46× |
+| Positional, 4,096 paths | 9.74 | 1,196.71 | 122.88× |
+| 16 at a time, 4,096 paths | 4.33 | 106.42 | 24.58× |
+| Joined, 4,096 paths | 10.62 | 631.38 | 59.44× |
+
+Each shell ran once to warm up and five times in separate runs. At 16,384 paths, JBash took **32.17 ms**. An earlier GNU Bash run exceeded the 10-second preflight deadline at that size, so the GNU Bash comparison is unmeasured. See the [seven matched comparisons](../bench/results/batches.csv) and [batching script](array-batching.md).
+
+### Reporting progress
+
+For each source path, the script prints its position, the total file count and the path. The interpreter appends words directly to the argument list, avoiding temporary vectors for literals and simple quoted variables on every iteration. JBash reads `${#files[@]}` directly from the array. Three variations count a growing queue, track distinct paths with an associative array or count positional arguments.
+
+| Workload | JBash ms | GNU Bash ms | vs GNU Bash |
+| --- | ---: | ---: | ---: |
+| 128 paths | 3.08 | 5.08 | 1.65× |
+| 1,024 paths | 5.64 | 8.30 | 1.47× |
+| 4,096 paths | 14.87 | 20.03 | 1.35× |
+| 8,192 paths | 26.71 | 35.77 | 1.34× |
+| 12,288 paths | 37.51 | 50.80 | 1.35× |
+| Growing queue, 4,096 paths | 16.62 | 22.21 | 1.34× |
+| Distinct count, 4,096 paths | 16.84 | 20.95 | 1.24× |
+| Argument count, 4,096 paths | 14.12 | 17.74 | 1.26× |
+
+The [eight workloads](../bench/results/counts.csv) used one warm-up and 13 interleaved rounds per shell. The runner verified all output bytes before timing. See [how JBash counts paths](array-counts.md).
+
+### Trimming build output
+
+The script reads a build log, removes a diagnostics block with `${report#BEGIN_DIAGNOSTICS*END_DIAGNOSTICS}` and prints the remaining status. JBash [searches the markers in order](../vendor/brush-core/src/patterns.rs). The suffix case puts the status first. The two-star case also checks for an intermediate summary marker.
+
+| Workload | JBash ms | GNU Bash ms | vs GNU Bash |
+| --- | ---: | ---: | ---: |
+| Prefix, 64 rows | 2.54 | 5.76 | 2.26× |
+| Prefix, 512 rows | 2.47 | 106.50 | 43.17× |
+| Prefix, 1,024 rows | 2.48 | 401.05 | 161.92× |
+| Prefix, 2,048 rows | 2.51 | 1,420.45 | 564.84× |
+| Suffix, 1,024 rows | 2.50 | 12.92 | 5.17× |
+| Two stars, 1,024 rows | 2.43 | 306.41 | 126.12× |
+
+The [six comparisons](../bench/results/trim.csv) used one warm-up and five measured runs per shell. In a [separate control run](../bench/results/builtin-controls.csv), JBash processed 4,096 rows in **2.55 ms**.
+
+### Reading fixed-width records
+
+JBash read an 8 MiB manifest and printed all 16,384 IDs in **36.93 ms**. Each iteration copies the eight requested bytes from a 512-byte ASCII record. The optional check compares the record offset with `${#data}` before each read. JBash counts bytes for scalar lengths. [GNU Bash can count characters instead](compatibility.md) in UTF-8 locales.
+
+| Records | JBash ms | GNU Bash ms | vs GNU Bash |
+| --- | ---: | ---: | ---: |
+| 128 | 2.94 | 20.28 | 6.89× |
+| 1,024 | 4.59 | 981.40 | 213.65× |
+| 1,024 with length check | 5.95 | 989.53 | 166.36× |
+
+Each shell ran five times after one warm-up, using the same inputs in separate runs. An earlier GNU Bash run exceeded the 10-second preflight deadline at 4,096 records. See [the workload design](records.md) and [matched GNU Bash data](../bench/results/records-gnu.csv).
+
+### Building reports and searching logs
+
+JBash grows ordinary strings in place for repeated assignments like `report="$report$part"`. In a separate five-run check, building an 8 MiB report took **10.10 ms** with a peak of **39.16 MiB**. An earlier GNU Bash test with a 4 MiB string exceeded the 10-second preflight deadline. The table reports matched results through 1 MiB.
+
+| Workload | JBash ms | GNU Bash ms | vs GNU Bash |
+| --- | ---: | ---: | ---: |
+| Build 128 KiB in a string | 2.61 | 41.38 | 15.85× |
+| Build 1 MiB in a string | 3.46 | 2,235.08 | 645.14× |
+| Search 4,096 lines with `[[ ]]` | 4.07 | 66.40 | 16.31× |
+| Search 32,768 lines with `[[ ]]` | 6.64 | 504.11 | 75.92× |
+
+The array version appends 1 KiB chunks to a single element, then prints the entire report. [JBash reuses the string’s capacity](../vendor/brush-core/src/variables.rs). The 8 MiB associative array case used **40.06 MiB** of peak resident memory.
+
+| Array | Output | JBash ms | GNU Bash ms | vs GNU Bash |
+| --- | ---: | ---: | ---: | ---: |
+| Indexed | 128 KiB | 2.84 | 6.96 | 2.45× |
+| Indexed | 1 MiB | 3.87 | 88.39 | 22.87× |
+| Indexed | 4 MiB | 7.66 | 1,373.63 | 179.34× |
+| Indexed | 8 MiB | 12.26 | 5,431.11 | 442.83× |
+| Associative | 128 KiB | 2.79 | 6.69 | 2.40× |
+| Associative | 1 MiB | 3.48 | 87.10 | 24.99× |
+| Associative | 4 MiB | 6.94 | 1,254.72 | 180.84× |
+| Associative | 8 MiB | 11.13 | 5,480.42 | 492.43× |
+
+Both tables compare JBash with GNU Bash 5.3.20 in one session. System Bash 3.2 lacks associative arrays. Each test checks output byte for byte, then performs one warm-up and five timed runs per size.
+
+[Single-session data](../bench/results/basics.csv) · [Parallel data](../bench/results/parallel.csv) · [Strings and searches](../bench/results/scalars.csv) · [Array data](../bench/results/assembly.csv)
+
+### How to reproduce
+
+When refreshing results, replace the headline timings, tables and chart together using only the current release and its matched competitors.
+
+The [Rust runner](../examples/bench.rs) launches each shell with `posix_spawn` and collects resource usage with `wait4`. The twelve [script and loop tests](../bench/results/agent-loops.csv) used all five competitors in shuffled order at 1, 8, 16 and 30 sessions. At one session we also interleaved competitors for all 31 [basic workloads](../bench/results/basics.csv), the all-files glob and the GNU Bash progress comparisons.
+
+The other comparisons pair fresh JBash results with [competitor measurements](https://github.com/JudeMurphy/JBash/tree/28d480eede5c09a4e5e41b3b747917680d16ace0/bench/results) taken separately on this M4 with the same inputs, sample counts and concurrency. Machine load can vary between runs. [Two-build controls](../bench/results/builtin-controls.csv) ran alongside the current universal build on every workload. The commands below measure all listed shells together.
+
+The runner checks output, diagnostics and exit status before timing and shuffles shell order each round with OS caches enabled. The portable benchmarks use one warm-up and 13 measured batches at one session or nine at higher concurrency. Fresh-home runs use five new home directories without a warm-up. CSVs include p95 latency, CPU time and peak RSS. A separate [CPU utilization run](../bench/results/resources.csv) covers 18 scripts across all six shells at each session count. The runner sums the wall time of nine batches and divides total child CPU seconds by that time to report average busy cores. For the mixed agent script, JBash used 0.91, 6.57, 7.44 and 7.75 cores on average at 1, 8, 16 and 30 sessions. These figures reflect the usage returned by `wait4` for the shell processes. They exclude the benchmark driver, time between batches and any descendant CPU time the OS did not charge to the shell.
+
+Each shell gets the same scripts and fixtures. The agent script checks, searches and reads source, enumerates paths, sorts and counts lines. The single-quoted argument tests call `printf '%s\n' "$@"` once. The loop calls it once per path. The build tests expand `"$root/$p.$ext"` inside a loop. Pair formatting uses `printf '%s:%s\n' "$@"` with two arguments per record. The filters use `case` to select Rust and Python source paths, then print each match. File tests check 1,024 existing and missing paths. Log searches make 128 literal queries per file with 64 hits and 64 misses. Timed output goes to `/dev/null`, so these numbers exclude terminal rendering.
+
+<details>
+<summary>Run the benchmarks</summary>
+
+Build the universal release above and provide a trusted GNU Bash 5.3.20 at `target/oracle/bash53`.
+
+```sh
+cargo build --locked --release --example bench
+export JBASH=target/universal/jbash
+target/release/examples/bench --resources \
+  --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 1 8 16 30 --repeats 9 \
+  --cases warm parse expand builtins literals pipeline echo-ready print-double \
+    noop-loop echo-loop print-loop test-loop cd-loop file-tests walk-loop paths-2048 \
+    external agent >target/resources.csv
+target/release/examples/bench \
+  --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 1 --repeats 13 \
+  --cases echo-ready print-double noop-loop echo-loop print-loop test-loop cd-loop \
+  file-tests walk-loop paths-2048 external agent >target/loops.csv
+target/release/examples/bench \
+  --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 8 16 30 --repeats 9 \
+  --cases echo-ready print-double noop-loop echo-loop print-loop test-loop cd-loop \
+  file-tests walk-loop paths-2048 external agent >target/loops-p.csv
+target/release/examples/bench \
+  --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 1 --repeats 13 \
+  --cases fresh-home warm warm-print builtins parse expand literals pipeline external large \
+  agent names-small names names-large log-small log-medium log print-128 print-4096 print-8192 print-loop \
+  paths-128 paths-2048 pairs-128 pairs-2048 pairs-8192 \
+  case-128 case-2048 case-8192 file-tests log-large >target/single.csv
+target/release/examples/bench \
+  --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 8 16 30 --repeats 9 \
+  --cases warm warm-print print-128 print-8192 pairs-2048 pairs-8192 agent case-2048 >target/parallel.csv
+target/release/examples/bench \
+  --shells jbash gnu-bash --sessions 1 --repeats 5 \
+  --cases append-indexed-128 append-indexed-1024 append-indexed-4096 append-indexed-8192 \
+  append-assoc-128 append-assoc-1024 append-assoc-4096 append-assoc-8192 >target/assembly.csv
+target/release/examples/bench \
+  --shells jbash gnu-bash --sessions 1 --repeats 5 \
+  --cases concat-128 concat-1024 test-log test-log-large >target/scalars.csv
+target/release/examples/bench \
+  --shells jbash gnu-bash --sessions 1 --repeats 5 \
+  --cases records-128 records-1024 bounds-1024 >target/records-gnu.csv
+target/release/examples/bench \
+  --shells jbash gnu-bash --sessions 1 --repeats 5 \
+  --cases trim-64 trim-512 trim-1024 trim-2048 trim-tail-1024 trim-multi-1024 >target/trim.csv
+target/release/examples/bench \
+  --shells jbash gnu-bash --sessions 1 --repeats 13 \
+  --cases progress-128 progress-1024 progress-4096 progress-8192 progress-12288 \
+  queue-4096 distinct-4096 argc-4096 >target/counts.csv
+target/release/examples/bench \
+  --shells jbash gnu-bash --sessions 1 --repeats 5 \
+  --cases batch-128 batch-1024 batch-4096 batch-8192 batch-args-4096 \
+  batch-wide-4096 batch-join-4096 >target/batches.csv
+target/release/examples/bench \
+  --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 1 --repeats 13 \
+  --cases glob-128 glob-4096 glob-all-4096 glob-class-4096 glob-files-4096 \
+  glob-tree-64 glob-tree-512 >target/globs.csv
+target/release/examples/bench \
+  --shells jbash mac-bash gnu-bash zsh dash ksh --sessions 8 16 30 --repeats 9 \
+  --cases glob-all-4096 >target/glob-parallel.csv
+target/release/examples/bench \
+  --shells jbash --sessions 1 --repeats 5 \
+  --cases batch-16384 trim-4096 records-16384 concat-8192 >target/large.csv
+```
+
+See the [benchmark notes](agent-loops.md#reproduce-the-paired-comparison) for the interleaved control run and the exact combination of shells and cases behind each CSV.
+
+</details>

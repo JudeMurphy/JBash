@@ -1,0 +1,246 @@
+# JBash guide
+
+Run commands from the repository root unless a section says otherwise.
+
+## Quick start
+
+The release targets macOS 11 or newer. Install the Xcode Command Line Tools and rustup. [Rust 1.100.0](../rust-toolchain.toml) is pinned. Both architectures built and passed signature checks. Runtime tests used an M4 on macOS 26.6.2. Intel, earlier macOS versions and other Apple Silicon chips remain untested.
+
+Keep [JUtils](https://github.com/JudeMurphy/JUtils) beside JBash for Cargo to build the shared `JUtils/reads` library. The resulting executable runs without that checkout.
+
+```sh
+git clone https://github.com/JudeMurphy/JUtils.git
+git clone https://github.com/JudeMurphy/JBash.git
+cd JBash
+cargo build --release --locked
+target/release/jbash --version
+
+# To build a single binary for both architectures
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./scripts/release.sh
+file target/universal/jbash
+```
+
+Extract filenames from an array, then pass a command through standard input.
+
+```sh
+target/release/jbash -c 'files=(src/main.rs src/cli.rs); printf "%s\n" "${files[@]##*/}"'
+# main.rs
+# cli.rs
+
+printf '%s\n' 'echo "$1"' | target/release/jbash -s -- hello
+# hello
+```
+
+Run a trusted script with `target/release/jbash path/to/script.sh arg1 arg2`. Use `-n` to check syntax without executing the script. Scripts launched directly still use the interpreter named in their shebang. You can also [link JBash into `~/.local/bin`](#optional-user-installation).
+
+### Keep an agent shell open
+
+Use `--session` when a trusted runner needs the same directory, functions or variables across several approved requests. At 30 agents, [reusing a shell](benchmarks.md#persistent-agent-throughput) handled **11.67×** as many four-file checks per second as launching JBash for each request.
+
+```sh
+target/universal/jbash --session --jobs 2 <<'JSON'
+{"id":1,"script":"cd src && export FILE=main.rs"}
+{"id":2,"script":"test -f \"$FILE\" && echo \"$FILE\""}
+{"id":3,"plan":[{"argv":["/bin/test","-f","main.rs"]},{"argv":["/bin/test","-f","cli.rs"]},{"argv":["/usr/bin/head","-n","1","main.rs"],"after":[0,1]}]}
+JSON
+```
+
+The first two jobs can run together. The third waits for both to succeed. Shell programs always run in order. Send each request and plan step as a JSON object. Positional arrays fail before execution. Check each result for `status`, `blocked_by`, errors and truncated output.
+
+Keep one private worker per task and project. Approve each operation and close the worker when permissions change. Commands have empty stdin. Use standalone execution for job control or complete large streams. See the [session protocol](session.md) for diagnostics, limits and shutdown.
+
+### Fuse read-only pipelines
+
+JBash automatically runs eligible noninteractive macOS reads and pipelines in the shell with captured output. Use `--no-fuse` when a runner requires separate processes for approval, sandboxing or auditing. `--fuse` remains available for compatibility.
+
+```sh
+LC_ALL=C target/universal/jbash -c \
+  'find src -name "*.rs" | sort | head -20' > target/source-files.txt
+
+target/universal/jbash -o pipefail -c '
+  for file in "$@"; do
+    grep -F "fn " "$file" | wc -l || exit "$?"
+  done
+' inspect src/main.rs src/printf.rs > target/function-lines.txt
+```
+
+For example, `jbash -c 'grep -nF item data.txt; sed -n 2,5p data.txt; wc -l data.txt'` can read the same file three times without starting a child. The shared JUtils library accepts regular inputs and buffered output up to 8 MiB. Examples include `head -n 2`, `tail -n 3`, `cat`, `cut -b1-20` and `nl -ba`. With byte semantics it also handles `ls -1 DIR`, `cut -c1-20` and `cat FILE | tr a-z A-Z`. A bounded read can feed `wc -l` or a short `head`.
+
+A regular input can feed up to seven filters, for example `cat data | tr -d '\r' | rev | cut -b1-12 | sort | uniq -c` in byte order. With captured output, the shell also handles literal alternatives in `grep -nE 'one|two' data`, repeated fixed patterns, multiple numeric sed ranges, short head and tail counts, multi-file line totals, `ls -t`, `stat -f '%N %z %m'`, numeric `date -u +FORMAT`, `shasum -a 256`, basename, dirname, readlink and realpath. Use sorted, newline-terminated files for `comm -23 a b`. Plain rev, cut, tr, sort and uniq can read inherited regular stdin. Pipes connected from outside the shell and script input are left to the program.
+
+Byte-order operations require C or POSIX semantics. In UTF-8, the shell can also strip ASCII line endings from valid text with `tr` or cut ASCII records. Uncertain cases, including `ls -ld`, unsupported formats, large exported environments, nonblocking or read-only output and finite file-size limits, use the ordinary processes. A bounded pipeline prepares every stage before writing, with no speculative reads from external pipes.
+
+A matching native macOS `jutils` executable can also run reads such as `jutils batch head -n 2 data.txt ::: wc -l data.txt` in the shell. JBash checks for the paired read ABI at the resolved executable on each call. Scripts, older binaries and other builds run normally. No write operation uses this library. Run `JBASH_TEST_JUTILS="$PWD/../JUtils/target/release/jutils" cargo test --release --test fusion` after building both tools to include the cross-repository checks.
+
+The [Rust dispatcher](../vendor/brush-core/src/fuse.rs) inspects parsed commands after startup files have run. It can also recognize pipelines in scripts, loops, conditions and command substitutions. It checks the shell’s command cache, PATH, functions and options. For eligible pipelines it reads each input anew, prepares all output and passes each stage’s result to the usual `PIPESTATUS`, `pipefail` and `errexit` handling.
+
+| Pipeline | Limits |
+| --- | --- |
+| `find DIR -name '*.rs' \| sort`, optionally followed by `head -20` | A literal name or one leading star. Optional `-type f` or `-print`. Physical walk up to 64 levels and 2 MiB of results. Sort accepts up to 65,536 records. |
+| `find DIR -name 'Cargo.toml' \| wc -l` | Same walk. Counts line breaks, including those embedded in paths. |
+| `grep -F TEXT FILE \| wc -l` or `grep -n TEXT FILE \| head -n 3` | One regular text file up to 8 MiB. Fixed strings or simple literal expressions, with optional line numbers. A miss gives grep status 1. |
+| `cat FILE \| wc -l` | One regular file up to 8 MiB. Counts newline bytes, including in binary input. |
+
+Use simple words, quoted literals or a double-quoted scalar such as `"$file"` or `"$1"`. The shell runs ordinary stages for terminals, active traps, tracing, redirections inside the pipeline and unsupported arguments. Large inputs to a truncating `head` stay on real pipes to preserve possible SIGPIPE behavior. [The tests](../tests/fusion.rs) use macOS kqueue to check that eligible examples actually avoid child processes.
+
+Line counts work across locales. The find pipeline also allows macOS `C.UTF-8` byte collation. In UTF-8 locales, grep fusion accepts valid UTF-8 text and fixed strings without normalization. `grep -n -F 'café' notes | head -2` works like `grep -nF 'café' notes | head -2`. NUL bytes, invalid UTF-8 in a UTF-8 locale, case folding and other encodings use the original commands. C and POSIX keep byte matching.
+
+For new optimizations, enable the compatible cases automatically. Cover the default and fallback paths in `tests/fusion.rs` and compare their output, statuses and child creation. The benchmark labels `fused` and `jbash` select fusion and `--no-fuse` respectively.
+
+### Search one file for several terms
+
+Load a small text file once and check each literal with `case`. Run this from the JBash checkout.
+
+```sh
+target/release/jbash -c '
+  text=$(/bin/cat "$1") || exit 1
+  shift
+  for term in "$@"; do
+    case "$text" in *"$term"*) printf "%s\n" "$term" ;; esac
+  done
+' search src/main.rs "fn main(" "fn usage(" "fn run("
+```
+
+The result lists `fn main(` and `fn run(` in query order. Quoting `"$term"` keeps pattern characters literal. The [log benchmark](benchmarks.md#single-session) uses this loop with 64 hits and 64 misses. For matching lines, binary data or files too large to hold in a shell variable, use a streaming search such as `grep -F`.
+
+### Try an interactive session
+
+Start with an isolated home directory and a minimal environment. Type `exit` to leave. Your default shell stays unchanged.
+
+```sh
+mkdir -p -m 700 target/demo
+env -i HOME="$PWD/target/demo" PATH=/usr/bin:/bin TERM=xterm-256color \
+  "$PWD/target/release/jbash" --noprofile --norc -i
+```
+
+JBash normally inherits its environment. Noninteractive startup can run `BASH_ENV`. Interactive shells may read `~/.bashrc` and login shells may read `/etc/profile` and a user profile. History defaults to `~/.jbash_history`. A startup file can override that setting.
+
+## Agent skill
+
+The [JBash skill](../.agents/skills/jbash/SKILL.md) helps agents choose a runner while preserving project requirements and explicit interpreters.
+
+| Task in this checkout | Route |
+| --- | --- |
+| Locate one symbol | With [JUtils MCP](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) enabled, call `jutils_understand` with `{"root":"src","query":"serve"}`. |
+| Inspect independent symbols in one scan | Call `jutils_understand` with `{"root":"src","query":["run","serve"]}`. Check each row. Use `jutils_read` to combine symbols and file excerpts. |
+| Run an approved script or pipeline | Use `jbash -c` for one command or [a private session](#keep-an-agent-shell-open) to retain state and schedule dependent jobs. |
+| Stream background jobs or show a terminal | Use [JTerm](https://github.com/JudeMurphy/JTerm#agent-skill). |
+
+JUtils MCP is read-only. Shell execution needs separate approval. A host already running JBash can opt into [in-process reads](session.md#in-process-jutils-reads) with a trusted `--jcore` library. [Map suggested tests to approved commands](session.md#choose-a-focused-test-with-a-trusted-runner) before running full verification.
+
+Codex and [Claude Code](https://code.claude.com/docs/en/skills) share the same instructions in this checkout. Both can select the skill automatically. To request it explicitly, use `$jbash` in Codex or type the following in Claude Code.
+
+```text
+/jbash Print the JBash version and list the tracked files.
+```
+
+[Install the JBash executable](#optional-user-installation) separately. The skill leaves your login shell unchanged.
+
+### Claude Code across projects
+
+From the checkout root, link the skill into your personal skills folder. Keep this checkout in place so the link stays valid.
+
+```sh
+mkdir -p "$HOME/.claude/skills" && ln -s "$PWD/.agents/skills/jbash" "$HOME/.claude/skills/"
+```
+
+### Codex across projects
+
+From the checkout root, link the same skill into your Codex skills folder. Keep this checkout in place.
+
+```sh
+skills="${CODEX_HOME:-$HOME/.codex}/skills"
+mkdir -p "$skills" && ln -s "$PWD/.agents/skills/jbash" "$skills/"
+```
+
+Skip the link if you already have a `jbash` skill there.
+
+## What runs today
+
+| Use | Tested features |
+| --- | --- |
+| Interactive terminal | Line editing, history, Tab completion, aliases, Ctrl-C, Ctrl-Z and `fg` |
+| Bash scripts | Functions, indexed and associative arrays, loops, arithmetic, `[[ … ]]`, globbing and parameter expansion |
+| Automation | Pipelines, `pipefail`, redirection, heredocs, command and process substitution, traps and PID waits |
+
+Both the universal build and the scalar scanner build matched GNU Bash 5.3.20 in **1,298 comparisons each**, with and without `--fuse`. The [Rust test suite](../examples/compat.rs) checks stdout, stderr, exit status and filesystem changes across 274 fixed cases and 1,024 generated cases. See the [compatibility matrix](compatibility.md) before relying on JBash for a script.
+
+## Inside JBash
+
+For a plain noninteractive `-c`, JBash can run `echo ready`, `printf ready` and [simple quoted formats](../src/printf.rs) such as `printf "%s\n" "$@"` without constructing a shell session. Single and double quotes work when the format contains no active substitutions or shell escapes. Startup hooks, imported functions, redirects, shell options and complex commands still take the interpreter path. If the environment omits the shell or home directory, JBash can read the account record by UID without a second lookup by name.
+
+JBash parses and executes commands itself. GNU Bash serves as a test oracle. The interpreter embeds a patched [Brush core](../vendor/brush-core), the [Brush](https://github.com/reubeno/brush) parser and builtins, and a VT terminal editor.
+
+- **Rust SIMD.** The [literal scanner](../vendor/brush-core/src/literal.rs) uses NEON on Apple Silicon and checks for SSSE3 on Intel. Short inputs and unsupported CPUs take a scalar path. Use `--features rust-scan` to force scalar scanning.
+- **Strings and paths.** [Simple printf formats](../src/printf.rs) stream repeated string fields and separators through a bounded buffer after builtin lookup and redirection. The interpreter appends expanded words directly to the argument list, preserving field boundaries and empty arguments in `"$@"`. The [expander](../vendor/brush-core/src/expansion.rs) joins ordinary variables inside double quotes, reads positional arguments and trims literal prefixes or suffixes without building a pattern. It can read a scalar’s length or copy only the requested part of an ASCII string. It also counts array elements and selects ranges of positional arguments and indexed arrays directly. Complex arithmetic, Unicode string slices and substitutions use the general expander.
+- **Faster decisions.** The [interpreter](../vendor/brush-core/src/interp.rs) can inspect a string in `case` or `[[ ]]` without copying it. Simple patterns such as `src/*.rs` match directly. Compound patterns, case folding and fallthrough use the general matcher. [File tests](../src/condition.rs) check the filesystem after builtin resolution, without reusing old results.
+- **Fewer process launches.** [Simple builtins](../src/main.rs) such as `echo` and `cd` run after normal command resolution. A plain `cd` updates the working directory, `PWD` and `OLDPWD` through the same shell routines. Flags, `CDPATH` and physical directory mode use the full builtin. A single pipeline stage no longer needs a heap queue. Eligible external commands use macOS `posix_spawnp`. Commands that need descriptor remapping or foreground terminal control follow the general execution path.
+- **Behavior checked against Bash.** The [test harness](../examples/compat.rs) gives both shells identical synthetic inputs in separate directories. [Native tests](../tests/native.rs) exercise 10,000 parser inputs and compare the two scanners byte by byte. [System tests](../tests/system.rs) exercise job control, cancellation and descriptor cleanup.
+
+## Optional user installation
+
+From the repository root, create a link if that name is free. Rebuilding this checkout updates what the link runs.
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/target/release/jbash" "$HOME/.local/bin/jbash"
+"$HOME/.local/bin/jbash" --version
+```
+
+To uninstall, remove only a link pointing at this checkout. Keep history and scripts unless you choose to delete them.
+
+```sh
+link="$HOME/.local/bin/jbash"
+if [ "$(readlink "$link")" = "$PWD/target/release/jbash" ]; then unlink "$link"; fi
+```
+
+No changes to `/etc/shells`, `chsh`, system executables or shell startup files are needed. The project is a development build with a local ad hoc signature. It has no notarized installer.
+
+### Use JBash in JTerm
+
+[JTerm](https://github.com/JudeMurphy/JTerm) starts each local session in a Zsh login shell. The optional [JTerm startup rule](../integrations/jterm.zsh) lets Zsh load your usual tool paths, then switches to JBash. Your account login shell, existing tabs and nested Zsh sessions stay unchanged.
+
+After installing `~/.local/bin/jbash`, run these commands from the JBash checkout. They create a dedicated JBash startup file if needed and add one line to `~/.zlogin`.
+
+```zsh
+mkdir -p "$HOME/.config/jbash"
+touch "$HOME/.config/jbash/interactive"
+install -m 600 integrations/jterm.zsh "$HOME/.config/jbash/jterm.zsh"
+line='[[ -r "$HOME/.config/jbash/jterm.zsh" ]] && source "$HOME/.config/jbash/jterm.zsh"'
+grep -Fqx "$line" "$HOME/.zlogin" 2>/dev/null || printf '\n%s\n' "$line" >> "$HOME/.zlogin"
+```
+
+Press **⌘T** in JTerm and run `ps -p $$ -o comm=`. The path should end in `/.local/bin/jbash`. Put any JBash-specific aliases or functions in `~/.config/jbash/interactive`.
+
+To switch new tabs back to Zsh, remove the line referencing `jterm.zsh` from `~/.zlogin`. You can then delete `~/.config/jbash/jterm.zsh`.
+
+## Verify
+
+Build the universal binary first. Set `GNU_BASH` to a trusted GNU Bash 5.3 executable, or omit `--bash "$GNU_BASH"` to use `target/oracle/bash53`. The Rust tests use temporary directories inside `target`, controlled environments and synthetic inputs. Run them without elevated privileges. On a busy machine, add `--jobs 1` to compare one pair of shells at a time.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --release --all-targets -- -D warnings
+export JBASH=target/universal/jbash
+cargo test --locked --release
+cargo build --locked --release --example compat
+target/release/examples/compat --bash "$GNU_BASH" --fuzz 1024
+target/release/examples/compat --fuse --bash "$GNU_BASH" --fuzz 1024
+
+# Check the same cases with the portable scanner.
+cargo test --locked --release --features rust-scan --test native
+cargo build --locked --release --features rust-scan
+JBASH=target/release/jbash target/release/examples/compat --bash "$GNU_BASH" --fuzz 1024
+JBASH=target/release/jbash target/release/examples/compat --fuse --bash "$GNU_BASH" --fuzz 1024
+cargo build --locked --release
+```
+
+---
+
+<p align="center">
+  <a href="https://github.com/JudeMurphy">Jude Murphy</a> &nbsp; / &nbsp;
+  <a href="https://github.com/JudeMurphy/JTerm">JTerm</a> ·
+  <strong>JBash</strong> ·
+  <a href="https://github.com/JudeMurphy/JUtils">JUtils</a>
+</p>
