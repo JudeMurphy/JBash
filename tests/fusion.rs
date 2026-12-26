@@ -775,3 +775,15 @@ async fn cat_relays_drain_only_after_all_stages_are_checked() -> io::Result<()> 
     compare(home, "cat(){ echo override; }; cat src/binary | cat | wc -l", true).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn literal_here_document_preserves_expansion_boundaries() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let literal = "wc -l <<'END'\n$x\nsecond line\nEND\n";
+    compare(home, literal, true).await?;
+    assert!(!forked(home, literal, true).await?);
+    compare(home, "x='a\nb'; wc -l <<END\n$x\nEND\n", true).await?;
+    compare(home, "wc -c <<'END'\nabc\nEND\n", true).await?;
+    Ok(())
+}

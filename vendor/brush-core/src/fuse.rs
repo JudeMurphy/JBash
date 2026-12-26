@@ -76,10 +76,11 @@ pub(crate) fn run(
         return None;
     }
     // Keep builtins and unrelated commands off the descriptor/locale path.
+    let mut here = None;
     let stages = pipeline
         .seq
         .iter()
-        .map(|cmd| stage(cmd, shell))
+        .map(|cmd| stage(cmd, shell, single, &mut here))
         .collect::<Option<Vec<_>>>()?;
     let mut stdout = params.try_stdout(shell)?;
     if stdout.is_terminal() || (single && !matches!(stdout, crate::openfiles::OpenFile::Stdout(_)))
@@ -176,7 +177,15 @@ pub(crate) fn run(
             {
                 return None;
             }
-            let (status, mut bytes, counted) = if single
+            let (status, mut bytes, counted) = if let Some(input) = here {
+                // Literal stdin only. Require room for the same pipe descriptors
+                // as a normal here document before eliding the child.
+                if first != ["wc", "-l"] || input.len() > 65536 {
+                    return None;
+                }
+                drop(crate::sys::pipes::pipe().ok()?);
+                (0, count(memchr_iter(b'\n', input.as_bytes()).count()), false)
+            } else if single
                 && !opts.read_commands_from_stdin
                 && matches!(
                     first,
@@ -250,7 +259,12 @@ pub(crate) fn run(
 
 // Resolve through the same hash/PATH policy as SimpleCommand, without
 // populating the parent cache (normal pipeline stages run in subshells).
-fn stage<'a>(command: &'a Command, shell: &'a Shell<impl ShellExtensions>) -> Option<Vec<&'a str>> {
+fn stage<'a>(
+    command: &'a Command,
+    shell: &'a Shell<impl ShellExtensions>,
+    single: bool,
+    here: &mut Option<&'a str>,
+) -> Option<Vec<&'a str>> {
     let Command::Simple(cmd) = command else {
         return None;
     };
@@ -342,6 +356,15 @@ fn stage<'a>(command: &'a Command, shell: &'a Shell<impl ShellExtensions>) -> Op
     let mut argv = Vec::with_capacity(6);
     argv.push(tool);
     for item in cmd.suffix.iter().flat_map(|s| &s.0) {
+        if single && tool == "wc"
+            && let CommandPrefixOrSuffixItem::IoRedirect(
+                brush_parser::ast::IoRedirect::HereDocument(None | Some(0), doc),
+            ) = item
+            && !doc.requires_expansion && here.is_none()
+        {
+            *here = Some(&doc.doc.value);
+            continue;
+        }
         let CommandPrefixOrSuffixItem::Word(word) = item else {
             return None;
         };
