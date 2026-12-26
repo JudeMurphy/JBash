@@ -144,7 +144,7 @@ impl Capture {
     fn pipe(&self) -> io::Result<&io::PipeWriter> {
         let mut state = self.0.state.lock().unwrap();
         if self.0.writer.get().is_none() {
-            let (mut input, writer) = io::pipe()?;
+            let (mut input, writer) = brush_core::sys::pipes::pipe()?;
             let mut data = std::mem::take(&mut state.data);
             let mut total = state.total;
             let done = self.0.done.clone();

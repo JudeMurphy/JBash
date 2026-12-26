@@ -8,7 +8,10 @@ use crate::{
     ExecutionResult, ShellFd,
     openfiles::OpenFiles,
     processes::{ChildProcess, LaunchRequest, ProcessGroup},
-    sys::commands::{self, CommandExt, CommandFdInjectionExt, CommandFgControlExt},
+    sys::{
+        commands::{self, CommandExt, CommandFdInjectionExt, CommandFgControlExt},
+        pipes,
+    },
 };
 
 pub(crate) type ProcessId = i32;
@@ -23,10 +26,26 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     // See `CreateOptions::kill_external_commands_on_drop` (false for ordinary shells).
     let kill_on_drop = command.kill_on_drop;
 
+    // The standard library starts such a program by `fork`, with a pipe of its own.
+    let forks = !matches!(
+        process_group,
+        ProcessGroup::Inherit
+            | ProcessGroup::Join(_)
+            | ProcessGroup::New {
+                take_foreground: false
+            }
+    ) || command.open_files.iter_fds().any(|(fd, _)| fd > 2)
+        || (0..=2).any(|fd| command.open_files.try_fd(fd).is_none());
     let mut command = tokio::process::Command::from(compose_std_command(command)?);
     command.kill_on_drop(kill_on_drop);
     let io = super::tasks::enter_io()?;
-    let child = command.spawn()?;
+    let child = if forks {
+        let _alone = pipes::alone();
+        command.spawn()?
+    } else {
+        let _beside = pipes::beside_others();
+        command.spawn()?
+    };
     drop(io);
 
     #[expect(clippy::cast_possible_wrap)]
