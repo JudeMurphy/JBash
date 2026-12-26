@@ -2425,10 +2425,12 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
 
         let value = crate::arithmetic::integer_value(
             self.shell,
+            self.params,
             variable_name,
             env::EnvironmentLookup::Anywhere,
             value.into(),
-        )?;
+        )
+        .await?;
 
         if let Some(index) = index {
             self.shell.env_mut().update_or_add_array_element(
