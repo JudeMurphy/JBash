@@ -80,7 +80,8 @@ async fn background_jobs_report_their_status() -> io::Result<()> {
         "for i in 1 2 3; do (exit $i) & P=\"$P $!\"; done; for p in $P; do wait $p; echo $?; done",
         "(exit 3) & wait %1; echo $?; wait %1 2>/dev/null; echo $?",
         "(exit 3) & wait; echo $?; wait $! 2>/dev/null; echo $?",
-        "(exit 3) & [ \"$(jobs -p)\" = $! ] && echo same",
+        // The job has to outlive the question. An ended one is no longer listed.
+        "sleep 5 & [ \"$(jobs -p)\" = $! ] && echo same; kill $!",
         "wait 1 2>/dev/null; echo $?; wait abc 2>/dev/null; echo $?; wait '' 2>/dev/null; echo $?",
         // Where the status counts.
         "set -e; (exit 3) & wait $!; echo no",

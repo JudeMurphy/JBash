@@ -157,6 +157,14 @@ impl From<CommandArg> for String {
 }
 
 impl CommandArg {
+    /// The text of a plain word.
+    pub(crate) fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::String(s) => Some(s),
+            Self::Assignment(_) => None,
+        }
+    }
+
     const fn to_string_len_hint(&self) -> usize {
         match self {
             Self::String(s) => s.len(),
@@ -311,14 +319,9 @@ pub(crate) async fn on_preexecute(
 ) -> Result<(), error::Error> {
     // Set BASH_COMMAND before invoking the DEBUG trap (and generally before
     // executing commands).
-    let full_cmd = format_command_args(&cmd.args);
-    cmd.shell.env_mut().update_or_add(
-        "BASH_COMMAND",
-        variables::ShellValueLiteral::Scalar(full_cmd),
-        |_| Ok(()),
-        env::EnvironmentLookup::Anywhere,
-        env::EnvironmentScope::Global,
-    )?;
+    if !set_command_variable(&mut cmd.shell, &cmd.args) {
+        return Err(error::ErrorKind::ReadonlyVariable.into());
+    }
 
     // Fire the DEBUG trap if one is registered.
     if cmd.shell.traps().handles(traps::TrapSignal::Debug) {
@@ -331,13 +334,36 @@ pub(crate) async fn on_preexecute(
     Ok(())
 }
 
-fn format_command_args(args: &[CommandArg]) -> String {
-    let capacity = args
-        .iter()
-        .map(CommandArg::to_string_len_hint)
-        .sum::<usize>()
-        + args.len().saturating_sub(1);
-    let mut result = String::with_capacity(capacity);
+/// Sets `BASH_COMMAND`. Returns whether it could be set.
+pub(crate) fn set_command_variable(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    args: &[CommandArg],
+) -> bool {
+    if let Some(text) = shell.env_mut().plain_text("BASH_COMMAND", false) {
+        write_command_args(text, args);
+        return true;
+    }
+    let mut full_cmd = String::new();
+    write_command_args(&mut full_cmd, args);
+    shell
+        .env_mut()
+        .update_or_add(
+            "BASH_COMMAND",
+            variables::ShellValueLiteral::Scalar(full_cmd),
+            |_| Ok(()),
+            env::EnvironmentLookup::Anywhere,
+            env::EnvironmentScope::Global,
+        )
+        .is_ok()
+}
+
+fn write_command_args(result: &mut String, args: &[CommandArg]) {
+    result.reserve(
+        args.iter()
+            .map(CommandArg::to_string_len_hint)
+            .sum::<usize>()
+            + args.len().saturating_sub(1),
+    );
 
     for (i, arg) in args.iter().enumerate() {
         if i > 0 {
@@ -350,8 +376,6 @@ fn format_command_args(args: &[CommandArg]) -> String {
             }
         }
     }
-
-    result
 }
 
 /// Represents a simple command to be executed.
@@ -890,6 +914,17 @@ fn is_integer(
         .is_some_and(ShellVariable::is_treated_as_integer)
 }
 
+fn is_readonly(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    lookup: env::EnvironmentLookup,
+) -> bool {
+    shell
+        .env()
+        .get_using_policy(name, lookup)
+        .is_some_and(ShellVariable::is_readonly)
+}
+
 /// Runs a declaration builtin once for each variable, so that `declare -i a=2 b=a*3`
 /// evaluates each value with the ones before it stored. The builtins store the values
 /// they're given.
@@ -912,7 +947,10 @@ async fn declare_integers<SE: extensions::ShellExtensions>(
     for mut operand in operands {
         if let CommandArg::Assignment(assignment) = &mut operand {
             let name = assigned_name(assignment);
-            if flag.unwrap_or_else(|| is_integer(shell, name, lookup)) {
+            // The builtin refuses a readonly variable, so nothing in its value may run.
+            if flag.unwrap_or_else(|| is_integer(shell, name, lookup))
+                && !is_readonly(shell, name, lookup)
+            {
                 // A new local variable hides the outer one from its own value.
                 if matches!(lookup, env::EnvironmentLookup::OnlyInCurrent(_))
                     && !inherits
@@ -932,6 +970,16 @@ async fn declare_integers<SE: extensions::ShellExtensions>(
                     shell
                         .env_mut()
                         .add(name, var, env::EnvironmentScope::Local)?;
+                }
+                if assignment.append
+                    && let (
+                        ast::AssignmentName::VariableName(name),
+                        ast::AssignmentValue::Scalar(word),
+                    ) = (&assignment.name, &mut assignment.value)
+                {
+                    let value = std::mem::take(&mut word.value);
+                    word.value =
+                        arithmetic::eval_appended(shell, &params, name, lookup, value).await?;
                 }
                 let words = match &mut assignment.value {
                     ast::AssignmentValue::Scalar(word) => vec![word],
@@ -958,7 +1006,7 @@ async fn declare_integers<SE: extensions::ShellExtensions>(
 pub(crate) async fn invoke_shell_function(
     function: functions::Registration,
     mut context: ExecutionContext<'_, impl extensions::ShellExtensions>,
-    args: &[CommandArg],
+    args: &[impl ToString + Sync],
 ) -> Result<ExecutionSpawnResult, error::Error> {
     let ast::FunctionBody(body, redirects) = &function.definition().body;
 
@@ -969,7 +1017,7 @@ pub(crate) async fn invoke_shell_function(
         }
     }
 
-    let positional_args = args.iter().map(|a| a.to_string());
+    let positional_args = args.iter().map(ToString::to_string);
 
     // Enter the function; it's left however its body ends, even if it's cancelled.
     let mut shell =
@@ -987,9 +1035,11 @@ pub(crate) async fn invoke_shell_function(
     drop(shell);
 
     // Get the actual execution result from the body of the function.
-    let mut result = result?;
+    Ok(end_function(result?)?.into())
+}
 
-    // Handle control-flow.
+/// Turns the result of a function's body into the result of its call.
+pub(crate) fn end_function(mut result: ExecutionResult) -> Result<ExecutionResult, error::Error> {
     match result.next_control_flow {
         ExecutionControlFlow::BreakLoop { .. } | ExecutionControlFlow::ContinueLoop { .. } => {
             return error::unimp("break or continue returned from function invocation");
@@ -1001,7 +1051,7 @@ pub(crate) async fn invoke_shell_function(
         _ => {}
     }
 
-    Ok(result.into())
+    Ok(result)
 }
 
 // Only JBash's one-word literal writers, with no expansion, options or hooks.
@@ -1041,7 +1091,7 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
         && literal_writer(shell, name, word).is_some()
     {
         // Keep descriptor exhaustion observable, even when no reader task is needed.
-        drop(sys::pipes::pipe()?);
+        crate::quick::check_pipe()?;
         shell.set_last_exit_status(0);
         return Ok(if name == "echo" { format!("{word}\n") } else { word.to_owned() });
     }

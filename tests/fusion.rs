@@ -873,6 +873,49 @@ async fn login_shell_is_looked_up_only_when_read() -> io::Result<()> {
     Ok(())
 }
 
+/// Agents often leave out the end word of a last here document.
+#[tokio::test]
+async fn here_documents_may_end_with_the_command() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    for code in [
+        "x=1; cat <<E; echo after\na $x\nb",
+        "cat <<\"E\"\na $x \\\n",
+        "cat <<'E F' | wc -l\na\nE \n",
+        "cat <<-E\n\ta\n\t",
+        "cat <<A - <<B\n1\nA\n2",
+        "cat <<A - <<B\n1\n",
+        "cat <<E",
+        "cat <<E; if\nthen",
+        "cat <<E; echo \"\na\nE\n",
+    ] {
+        let ours = run(jbash(home).args(["-c", code]), "").await?;
+        let bash = run(shell(Path::new("/bin/bash"), home).args(["-c", code]), "").await?;
+        assert_eq!(ours.stdout, bash.stdout, "{code}");
+        assert_eq!(ours.status, bash.status, "{code}");
+        assert!(!ours.stderr.is_empty(), "{code}");
+        let checked = run(jbash(home).args(["-n", "-c", code]), "").await?;
+        assert_eq!(checked.status.success(), bash.status.success(), "{code}");
+    }
+    Ok(())
+}
+
+/// Functions nest as deep as scripts for Bash need, on every thread that runs them.
+#[tokio::test]
+async fn functions_nest_a_thousand_deep() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let f = "f() { if [ \"$1\" -gt 0 ]; then f $(($1-1)); fi; }; g() { [ \"$1\" = 0 ] || g $(($1-1)); }";
+    let code = format!(
+        "{f}; f 1000; echo $?; g 1000; echo $?; echo $(f 1000; echo sub); f 1000 | :; (f 1000; echo end)"
+    );
+    for (args, input) in [(vec!["-c", &code], ""), (vec!["-s"], code.as_str())] {
+        let ours = run(jbash(home).args(&args), input).await?;
+        assert_eq!(ours.stdout, b"0\n0\nsub\nend\n", "{args:?} {ours:?}");
+    }
+    Ok(())
+}
+
 /// A loop that starts no program must not hold up a background job it waits for.
 #[tokio::test]
 async fn busy_loops_let_background_jobs_run() -> io::Result<()> {
@@ -992,6 +1035,10 @@ async fn integer_declarations_store_each_value_before_the_next() -> io::Result<(
         r#"a=(1 2 3); declare -i x='a[$(echo 2)]' y=x+1; echo "$x $y"; printf -v x %s 'a[$(echo 1)]'; echo "$x""#,
         r#"a=(4 5); declare -i x; for x in 'a[$(echo 1)]' 'a[0]'; do echo "$x"; done; unset y; : ${x:=1}; echo "$x""#,
         r#"declare -i x; x='$(echo 2)'; echo no"#,
+        r#"b='a+2'; a=7; declare -i b+=1; echo "$b"; c='a*2'; declare -i c; c+=a; c+=1; echo "$c""#,
+        r#"b=010; declare -i b+=1; echo "$b"; b=-3; b+=-4; echo "$b"; e=; declare -i e+=2; echo "$e""#,
+        r#"declare -ir b=1; declare -i b='z[$(echo ran >ran)]'; ls ran 2>/dev/null; rm -f ran"#,
+        r#"declare -ir b=1; (b='z[$(echo ran >ran)]'); (for b in 'z[$(echo ran >ran)]'; do :; done); ls ran 2>/dev/null; rm -f ran"#,
     ] {
         for (args, input) in [(vec!["-c", code], ""), (vec!["-s"], code)] {
             let ours = run(jbash(home).args(&args), input).await?;
@@ -1025,5 +1072,49 @@ async fn integer_variables_evaluate_every_assignment() -> io::Result<()> {
             assert_eq!(ours.status, bash.status, "{args:?} {code}");
         }
     }
+    Ok(())
+}
+
+/// Assignments, tests, writers and function calls take a shortcut. What scripts can
+/// see afterwards, and every case the shortcut refuses, stays as in Bash.
+#[tokio::test]
+async fn shortcut_commands_leave_the_same_state() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let state = r#"st(){ echo "[$? ${PIPESTATUS[*]} ${_-} $x|$n|${a[*]}]"; }
+        x=1; n=2; a=(one two); s=al.be.ta
+        f(){ x=$1; }; g(){ local x=$1 y; y=$x; x=$2; echo "$x $y $#"; return "$n"; }
+    "#;
+    for code in [
+        "x=yes; st; x=; st; x+=ab; st; x=\"$x-$s\"; st; x=${s%.*}; st; x=${a[1]}; st; x=${a[n-1]}; st",
+        "x=$((n*3+(n-1)%2)); st; x=$((7/n - 10)); st; x=$(( -3 )); st; x=$((010)); st; x=$((1<n)); st",
+        "n=-5; x=$((3-n)); st; x=$((2*$n)); st; x=$((9223372036854775807+1)); st; x=$((x=4)); st",
+        "x=08; x=$((x+1)); st; n=; x=$((n+1)); st",
+        "x=5; x=$((x/0)); st",
+        "x=~; st; x=*; st; x=$(false); st; x=$(printf yes); st; x=a\\ b; st; x=$nope; st",
+        "[ \"$n\" -lt 3 ]; st; [ \"$n\" != 2 ]; st; test -z \"$x\"; st; [ 1 -lt a ] 2>/dev/null; st",
+        "f yes; st; g 1 \"b c\"; st; f; st; f $s; st; f \"$@\"; st; true; st; false; st; echo \"$_\"",
+        "set -e; [ 1 = 1 ]; f 3; echo \"$x\"; [ 1 = 2 ] || echo or; [ 1 = 2 ] && echo and; false; echo no",
+        "set -u; x=$n; echo \"$x\"; (x=$nope; echo no) 2>/dev/null; echo \"$x\"",
+        "readonly x; x=2; echo \"$x\"",
+        "set -a; x=5; /usr/bin/env | /usr/bin/grep ^x=; set +a; declare -i x; x=2+3; st",
+        "trap 'echo exit $x' EXIT; trap 'echo err $?' ERR; x=2; [ 1 = 2 ]; f 7; false",
+        "shopt -s expand_aliases; alias f=echo\nf 5\n[(){ echo bracket; }; [ 1 = 2 ]; st",
+        "echo(){ builtin echo \"E $*\"; }; echo 1; unset -f echo; echo 2; enable -n echo; echo 3",
+        "i=0; while [ \"$i\" -lt 3 ]; do i=$((i+1)); [ \"$i\" = 2 ] && continue; f \"$i\"; st; done; echo $?",
+        "h(){ [ \"$1\" = 0 ] && return 4; h $(($1-1)); echo \"$1 $?\"; }; h 3; st",
+    ] {
+        let code = format!("{state}{code}\n");
+        for (args, input) in [(vec!["-c", &code], ""), (vec!["-s"], code.as_str())] {
+            let ours = run(jbash(home).args(&args), input).await?;
+            let bash = run(shell(Path::new("/bin/bash"), home).args(&args), input).await?;
+            assert_eq!(ours.stdout, bash.stdout, "{args:?} {code}");
+            assert_eq!(ours.status, bash.status, "{args:?} {code}");
+        }
+    }
+    // A refused test expands its words a second time and must see the previous command.
+    let code = "echo a b; [ -n \"$BASH_COMMAND\" -a 1 = 1 ]; echo \"$BASH_COMMAND\"";
+    let ours = run(jbash(home).args(["-c", code]), "").await?;
+    assert_eq!(ours.stdout, b"a b\n[ -n echo a b -a 1 = 1 ]\n".as_slice());
     Ok(())
 }

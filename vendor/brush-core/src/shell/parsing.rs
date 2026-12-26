@@ -17,6 +17,42 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         parser.parse_program()
     }
 
+    /// Parses a whole command string. As in bash, a here document whose end word is missing
+    /// takes the rest of the string, with a warning.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The command string.
+    /// * `stderr` - Where to write the warning.
+    pub fn parse_command_string(
+        &self,
+        text: &str,
+        stderr: &mut impl std::io::Write,
+    ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
+        self.parse(text.as_bytes()).or_else(|err| {
+            let brush_parser::ParseError::Tokenizing {
+                inner: brush_parser::TokenizerError::UnterminatedHereDocuments(words, _),
+                ..
+            } = &err
+            else {
+                return Err(err);
+            };
+            let words = words
+                .replace(['`', '"', '\'', '\\'], "")
+                .replace(", ", "\n");
+            let line_end = if text.ends_with('\n') { "" } else { "\n" };
+            let Ok(program) = self.parse(format!("{text}{line_end}{words}\n").as_bytes()) else {
+                return Err(err);
+            };
+            let _ = writeln!(
+                stderr,
+                "warning: here document ended by the end of the command (wanted `{}')",
+                words.replace('\n', ", ")
+            );
+            Ok(program)
+        })
+    }
+
     /// Parses the given string as a shell program, returning the resulting Abstract Syntax Tree
     /// for the program.
     ///

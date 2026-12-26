@@ -116,6 +116,8 @@ env -i HOME="$PWD/target/demo" PATH=/usr/bin:/bin TERM=xterm-256color \
 
 JBash normally inherits its environment. Noninteractive startup can run `BASH_ENV`. Interactive shells may read `~/.bashrc` and login shells may read `/etc/profile` and a user profile. History defaults to `~/.jbash_history`. A startup file can override that setting.
 
+`JBASH_ENV=/path/setup.sh jbash -c '...'` runs a setup file before the command, so repeated variables and checks live in one place. Only this `-c` call reads it. The variable is removed from the environment, so no program or shell the command starts reads the file too. A missing file ends the call with 127, one with a syntax error with 2, and `exit 77` in the file ends it with 77 before the command. The path is used as written. Keep secrets out of the file.
+
 ## Agent skill
 
 The [JBash skill](../.agents/skills/jbash/SKILL.md) helps agents choose a runner while preserving project requirements and explicit interpreters.
