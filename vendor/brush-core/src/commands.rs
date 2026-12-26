@@ -1037,6 +1037,7 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     }
 
     // Instantiate a subshell to run the command in.
+    shell.jobs_mut().refresh();
     let mut subshell = shell.clone();
 
     // Command substitutions don't inherit errexit by default. Only inherit it when
