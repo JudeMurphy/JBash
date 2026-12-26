@@ -54,16 +54,11 @@ pub(crate) fn number() -> ProcessId {
 }
 
 pub(crate) fn start() -> Running {
-    let mut ignored = 0;
-    // As in Bash, whoever interrupts the shell doesn't mean its background jobs.
-    for name in ["INT", "QUIT"] {
-        ignored |= TrapSignal::try_from(name).map_or(0, bit);
-    }
     let background = Arc::new(Background {
         pid: number(),
         end: AtomicI32::new(0),
         caught: AtomicU32::new(0),
-        ignored: AtomicU32::new(ignored),
+        ignored: AtomicU32::new(ignored_by_jobs()),
         pending: AtomicU32::new(0),
         waker: AtomicWaker::new(),
     });
@@ -88,6 +83,15 @@ pub fn signal(pid: ProcessId, signal: Option<TrapSignal>) -> Option<Result<(), e
         (Some(_), None) => Ok(()),
         (Some(background), Some(signal)) => background.signal(signal),
     })
+}
+
+/// As in Bash, whoever interrupts the shell doesn't mean its background jobs.
+fn ignored_by_jobs() -> u32 {
+    ["INT", "QUIT"]
+        .into_iter()
+        .filter_map(|name| TrapSignal::try_from(name).ok())
+        .map(bit)
+        .fold(0, std::ops::BitOr::bitor)
 }
 
 fn bit(signal: TrapSignal) -> u32 {
@@ -126,7 +130,7 @@ impl Background {
 
     /// Notes which signals the code handles or ignores.
     pub(crate) fn set_handled(&self, traps: &crate::traps::TrapHandlerConfig) {
-        let (mut caught, mut ignored) = (0, 0);
+        let (mut caught, mut ignored) = (0, ignored_by_jobs());
         for (signal, handler) in traps.iter_handlers() {
             let bit = bit(signal);
             if handler.command.is_empty() {
@@ -136,9 +140,7 @@ impl Background {
             }
         }
         self.caught.store(caught, Relaxed);
-        // What was ignored from the start stays so, until it gets a handler.
-        self.ignored.fetch_or(ignored, Relaxed);
-        self.ignored.fetch_and(!caught, Relaxed);
+        self.ignored.store(ignored & !caught, Relaxed);
     }
 
     /// Waits for a signal that ends the code, and returns its number.

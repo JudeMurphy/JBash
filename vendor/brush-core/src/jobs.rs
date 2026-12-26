@@ -116,7 +116,9 @@ impl JobManager {
 
     /// JBash: returns the jobs a subshell starts with.
     pub(crate) fn for_subshell(&self) -> Self {
-        let jobs = self.jobs.iter().map(|job| Job {
+        // Like Bash 3.2, only what still runs: `while [ -n "$(jobs)" ]` must end.
+        let running = |job: &&Job| !matches!(job.state, JobState::Done);
+        let jobs = self.jobs.iter().filter(running).map(|job| Job {
             tasks: VecDeque::new(),
             annotation: job.annotation.clone(),
             id: job.id,
@@ -124,6 +126,7 @@ impl JobManager {
             state: job.state.clone(),
             pid: job.pid,
             status: 0,
+            reported: false,
             inherited: true,
         });
         Self {
@@ -133,11 +136,11 @@ impl JobManager {
         }
     }
 
-    /// JBash: forgets the jobs that have ended, but not what they returned.
+    /// JBash: forgets the jobs that a `wait` has reported, but not what they returned.
     pub fn remove_ended(&mut self) {
         let ended = &mut self.ended;
         self.jobs.retain(|job| {
-            let done = matches!(job.state, JobState::Done);
+            let done = matches!(job.state, JobState::Done) && job.reported;
             if done && let Some(pid) = job.pid {
                 ended.push((pid, job.status));
             }
@@ -221,6 +224,13 @@ impl JobManager {
         Ok(self.sweep_completed_jobs())
     }
 
+    /// JBash: notes which jobs have ended. They stay in the list for `wait -n`.
+    pub(crate) fn refresh(&mut self) {
+        for job in self.jobs.iter_mut().filter(|job| !job.inherited) {
+            let _ = job.poll_done();
+        }
+    }
+
     /// Polls all managed jobs for completion.
     pub fn poll(&mut self) -> Result<Vec<JobResult>, error::Error> {
         self.jobs.retain(|job| !job.inherited);
@@ -235,7 +245,10 @@ impl JobManager {
             } else if matches!(self.jobs[i].state, JobState::Done) {
                 // TODO(jobs): This is a workaround to remove jobs that are done but for which we
                 // don't know what happened.
-                results.push((self.jobs.remove(i), Ok(ExecutionResult::success())));
+                let job = self.jobs.remove(i);
+                self.ended.extend(job.pid.map(|pid| (pid, job.status)));
+                let result = ExecutionResult::new(job.status);
+                results.push((job, Ok(result)));
             } else {
                 i += 1;
             }
@@ -325,6 +338,7 @@ pub struct Job {
     // JBash: the number `$!` gives, also after the job has ended, and what it returned.
     pid: Option<sys::process::ProcessId>,
     status: u8,
+    reported: bool,
     /// JBash: a job of the shell this one is a subshell of. It is listed, as in `$(jobs -p)`,
     /// but only its own shell can wait for it.
     pub inherited: bool,
@@ -332,10 +346,20 @@ pub struct Job {
 
 impl Display for Job {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = match self.state {
+            JobState::Done if self.status != 0 => format!("Exit {}", self.status),
+            _ => self.state.to_string(),
+        };
+        let end = match self.state {
+            JobState::Running => " &",
+            _ => "",
+        };
         write!(
             f,
-            "[{}]{:3}{}\t{}",
-            self.id, self.annotation, self.state, self.command_line
+            "[{}]{:1}  {state:<27}{}{end}",
+            self.id,
+            self.annotation.to_string(),
+            self.command_line
         )
     }
 }
@@ -360,6 +384,7 @@ impl Job {
             state,
             pid: None,
             status: 0,
+            reported: false,
             inherited: false,
         };
         job.pid = job.task_pid();
@@ -439,7 +464,7 @@ impl Job {
 
     /// Waits for the job to complete.
     pub async fn wait(&mut self) -> Result<ExecutionResult, error::Error> {
-        let mut result = ExecutionResult::success();
+        let mut result = ExecutionResult::new(self.status);
 
         while let Some(task) = self.tasks.back_mut() {
             match task.wait().await? {
@@ -456,6 +481,7 @@ impl Job {
         }
 
         self.state = JobState::Done;
+        self.reported = true;
 
         Ok(result)
     }

@@ -130,7 +130,7 @@ impl Wait {
                 .jobs
                 .iter_mut()
                 .filter(|j| {
-                    matches!(j.state, JobState::Running)
+                    matches!(j.state, JobState::Running | JobState::Done)
                         && !j.inherited
                         && (self.ids.is_empty() || selected.contains(&j.id))
                 })

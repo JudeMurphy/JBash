@@ -9,6 +9,7 @@ pub(crate) struct AsyncPipeReader(pipe::Receiver);
 
 impl AsyncPipeReader {
     pub(crate) fn new(reader: std::io::PipeReader) -> io::Result<Self> {
+        let _io = crate::sys::tasks::enter_io()?;
         Ok(Self(pipe::Receiver::from_file(std::fs::File::from(
             OwnedFd::from(reader),
         ))?))
