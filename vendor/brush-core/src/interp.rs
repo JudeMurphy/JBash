@@ -1966,9 +1966,13 @@ async fn apply_assignment(
     let is_integer = shell
         .env()
         .get_using_policy(variable_name.as_str(), lookup)
-        .is_some_and(|var| var.is_treated_as_integer());
+        .is_some_and(|var| var.is_treated_as_integer() && !var.is_readonly());
     if is_integer {
         match &mut new_value {
+            ShellValueLiteral::Scalar(s) if append && array_index.is_none() => {
+                let value = std::mem::take(s);
+                *s = arithmetic::eval_appended(shell, params, variable_name, lookup, value).await?;
+            }
             ShellValueLiteral::Scalar(s) => {
                 *s = arithmetic::eval_integer(shell, params, std::mem::take(s)).await?;
             }

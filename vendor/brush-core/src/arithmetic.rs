@@ -165,7 +165,7 @@ pub(crate) async fn integer_value(
     if shell
         .env()
         .get_using_policy(name, lookup)
-        .is_some_and(|var| var.is_treated_as_integer())
+        .is_some_and(|var| var.is_treated_as_integer() && !var.is_readonly())
     {
         eval_integer(shell, params, value).await
     } else {
@@ -196,6 +196,36 @@ pub(crate) async fn eval_integer(
         Err(e) if shell.options().command_string_mode => Err(crate::Error::from(e).into_fatal()),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Evaluates what `+=` adds to the integer variable `name`. Its old text may still be an
+/// expression, from before it was an integer; the variable counts such text as 0.
+pub(crate) async fn eval_appended(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    name: &str,
+    lookup: env::EnvironmentLookup,
+    value: String,
+) -> Result<String, crate::Error> {
+    let old = match shell
+        .env()
+        .get_using_policy(name, lookup)
+        .map(|var| var.value())
+    {
+        Some(variables::ShellValue::String(old)) => old.clone(),
+        _ => String::new(),
+    };
+    let counted = old.parse::<i64>().unwrap_or(0);
+    if old.is_empty() || old == counted.to_string() {
+        return eval_integer(shell, params, value).await;
+    }
+    let old = eval_integer(shell, params, old).await?;
+    let new = eval_integer(shell, params, value).await?;
+    let number = |text: String| text.parse::<i64>().unwrap_or(0);
+    Ok(number(old)
+        .wrapping_add(number(new))
+        .wrapping_sub(counted)
+        .to_string())
 }
 
 /// Expands the subscripts of an already expanded expression, as bash does when it reads an

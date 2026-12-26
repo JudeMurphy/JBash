@@ -906,6 +906,17 @@ fn is_integer(
         .is_some_and(ShellVariable::is_treated_as_integer)
 }
 
+fn is_readonly(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    lookup: env::EnvironmentLookup,
+) -> bool {
+    shell
+        .env()
+        .get_using_policy(name, lookup)
+        .is_some_and(ShellVariable::is_readonly)
+}
+
 /// Runs a declaration builtin once for each variable, so that `declare -i a=2 b=a*3`
 /// evaluates each value with the ones before it stored. The builtins store the values
 /// they're given.
@@ -928,7 +939,10 @@ async fn declare_integers<SE: extensions::ShellExtensions>(
     for mut operand in operands {
         if let CommandArg::Assignment(assignment) = &mut operand {
             let name = assigned_name(assignment);
-            if flag.unwrap_or_else(|| is_integer(shell, name, lookup)) {
+            // The builtin refuses a readonly variable, so nothing in its value may run.
+            if flag.unwrap_or_else(|| is_integer(shell, name, lookup))
+                && !is_readonly(shell, name, lookup)
+            {
                 // A new local variable hides the outer one from its own value.
                 if matches!(lookup, env::EnvironmentLookup::OnlyInCurrent(_))
                     && !inherits
@@ -948,6 +962,16 @@ async fn declare_integers<SE: extensions::ShellExtensions>(
                     shell
                         .env_mut()
                         .add(name, var, env::EnvironmentScope::Local)?;
+                }
+                if assignment.append
+                    && let (
+                        ast::AssignmentName::VariableName(name),
+                        ast::AssignmentValue::Scalar(word),
+                    ) = (&assignment.name, &mut assignment.value)
+                {
+                    let value = std::mem::take(&mut word.value);
+                    word.value =
+                        arithmetic::eval_appended(shell, &params, name, lookup, value).await?;
                 }
                 let words = match &mut assignment.value {
                     ast::AssignmentValue::Scalar(word) => vec![word],

@@ -988,6 +988,10 @@ async fn integer_declarations_store_each_value_before_the_next() -> io::Result<(
         r#"a=(1 2 3); declare -i x='a[$(echo 2)]' y=x+1; echo "$x $y"; printf -v x %s 'a[$(echo 1)]'; echo "$x""#,
         r#"a=(4 5); declare -i x; for x in 'a[$(echo 1)]' 'a[0]'; do echo "$x"; done; unset y; : ${x:=1}; echo "$x""#,
         r#"declare -i x; x='$(echo 2)'; echo no"#,
+        r#"b='a+2'; a=7; declare -i b+=1; echo "$b"; c='a*2'; declare -i c; c+=a; c+=1; echo "$c""#,
+        r#"b=010; declare -i b+=1; echo "$b"; b=-3; b+=-4; echo "$b"; e=; declare -i e+=2; echo "$e""#,
+        r#"declare -ir b=1; declare -i b='z[$(echo ran >ran)]'; ls ran 2>/dev/null; rm -f ran"#,
+        r#"declare -ir b=1; (b='z[$(echo ran >ran)]'); (for b in 'z[$(echo ran >ran)]'; do :; done); ls ran 2>/dev/null; rm -f ran"#,
     ] {
         for (args, input) in [(vec!["-c", code], ""), (vec!["-s"], code)] {
             let ours = run(jbash(home).args(&args), input).await?;
