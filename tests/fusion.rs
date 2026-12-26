@@ -523,3 +523,92 @@ fn oversized_export_still_fails_exec() -> io::Result<()> {
     assert_eq!(invoke(true)?, control);
     Ok(())
 }
+
+#[tokio::test]
+async fn common_reads_and_filter_chains_skip_children() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    fs::write(home.join("left"), "ax\nbx\nbx\ncx\n")?;
+    fs::write(home.join("right"), "bx\ncx\ndx\n")?;
+    let code = r#"set -o pipefail
+        grep -nE '^fn|abc$' src/a.rs
+        grep -viE 'ZZ|abc$' src/a.rs
+        grep -F -e fn -e abc src/a.rs
+        sed -n '2,4p;1,2p' src/a.rs
+        sed -n -e 3p -e 2,3p src/a.rs
+        head -2 left
+        tail -1 right
+        wc -l left right
+        ls -t src
+        stat -f '%N %z %m' left right
+        date -u +UTC%%
+        shasum -a 256 left right
+        basename src/a.rs .rs
+        dirname src/a.rs
+        readlink src/alias.rs
+        realpath src/a.rs
+        rev left
+        comm -23 left right
+        sort -r left
+        uniq -c left
+        cat left | tr a-z A-Z | rev | cut -b1-2 | sort | uniq -c | head -2
+        echo "$? ${PIPESTATUS[*]}"
+        grep -E 'no|match' left | rev | wc -l
+        echo "$? ${PIPESTATUS[*]}"
+        comm -12 left right | cut -c1 | tr '\n' ','
+        echo "$? ${PIPESTATUS[*]}""#;
+    compare(home, code, true).await?;
+    assert!(!forked(home, code, true).await?);
+    if let Some(exe) = std::env::var_os("JBASH_TEST_JUTILS") {
+        symlink(exe, home.join("jutils"))?;
+        let script = r#"PATH=$PWD:$PATH
+            jutils batch grep -nE 'ax|bx' left ::: sed -n '1p;2p' right ::: shasum -a 256 left right ::: head -1 left ::: wc -l left right ::: rev left ::: comm -12 left right
+            jutils grep -nE 'bx|cx' left | rev | sort | uniq"#;
+        compare(home, script, false).await?;
+        assert!(!forked(home, script, true).await?);
+    }
+    Ok(())
+}
+
+#[test]
+fn regular_stdin_filters_advance_once_or_delegate() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let file = tmp.path().join("input");
+    fs::write(&file, b"alpha\r\nbeta\n")?;
+    for code in [
+        r"tr -d '\r'; wc -l",
+        "rev; wc -l",
+        "cut -b1; wc -l",
+        "tr -s a; wc -l",
+    ] {
+        let run = |fuse: bool| -> io::Result<_> {
+            let mut cmd = jbash(tmp.path());
+            if !fuse {
+                cmd.arg("--no-fuse");
+            }
+            cmd.as_std_mut()
+                .args(["-c", code])
+                .stdin(fs::File::open(&file)?)
+                .output()
+        };
+        assert_eq!(run(true)?, run(false)?, "{code}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn utf8_ascii_filters_skip_children() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::write(home.join("text"), "ä😀\r\nx\n")?;
+    fs::write(home.join("ascii"), "a:b\nab\n")?;
+    let code = r#"LC_ALL=en_US.UTF-8
+        cat text | tr -d '\r' | tr '\n' ','
+        cat ascii | cut -c1-2
+        cat ascii | cut -d: -f2
+        echo "$? ${PIPESTATUS[*]}""#;
+    compare(home, code, true).await?;
+    assert!(!forked(home, code, true).await?);
+    Ok(())
+}

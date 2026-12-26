@@ -90,3 +90,7 @@ Save `$?` and `PIPESTATUS` in one assignment immediately after a pipeline. With 
 - Use `jbash -n script.sh` for syntax and `jbash script.sh arg` for an approved JBash script. Noninteractive shells can execute `BASH_ENV`. Use `env -u BASH_ENV` only for an intentionally isolated run.
 - For dense batches, use `"${files[@]:i:n}"` starting at index 0 or `"${@:i:n}"` starting at 1. Iterate over `"${!files[@]}"` for sparse indices.
 - JBash requires UTF-8 arguments and environment values. String length counts bytes. Use the required interpreter for locale-sensitive character counts, exact GNU Bash behavior, persistent jobs or advanced job control. There is no automatic Bash fallback. See [compatibility](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md).
+
+## Chain small reads
+
+Use ordinary syntax with captured output, for example `jbash -c "grep -nE 'foo|bar' file | rev | wc -l"`. Eligible chains have at most eight stages. Byte-order filters include `tr -d '\r'`, `cut -b1-12`, `sort -u` and `uniq -c`. The shared reader also accepts short line limits, several sed ranges, multi-file line counts, numeric UTC date formats, basic path reads, `stat -f %z`, `ls -t`, `comm -23` and SHA-256 reads. Use a matching JUtils build for embedded batch calls. Complex patterns, `ls -ld`, writes such as `jutils replace`, unsupported descriptors and finite file-size limits stay with the original programs.

@@ -58,10 +58,10 @@ pub(crate) fn run(
     shell: &mut Shell<impl ShellExtensions>,
     params: &ExecutionParameters,
     original: &mut Option<fs::File>,
-) -> Option<[u8; 3]> {
+) -> Option<[u8; 8]> {
     let opts = shell.options();
     let single = pipeline.seq.len() == 1;
-    if !(1..=3).contains(&pipeline.seq.len())
+    if !(1..=8).contains(&pipeline.seq.len())
         || pipeline.timed.is_some()
         || opts.interactive
         || opts.posix_mode
@@ -94,7 +94,7 @@ pub(crate) fn run(
     let first = stages[0].as_slice();
     let second = stages.get(1).map_or(&[][..], Vec::as_slice);
     let last = stages.last()?.as_slice();
-    let mut statuses = [0; 3];
+    let mut statuses = [0; 8];
     let locale = |category| {
         ["LC_ALL", category, "LANG"]
             .into_iter()
@@ -114,7 +114,8 @@ pub(crate) fn run(
     let mut completed = None;
     let output = match first {
         ["find", root, args @ ..]
-            if second == ["sort"] || (second == ["wc", "-l"] && stages.len() == 2) =>
+            if (second == ["sort"] && stages.len() <= 3)
+                || (second == ["wc", "-l"] && stages.len() == 2) =>
         {
             if second[0] == "sort" && !matches!(locale("LC_COLLATE"), "C" | "POSIX" | "C.UTF-8") {
                 return None;
@@ -149,25 +150,47 @@ pub(crate) fn run(
                         "LSCOLORS",
                         "LS_COLORS",
                         "BLOCKSIZE",
+                        "LS_SAMESORT",
                     ]
                     .iter()
                     .any(|key| shell.env().is_set(key)))
             {
                 return None;
             }
-            if !c && !ctype.ends_with(".UTF-8") && ctype != "UTF-8" {
+            if (!c || !single && !shell_c) && !ctype.ends_with(".UTF-8") && ctype != "UTF-8" {
                 return None;
             }
-            if stages.len() > 2
-                || (!single
-                    && second != ["wc", "-l"]
-                    && head(second).is_none()
-                    && !(shell_c && second.first() == Some(&"tr")))
+            if stages.iter().any(|stage| {
+                stage
+                    .iter()
+                    .any(|arg| matches!(*arg, "sort" | "uniq" | "comm"))
+            }) && !scoped_c
+                && !matches!(locale("LC_COLLATE"), "C" | "POSIX")
             {
                 return None;
             }
-            let (status, mut bytes, counted) =
-                read(shell.working_dir(), first, second, c, original)?;
+            let (status, mut bytes, counted) = if single
+                && !opts.read_commands_from_stdin
+                && matches!(
+                    first,
+                    ["tr", ..] | ["rev"] | ["cut", ..] | ["sort"] | ["uniq"]
+                ) {
+                // Never consume a pipe, terminal or script speculatively.
+                if first[0] == "tr"
+                    || first.len() == 1
+                    || (first[0] == "cut" && first.len() == 2 && first[1].starts_with('-'))
+                {
+                    let crate::openfiles::OpenFile::Stdin(stdin) = params.try_stdin(shell)? else {
+                        return None;
+                    };
+                    let (status, data) = regular_stdin(stdin, first, c)?;
+                    (status, data, false)
+                } else {
+                    read(shell.working_dir(), first, second, c, original)?
+                }
+            } else {
+                read(shell.working_dir(), first, second, c, original)?
+            };
             statuses[0] = status;
             if single {
                 let Command::Simple(cmd) = &pipeline.seq[0] else {
@@ -183,20 +206,22 @@ pub(crate) fn run(
                 // Normal simple commands populate the command hash and update $_.
                 completed = Some((name, arg));
                 bytes
-            } else if stages.len() == 2 && counted {
-                bytes
-            } else if stages.len() == 2 && second == ["wc", "-l"] {
-                count(memchr_iter(b'\n', &bytes).count())
-            } else if let ["tr", args @ ..] = second {
-                jutils_reads::translate(args, &bytes)?
-            } else if bytes.len() < SHORT {
-                let limit = head(second)?;
-                if let Some(end) = memchr_iter(b'\n', &bytes).nth(limit - 1) {
-                    bytes.truncate(end + 1);
+            } else {
+                for (index, stage) in stages.iter().enumerate().skip(if counted { 2 } else { 1 }) {
+                    if let Some(limit) = head(stage) {
+                        if bytes.len() >= SHORT {
+                            return None;
+                        }
+                        if let Some(end) = memchr_iter(b'\n', &bytes).nth(limit - 1) {
+                            bytes.truncate(end + 1);
+                        }
+                    } else {
+                        let (code, next) = jutils_reads::filter(stage, &bytes, shell_c)?;
+                        statuses[index] = code;
+                        bytes = next;
+                    }
                 }
                 bytes
-            } else {
-                return None;
             }
         }
     };
@@ -236,6 +261,16 @@ fn stage<'a>(command: &'a Command, shell: &'a Shell<impl ShellExtensions>) -> Op
         "cut" | "/usr/bin/cut" => ("cut", "/usr/bin/cut"),
         "nl" | "/usr/bin/nl" => ("nl", "/usr/bin/nl"),
         "tr" | "/usr/bin/tr" => ("tr", "/usr/bin/tr"),
+        "rev" | "/usr/bin/rev" => ("rev", "/usr/bin/rev"),
+        "comm" | "/usr/bin/comm" => ("comm", "/usr/bin/comm"),
+        "stat" | "/usr/bin/stat" => ("stat", "/usr/bin/stat"),
+        "date" | "/bin/date" => ("date", "/bin/date"),
+        "shasum" | "/usr/bin/shasum" => ("shasum", "/usr/bin/shasum"),
+        "basename" | "/usr/bin/basename" => ("basename", "/usr/bin/basename"),
+        "dirname" | "/usr/bin/dirname" => ("dirname", "/usr/bin/dirname"),
+        "readlink" | "/usr/bin/readlink" => ("readlink", "/usr/bin/readlink"),
+        "realpath" | "/bin/realpath" => ("realpath", "/bin/realpath"),
+        "uniq" | "/usr/bin/uniq" => ("uniq", "/usr/bin/uniq"),
         "jutils" | "~/.local/bin/jutils" => ("jutils", ""),
         path if path.starts_with('/')
             && path.ends_with("/jutils")
@@ -304,7 +339,12 @@ fn stage<'a>(command: &'a Command, shell: &'a Shell<impl ShellExtensions>) -> Op
             return None;
         };
         let text = word.value.as_str();
-        let arg = if literal::literal(text.as_bytes()) {
+        let arg = if literal::literal(text.as_bytes())
+            || (text.contains('%')
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"%_-.+/:".contains(&b)))
+        {
             text
         } else if let Some(value) = text.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
             (!value.contains('\'')).then_some(value)?
@@ -322,6 +362,29 @@ fn stage<'a>(command: &'a Command, shell: &'a Shell<impl ShellExtensions>) -> Op
         argv.push(arg);
     }
     Some(argv)
+}
+
+fn regular_stdin(stdin: io::Stdin, argv: &[&str], c: bool) -> Option<(u8, Vec<u8>)> {
+    use std::io::{Seek, SeekFrom};
+    use std::os::{
+        fd::AsFd,
+        unix::fs::{FileExt, MetadataExt},
+    };
+    let mut input = fs::File::from(stdin.as_fd().try_clone_to_owned().ok()?);
+    let meta = input.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 8 << 20 {
+        return None;
+    }
+    let output = fs::metadata("/dev/fd/1").ok()?;
+    if (meta.dev(), meta.ino()) == (output.dev(), output.ino()) {
+        return None;
+    }
+    let start = input.stream_position().ok()?;
+    let mut bytes = vec![0; meta.len().checked_sub(start)? as usize];
+    input.read_exact_at(&mut bytes, start).ok()?;
+    let result = jutils_reads::filter(argv, &bytes, c)?;
+    input.seek(SeekFrom::Start(meta.len())).ok()?;
+    Some(result)
 }
 
 fn head(stage: &[&str]) -> Option<usize> {
@@ -362,7 +425,7 @@ fn compatible_jutils(path: &Path) -> bool {
     // A thin 64-bit Mach-O executable with the read ABI section.
     &header[..4] == b"\xcf\xfa\xed\xfe"
         && header[12..16] == 2u32.to_le_bytes()
-        && memmem::find(&header[..n], b"__jutils_read1\0\0__TEXT\0")
+        && memmem::find(&header[..n], b"__jutils_read2\0\0__TEXT\0")
             .is_some_and(|i| header[..n].get(i + 40..i + 48) == Some(1u64.to_le_bytes().as_slice()))
 }
 

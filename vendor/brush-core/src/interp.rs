@@ -476,7 +476,7 @@ impl Execute for ast::Pipeline {
             None
         };
         #[cfg(not(target_os = "macos"))]
-        let fused: Option<[u8; 3]> = None;
+        let fused: Option<[u8; 8]> = None;
         let (single, stages) = if let Some(codes) = fused {
             let completed = |&code| ExecutionSpawnResult::Completed(ExecutionResult::new(code));
             if self.seq.len() == 1 {

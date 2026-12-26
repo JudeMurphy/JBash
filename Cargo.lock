@@ -1016,6 +1016,7 @@ dependencies = [
 name = "jutils-reads"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "libc",
  "memchr",
 ]
