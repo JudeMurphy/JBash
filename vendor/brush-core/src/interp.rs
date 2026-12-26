@@ -548,6 +548,8 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
 
     let running = background::start();
     let pid = running.0.pid;
+    // What this shell ignores, the job ignores from its first moment.
+    running.0.set_handled(cloned_shell.traps());
     cloned_shell.traps_mut().background = Some(running.0.clone());
     let _ = cloned_shell
         .env_mut()

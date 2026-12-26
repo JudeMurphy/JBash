@@ -224,3 +224,15 @@ async fn many_jobs_fit_in_the_usual_file_limit() -> io::Result<()> {
     ])
     .await
 }
+
+#[tokio::test]
+async fn jobs_ignore_what_their_shell_ignores() -> io::Result<()> {
+    like_bash(&[
+        "trap '' TERM; (sleep 0.1; echo lives; exit 2) & kill $!; wait $!; echo $?",
+        "trap '' TERM; (trap - TERM; >up; sleep 5 &>/dev/null; exit 2) & \
+            while [ ! -e up ]; do sleep 0.02; done; kill $!; wait $!; echo $?",
+        "trap '' TERM; (trap 'exit 7' TERM; >up; while :; do sleep 0.02; done) & \
+            while [ ! -e up ]; do sleep 0.02; done; kill $!; wait $!; echo $?",
+    ])
+    .await
+}
