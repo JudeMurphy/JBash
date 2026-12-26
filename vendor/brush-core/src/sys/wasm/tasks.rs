@@ -20,6 +20,8 @@ where
     )
 }
 
+pub(crate) use spawn as spawn_apart;
+
 /// Lets the futures started with [`spawn`] go on.
 pub(crate) async fn let_others_run() {
     tokio::task::yield_now().await;

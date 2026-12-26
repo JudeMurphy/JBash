@@ -23,6 +23,8 @@ pub struct JobManager {
     pub jobs: Vec<Job>,
     // JBash: $! outlives wait and changes only on a background launch.
     pub(crate) last_background_pid: Option<i32>,
+    // JBash: what ended jobs returned, for a `wait` that names them later.
+    ended: Vec<(sys::process::ProcessId, u8)>,
 }
 
 /// Represents a task that is part of a job.
@@ -95,6 +97,7 @@ impl JobManager {
         reason = "push() guarantees the vector length is >= 1"
     )]
     pub fn add_as_current(&mut self, mut job: Job) -> &Job {
+        self.jobs.retain(|job| !job.inherited);
         for j in &mut self.jobs {
             if matches!(j.annotation, JobAnnotation::Current) {
                 j.annotation = JobAnnotation::Previous;
@@ -109,6 +112,50 @@ impl JobManager {
 
         #[allow(clippy::unwrap_used, reason = "we just pushed an element")]
         self.jobs.last().unwrap()
+    }
+
+    /// JBash: returns the jobs a subshell starts with.
+    pub(crate) fn for_subshell(&self) -> Self {
+        let jobs = self.jobs.iter().map(|job| Job {
+            tasks: VecDeque::new(),
+            annotation: job.annotation.clone(),
+            id: job.id,
+            command_line: job.command_line.clone(),
+            state: job.state.clone(),
+            pid: job.pid,
+            status: 0,
+            inherited: true,
+        });
+        Self {
+            jobs: jobs.collect(),
+            last_background_pid: self.last_background_pid,
+            ended: vec![],
+        }
+    }
+
+    /// JBash: forgets the jobs that have ended, but not what they returned.
+    pub fn remove_ended(&mut self) {
+        let ended = &mut self.ended;
+        self.jobs.retain(|job| {
+            let done = matches!(job.state, JobState::Done);
+            if done && let Some(pid) = job.pid {
+                ended.push((pid, job.status));
+            }
+            !done
+        });
+    }
+
+    /// JBash: returns the exit status of a job that has ended.
+    ///
+    /// # Arguments
+    ///
+    /// * `pid` - The job's process ID.
+    pub fn ended_status(&self, pid: sys::process::ProcessId) -> Option<u8> {
+        self.ended
+            .iter()
+            .rev()
+            .find(|(other, _)| *other == pid)
+            .map(|(_, status)| *status)
     }
 
     /// Returns the current job, if there is one.
@@ -163,23 +210,27 @@ impl JobManager {
 
     /// Waits for all managed jobs to complete.
     pub async fn wait_all(&mut self) -> Result<Vec<Job>, error::Error> {
+        self.jobs.retain(|job| !job.inherited);
         for job in &mut self.jobs {
             // The caller wants the jobs, not their statuses: `wait` with no operands returns 0
             // whatever they were.
             let _ = job.wait().await?;
         }
 
+        self.ended.clear();
         Ok(self.sweep_completed_jobs())
     }
 
     /// Polls all managed jobs for completion.
     pub fn poll(&mut self) -> Result<Vec<JobResult>, error::Error> {
+        self.jobs.retain(|job| !job.inherited);
         let mut results = Vec::with_capacity(self.jobs.len());
 
         let mut i = 0;
         while i != self.jobs.len() {
             if let Some(result) = self.jobs[i].poll_done()? {
                 let job = self.jobs.remove(i);
+                self.ended.extend(job.pid.map(|pid| (pid, job.status)));
                 results.push((job, result));
             } else if matches!(self.jobs[i].state, JobState::Done) {
                 // TODO(jobs): This is a workaround to remove jobs that are done but for which we
@@ -270,6 +321,13 @@ pub struct Job {
 
     /// The current operational state of the job.
     pub state: JobState,
+
+    // JBash: the number `$!` gives, also after the job has ended, and what it returned.
+    pid: Option<sys::process::ProcessId>,
+    status: u8,
+    /// JBash: a job of the shell this one is a subshell of. It is listed, as in `$(jobs -p)`,
+    /// but only its own shell can wait for it.
+    pub inherited: bool,
 }
 
 impl Display for Job {
@@ -294,13 +352,24 @@ impl Job {
     where
         I: IntoIterator<Item = JobTask>,
     {
-        Self {
+        let mut job = Self {
             id: 0,
             tasks: tasks.into_iter().collect(),
             annotation: JobAnnotation::None,
             command_line,
             state,
-        }
+            pid: None,
+            status: 0,
+            inherited: false,
+        };
+        job.pid = job.task_pid();
+        job
+    }
+
+    /// JBash: gives a job without a process of its own the number `$!` gives.
+    pub(crate) fn or_pid(mut self, pid: impl FnOnce() -> sys::process::ProcessId) -> Self {
+        self.pid = self.pid.or_else(|| Some(pid()));
+        self
     }
 
     /// Returns a pid-style string for the job.
@@ -349,6 +418,10 @@ impl Job {
             match task.poll() {
                 Some(r) => {
                     self.tasks.remove(0);
+                    self.status = match &r {
+                        Ok(result) => result.exit_code.into(),
+                        Err(error) => crate::ExecutionExitCode::from(error).into(),
+                    };
                     result = Some(r);
                 }
                 None => {
@@ -372,6 +445,7 @@ impl Job {
             match task.wait().await? {
                 JobTaskWaitResult::Completed(execution_result) => {
                     result = execution_result;
+                    self.status = result.exit_code.into();
                     self.tasks.pop_back();
                 }
                 JobTaskWaitResult::Stopped => {
@@ -432,7 +506,12 @@ impl Job {
 
     /// Checks whether the job can be signaled.
     pub fn check_signalable(&self) -> Result<(), error::Error> {
-        if let Some(pgid) = self.own_process_group() {
+        if let Some(result) = self
+            .pid
+            .and_then(|pid| crate::background::signal(pid, None))
+        {
+            result
+        } else if let Some(pgid) = self.own_process_group() {
             sys::signal::check_process_group_signalable(pgid)
         } else if let Some(pid) = self.representative_pid() {
             sys::signal::check_signalable(pid)
@@ -448,6 +527,12 @@ impl Job {
     ///
     /// * `signal` - The signal to send to the job.
     pub fn kill(&mut self, signal: traps::TrapSignal) -> Result<(), error::Error> {
+        if let Some(result) = self
+            .pid
+            .and_then(|pid| crate::background::signal(pid, Some(signal)))
+        {
+            return result;
+        }
         if let Some(pgid) = self.own_process_group() {
             sys::signal::kill_process_group(pgid, signal)?;
         } else if let Some(pid) = self.representative_pid() {
@@ -466,7 +551,11 @@ impl Job {
     }
 
     /// Tries to retrieve a "representative" pid for the job.
-    pub fn representative_pid(&self) -> Option<sys::process::ProcessId> {
+    pub const fn representative_pid(&self) -> Option<sys::process::ProcessId> {
+        self.pid
+    }
+
+    fn task_pid(&self) -> Option<sys::process::ProcessId> {
         for task in &self.tasks {
             match task {
                 JobTask::External(p) => {

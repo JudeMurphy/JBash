@@ -40,6 +40,25 @@ impl ChildProcess {
         }
     }
 
+    /// JBash: waits for the process in a task of its own, so that it is gone as soon as it has
+    /// ended. Loops such as `while ps -p $!` depend on that.
+    ///
+    /// # Arguments
+    ///
+    /// * `spawner` - What starts the task.
+    #[must_use]
+    pub(crate) fn reaped_by(mut self, spawner: &impl crate::extensions::TaskSpawner) -> Self {
+        let future = self
+            .exec_future
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let ended = spawner
+            .spawn(future)
+            .map(|ended| ended.unwrap_or_else(|err| Err(std::io::Error::other(err.to_string()))));
+        self.exec_future = std::sync::Mutex::new(Box::pin(ended));
+        self
+    }
+
     /// Marks the process as a native child of the shell's, with the given IDs: job
     /// control signals it, and waiting for it notices when it stops.
     ///
