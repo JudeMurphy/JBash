@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map;
+use std::sync::OnceLock;
 
 use crate::Shell;
 use crate::error;
@@ -139,7 +140,8 @@ impl ShellEnvironment {
             HashMap::with_capacity(self.entry_count);
 
         for (_, var_map) in self.scopes.iter().rev() {
-            for (name, var) in var_map.iter().filter(|(_, v)| v.is_exported()) {
+            // A pending SHELL is never exported, so don't look it up for every child.
+            for (name, var) in var_map.variables.iter().filter(|(_, v)| v.is_exported()) {
                 // Only insert the variable if it hasn't been seen yet.
                 if let hash_map::Entry::Vacant(entry) = visible_vars.entry(name) {
                     entry.insert(var);
@@ -473,6 +475,21 @@ impl ShellEnvironment {
     ) -> Result<(), error::Error> {
         self.add(name, var, EnvironmentScope::Global)
     }
+
+    /// Provides the user's login shell as the global `SHELL` when a script first reads it.
+    /// Asking the directory service takes about a millisecond on macOS.
+    pub(crate) fn set_login_shell_on_demand(&mut self) {
+        self.scopes[0].1.login_shell = Some(OnceLock::new());
+        self.entry_count += 1;
+    }
+}
+
+const LOGIN_SHELL_NAME: &str = "SHELL";
+
+fn login_shell() -> Option<(String, ShellVariable)> {
+    let path = crate::sys::users::get_current_user_default_shell()?;
+    let var = ShellVariable::new(path.to_string_lossy().to_string());
+    Some((LOGIN_SHELL_NAME.into(), var))
 }
 
 /// Represents a map from names to shell variables.
@@ -480,6 +497,10 @@ impl ShellEnvironment {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShellVariableMap {
     variables: HashMap<String, ShellVariable>,
+    /// The unassigned `SHELL`, resolved on first use. See
+    /// [`ShellEnvironment::set_login_shell_on_demand`].
+    #[cfg_attr(feature = "serde", serde(skip))]
+    login_shell: Option<OnceLock<Option<(String, ShellVariable)>>>,
 }
 
 impl ShellVariableMap {
@@ -489,7 +510,26 @@ impl ShellVariableMap {
 
     /// Returns an iterator over all the variables in the map.
     pub fn iter(&self) -> impl Iterator<Item = (&String, &ShellVariable)> {
-        self.variables.iter()
+        self.variables.iter().chain(self.pending_login_shell())
+    }
+
+    fn pending_login_shell(&self) -> Option<(&String, &ShellVariable)> {
+        let (name, var) = self
+            .login_shell
+            .as_ref()?
+            .get_or_init(login_shell)
+            .as_ref()?;
+        Some((name, var))
+    }
+
+    fn take_login_shell(&mut self, name: &str) -> Option<ShellVariable> {
+        if name != LOGIN_SHELL_NAME {
+            return None;
+        }
+        let cell = self.login_shell.take()?;
+        cell.into_inner()
+            .unwrap_or_else(login_shell)
+            .map(|(_, var)| var)
     }
 
     /// Tries to retrieve an immutable reference to the variable with the given name.
@@ -498,7 +538,11 @@ impl ShellVariableMap {
     ///
     /// * `name` - The name of the variable to retrieve.
     pub fn get(&self, name: &str) -> Option<&ShellVariable> {
-        self.variables.get(name)
+        self.variables.get(name).or_else(|| {
+            (name == LOGIN_SHELL_NAME)
+                .then(|| self.pending_login_shell())?
+                .map(|(_, var)| var)
+        })
     }
 
     /// Tries to retrieve a mutable reference to the variable with the given name.
@@ -507,6 +551,9 @@ impl ShellVariableMap {
     ///
     /// * `name` - The name of the variable to retrieve.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut ShellVariable> {
+        if let Some(var) = self.take_login_shell(name) {
+            self.variables.insert(name.into(), var);
+        }
         self.variables.get_mut(name)
     }
 
@@ -521,7 +568,8 @@ impl ShellVariableMap {
     ///
     /// * `name` - The name of the variable to unset.
     pub fn unset(&mut self, name: &str) -> Option<ShellVariable> {
-        self.variables.remove(name)
+        let pending = self.take_login_shell(name);
+        self.variables.remove(name).or(pending)
     }
 
     /// Sets a variable in the map.
@@ -531,7 +579,9 @@ impl ShellVariableMap {
     /// * `name` - The name of the variable to set.
     /// * `var` - The variable to set.
     pub fn set<N: Into<String>>(&mut self, name: N, var: ShellVariable) -> Option<ShellVariable> {
-        self.variables.insert(name.into(), var)
+        let name = name.into();
+        let pending = self.take_login_shell(&name);
+        self.variables.insert(name, var).or(pending)
     }
 }
 

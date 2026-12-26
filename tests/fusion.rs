@@ -844,3 +844,27 @@ fn subshell_writers_keep_broken_pipes_silent() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn login_shell_is_looked_up_only_when_read() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    for code in [
+        r#"echo "$SHELL"; declare -p SHELL; echo ${!SHELL*} ${#SHELL}"#,
+        r#"set | grep ^SHELL=; /usr/bin/env | grep -c ^SHELL="#,
+        r#"export SHELL; /usr/bin/env | grep ^SHELL="#,
+        r#"unset SHELL; echo "${SHELL-gone}"; SHELL=x; declare -p SHELL; unset SHELL; echo "${SHELL-gone}""#,
+        r#"SHELL+=x; echo "$SHELL"; (SHELL=2; echo "$SHELL"); echo "$SHELL""#,
+        r#"f() { local SHELL=q; echo "$SHELL"; }; f; echo "$SHELL"; SHELL=a /usr/bin/env | grep ^SHELL="#,
+        r#"readonly SHELL; (SHELL=2) 2>/dev/null; echo "$? $SHELL""#,
+    ] {
+        let ours = run(jbash(home).env_remove("SHELL").args(["-c", code]), "").await?;
+        let bash = shell(Path::new("/bin/bash"), home)
+            .env_remove("SHELL")
+            .args(["-c", code])
+            .output()
+            .await?;
+        assert_eq!(ours.stdout, bash.stdout, "{code}");
+    }
+    Ok(())
+}

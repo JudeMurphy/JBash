@@ -467,12 +467,7 @@ pub(crate) fn init_well_known_vars(
     // SHELL (if not already set)
     if !shell.env().is_set("SHELL") {
         // Per docs, this should be the user's default login shell -- not the current shell.
-        if let Some(default_shell) = sys::users::get_current_user_default_shell() {
-            shell.env_mut().set_global(
-                "SHELL",
-                ShellVariable::new(default_shell.to_string_lossy().to_string()),
-            )?;
-        }
+        shell.env_mut().set_login_shell_on_demand();
     }
 
     // SHELLOPTS
