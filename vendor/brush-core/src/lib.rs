@@ -27,6 +27,7 @@ pub mod history;
 pub mod int_utils;
 pub mod interfaces;
 mod interp;
+mod numeric_loop;
 mod ioutils;
 pub mod jobs;
 mod keywords;

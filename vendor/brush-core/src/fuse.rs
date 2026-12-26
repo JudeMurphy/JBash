@@ -110,6 +110,15 @@ pub(crate) fn run(
     let c = scoped_c || shell_c;
     let mut completed = None;
     let output = match first {
+        // A bare cat between the file reader and a draining wc is an
+        // identity filter. Every stage already passed PATH and fd checks.
+        ["cat", file]
+            if stages.len() > 2
+                && last == ["wc", "-l"]
+                && stages[1..stages.len()-1].iter().all(|s| s.as_slice() == ["cat"]) =>
+        {
+            jutils_reads::count_lines(shell.working_dir(), file)?
+        }
         ["find", root, args @ ..]
             if (second == ["sort"] && stages.len() <= 3)
                 || (second == ["wc", "-l"] && stages.len() == 2) =>

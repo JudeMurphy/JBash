@@ -197,6 +197,16 @@ fn deref_lvalue(
     lvalue: &ast::ArithmeticTarget,
     depth: u32,
 ) -> Result<i64, EvalError> {
+    // A canonical unsigned decimal has no nested references. Keep leading
+    // zeroes (octal), overflow and non-scalar values on the full parser.
+    if let ast::ArithmeticTarget::Variable(name) = lvalue
+        && let Some(text) = shell.env_var(name).and_then(|v| v.ascii_string())
+        && (text == "0" || matches!(text.as_bytes().first(), Some(b'1'..=b'9')))
+        && let Ok(n) = text.parse::<i64>()
+    {
+        return Ok(n);
+    }
+
     let value_str: Cow<'_, str> = match lvalue {
         ast::ArithmeticTarget::Variable(name) => get_var_value(shell, name.as_str())?,
         ast::ArithmeticTarget::ArrayElement(name, index_expr) => {

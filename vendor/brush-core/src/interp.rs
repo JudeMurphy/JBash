@@ -1211,6 +1211,7 @@ impl Execute for (WhileOrUntil, &ast::WhileOrUntilClauseCommand) {
         let mut condition_params = params.clone();
         condition_params.suppress_errexit = true;
 
+        let mut try_batch = is_while;
         loop {
             let condition_result = test_condition.execute(shell, &condition_params).await?;
 
@@ -1241,6 +1242,10 @@ impl Execute for (WhileOrUntil, &ast::WhileOrUntilClauseCommand) {
 
             if is_break || result.is_continue() {
                 break;
+            }
+            if try_batch {
+                try_batch = false;
+                let _ = crate::numeric_loop::batch(shell, test_condition, &body.list);
             }
         }
 
