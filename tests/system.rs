@@ -264,6 +264,96 @@ async fn startup_exit() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn setup_file_serves_only_the_outer_command() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let file = tmp.path().join("agent.sh");
+    let setup = "H=/tmp/h L='a b'; export X=1; go() { echo \"go $1\"; }; list=(1 \"2 3\")\n\
+        if [ -e STOP ]; then echo stopped >&2; exit 77; fi\n";
+    fs::write(&file, setup)?;
+    let with = |args: &[&str]| {
+        let mut cmd = jbash(tmp.path());
+        cmd.env("JBASH_ENV", &file).args(args);
+        cmd
+    };
+
+    // The same values, arguments and status as inline.
+    let code = "echo \"$H|$L|$X|${list[1]}|$0|$*\"; go now; false";
+    let inline = format!("{setup}{code}");
+    let ours = run(&mut with(&["-c", code, "name", "a", "b c"]), "").await?;
+    let bash = run(
+        jbash(tmp.path()).args(["-c", &inline, "name", "a", "b c"]),
+        "",
+    )
+    .await?;
+    assert_eq!(ours, bash);
+    assert_eq!(ours.stdout, b"/tmp/h|a b|1|2 3|name|a b c\ngo now\n");
+
+    // Nothing the command starts sees the variable or the file.
+    let exe = env!("CARGO_BIN_EXE_jbash");
+    for child in [
+        "/usr/bin/env",
+        "/usr/bin/env | /bin/cat",
+        "exec /usr/bin/env",
+        "/bin/bash -c 'echo \"[$H]\"; env'",
+        &format!("{exe} -c 'echo \"[$H]\"; env'"),
+    ] {
+        let out = run(&mut with(&["-c", child]), "").await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("X=1"), "{out:?}");
+        assert!(
+            !text.contains("JBASH_ENV") && !text.contains("/tmp/h"),
+            "{out:?}"
+        );
+    }
+
+    // Only `-c` reads it, and a script it does not reach passes nothing on either.
+    fs::write(tmp.path().join("script"), "echo \"[$H]\"; /usr/bin/env\n")?;
+    for (args, input) in [
+        (&["script"][..], ""),
+        (&["-s"], "echo \"[$H]\"; /usr/bin/env\n"),
+    ] {
+        let out = run(&mut with(args), input).await?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.starts_with("[]\n") && !text.contains("JBASH_ENV"),
+            "{out:?}"
+        );
+    }
+
+    // An empty value is no file. The simplest commands read the file as well.
+    let out = run(
+        jbash(tmp.path())
+            .env("JBASH_ENV", "")
+            .args(["-c", "echo ok"]),
+        "",
+    )
+    .await?;
+    assert_eq!(out.stdout, b"ok\n");
+    fs::write(tmp.path().join("STOP"), "")?;
+    for code in ["touch ran", "true", ":", "echo ran", "printf ran"] {
+        let out = run(&mut with(&["-c", code]), "").await?;
+        assert_eq!(out.status.code(), Some(77), "{code}");
+        assert!(
+            out.stdout.is_empty() && out.stderr == b"stopped\n",
+            "{out:?}"
+        );
+    }
+
+    // Without its file the command does not run.
+    fs::write(tmp.path().join("bad.sh"), "H=1\nif then\n")?;
+    for (path, code) in [("missing.sh", 127), (".", 126), ("bad.sh", 2)] {
+        for command in ["touch ran", "true"] {
+            let mut cmd = jbash(tmp.path());
+            let out = run(cmd.env("JBASH_ENV", path).args(["-c", command]), "").await?;
+            assert_eq!(out.status.code(), Some(code), "{path} {command}");
+            assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "{out:?}");
+        }
+    }
+    assert!(!tmp.path().join("ran").exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn startup() -> io::Result<()> {
     let tmp = TempDir::new()?;
     for (name, code) in [

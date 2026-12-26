@@ -65,6 +65,16 @@ fn run(args: cli::Args) -> Result<u8> {
             plain = false;
         }
     }
+    // Only this call reads its setup file. Without the variable, nothing it starts does.
+    let setup = env::var_os("JBASH_ENV");
+    if setup.is_some() {
+        // SAFETY: no other thread is running yet.
+        unsafe { env::remove_var("JBASH_ENV") };
+    }
+    let setup = setup
+        .filter(|path| !path.is_empty() && args.command.is_some())
+        .map(PathBuf::from);
+    plain &= setup.is_none();
     // Standalone commands with no observable shell state can skip interpreter setup.
     if plain && let Some(text) = args.command.as_deref() {
         match text.trim_matches([' ', '\t', '\n']) {
@@ -113,12 +123,12 @@ fn run(args: cli::Args) -> Result<u8> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(execute(args));
+    let result = runtime.block_on(execute(args, setup));
     runtime.shutdown_background();
     result
 }
 
-async fn execute(mut args: cli::Args) -> Result<u8> {
+async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     let stdin = args.script.is_none() && args.command.is_none();
     let mut shell = Shell::builder()
         .shell_name(args.name.clone())
@@ -188,6 +198,20 @@ async fn execute(mut args: cli::Args) -> Result<u8> {
     }
     if let Some(code) = startup(&mut shell, &args).await? {
         return Ok(code);
+    }
+    if let Some(path) = setup {
+        // The command relies on this file, so one that is missing or invalid ends the call.
+        let file = std::fs::File::open(&path)
+            .map_err(|e| brush_core::Error::from(ErrorKind::FailedSourcingFile(path.clone(), e)))?;
+        if path.is_file()
+            && let Err(error) = shell.parse(file)
+        {
+            eprintln!("jbash: {}: {error}", path.display());
+            return Ok(2);
+        }
+        if source(&mut shell, path).await? {
+            return Ok(shell.last_exit_status());
+        }
     }
     shell.options_mut().fuse_pipelines = args.fuse && !args.interactive;
     if args.session {
