@@ -1,6 +1,7 @@
 //! Background jobs and subshells against the system's Bash: a job that failed must never read
 //! as a success, and nothing may wait for ever.
 mod support;
+use futures::{StreamExt as _, TryStreamExt as _};
 use nix::{
     sys::signal::{Signal, kill, killpg},
     unistd::Pid,
@@ -312,8 +313,11 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
             io::Result::Ok(())
         })
     });
-    futures::future::try_join_all(checks).await?;
-    Ok(())
+    // All at once would take longer to start than some of the programs run.
+    futures::stream::iter(checks)
+        .buffer_unordered(6)
+        .try_collect()
+        .await
 }
 
 /// Compares two loops in the same shell version, so that a busy computer slows both.
@@ -323,7 +327,8 @@ async fn a_background_job_does_not_slow_a_loop() -> io::Result<()> {
     let mut best = [Duration::MAX; 2];
     for _ in 0..3 {
         for (best, job) in best.iter_mut().zip([":", "sleep 20 &>/dev/null &"]) {
-            let code = format!("{job}\nfor ((i=0;i<40000;i++)); do x=$i; done; kill $! 2>/dev/null");
+            let code =
+                format!("{job}\nfor ((i=0;i<40000;i++)); do x=$i; done; kill $! 2>/dev/null");
             let mut cmd = jbash(tmp.path());
             let start = std::time::Instant::now();
             finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
