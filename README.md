@@ -4,12 +4,12 @@
 
 In all four file tasks below, JBash beat **every one of the eight shells we tested**. Same output, checked byte for byte.
 
-Count the lines in [16 files](bench/shell-results.json#L32): **JBash 6.9 ms** · Fish 29 ms · Nushell 36 ms · macOS Bash 59 ms · Zsh 61 ms
+Count the lines in [16 files](bench/shell-results.json#L39): **JBash 9.4 ms** · Fish 77 ms · Nushell 87 ms · macOS Bash 120 ms · Zsh 120 ms
 
 ## Why use JBash
 
 - **Your scripts stay Bash.** Write the pipelines you already write. Check the [compatibility matrix](docs/compatibility.md) before switching.
-- **Fewer programs to start.** `cat file | wc -l` is counted inside the shell, and common file reads run through [JUtils](https://github.com/JudeMurphy/JUtils) in memory.
+- **Fewer programs to start.** `cat file | wc -l` is counted inside the shell, and common file reads run through [JUtils](https://github.com/JudeMurphy/JUtils) in memory, also a `jutils batch` with several reads.
 - **It is checked.** Every benchmark below compares output, errors and exit status.
 
 ## For AI agents
@@ -34,84 +34,84 @@ There is a [skill](.agents/skills/jbash/SKILL.md) for Codex and Claude Code. If 
 
 **Time** is the median for the whole script, startup included. **Speed** is how often it finishes per second. The last column compares each shell with JBash.
 
-### [Count lines in 16 files with `cat | wc -l`](bench/shell-results.json#L32)
+### [Count lines in 16 files with `cat | wc -l`](bench/shell-results.json#L39)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
-| **JBash** | **6.9** | **145** | **Fastest** |
-| Bash | 59 | 17 | 8.6× slower |
-| Zsh | 61 | 16 | 8.9× slower |
-| Dash | 58 | 17 | 8.4× slower |
-| Ksh | 57 | 18 | 8.3× slower |
-| Brush | 76 | 13 | 11× slower |
-| Bash 5 | 67 | 15 | 9.8× slower |
-| Fish | 29 | 34 | 4.2× slower |
-| Nushell | 36 | 28 | 5.2× slower |
+| **JBash** | **9.4** | **107** | **Fastest** |
+| Bash | 120 | 8.4 | 13× slower |
+| Zsh | 120 | 8.4 | 13× slower |
+| Dash | 115 | 8.7 | 12× slower |
+| Ksh | 117 | 8.5 | 13× slower |
+| Brush | 198 | 5.1 | 21× slower |
+| Bash 5 | 167 | 6.0 | 18× slower |
+| Fish | 77 | 13 | 8.2× slower |
+| Nushell | 87 | 11 | 9.3× slower |
 
-### [SHA-256 of a file](bench/shell-results.json#L182)
+### [SHA-256 of a file](bench/shell-results.json#L192)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
-| **JBash** | **5.8** | **173** | **Fastest** |
-| Bash | 17 | 57 | 3.0× slower |
-| Zsh | 18 | 55 | 3.1× slower |
-| Dash | 16 | 62 | 2.8× slower |
-| Ksh | 17 | 59 | 2.9× slower |
-| Brush | 22 | 45 | 3.8× slower |
-| Bash 5 | 23 | 43 | 4.0× slower |
-| Fish | 19 | 52 | 3.3× slower |
-| Nushell | 24 | 41 | 4.2× slower |
+| **JBash** | **9.7** | **103** | **Fastest** |
+| Bash | 28 | 35 | 2.9× slower |
+| Zsh | 34 | 29 | 3.5× slower |
+| Dash | 24 | 41 | 2.5× slower |
+| Ksh | 29 | 34 | 3.0× slower |
+| Brush | 41 | 24 | 4.2× slower |
+| Bash 5 | 46 | 22 | 4.7× slower |
+| Fish | 38 | 26 | 3.9× slower |
+| Nushell | 48 | 21 | 4.9× slower |
 
 <details>
-<summary><strong>Three more tasks, including the one Dash and Ksh win</strong></summary>
+<summary><strong>Three more tasks, including the one Dash wins</strong></summary>
 
-### [Count hits in 16 files with `grep | wc -l`](bench/shell-results.json#L82)
-
-| Shell | Time (ms) | Speed (per s) | vs JBash |
-|---|---:|---:|---:|
-| **JBash** | **6.0** | **167** | **Fastest** |
-| Bash | 55 | 18 | 9.2× slower |
-| Zsh | 57 | 18 | 9.4× slower |
-| Dash | 51 | 20 | 8.5× slower |
-| Ksh | 53 | 19 | 8.8× slower |
-| Brush | 67 | 15 | 11× slower |
-| Bash 5 | 61 | 16 | 10× slower |
-| Fish | 30 | 33 | 5.1× slower |
-| Nushell | 33 | 30 | 5.6× slower |
-
-### [Count hits in 16 files with `grep -cF`](bench/shell-results.json#L132)
+### [Count hits in 16 files with `grep | wc -l`](bench/shell-results.json#L90)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
-| **JBash** | **5.8** | **172** | **Fastest** |
-| Bash | 41 | 24 | 7.1× slower |
-| Zsh | 40 | 25 | 6.9× slower |
-| Dash | 37 | 27 | 6.4× slower |
-| Ksh | 38 | 26 | 6.6× slower |
-| Brush | 46 | 22 | 7.9× slower |
-| Bash 5 | 47 | 21 | 8.0× slower |
-| Fish | 25 | 40 | 4.3× slower |
-| Nushell | 29 | 34 | 5.0× slower |
+| **JBash** | **8.8** | **114** | **Fastest** |
+| Bash | 120 | 8.4 | 14× slower |
+| Zsh | 133 | 7.5 | 15× slower |
+| Dash | 124 | 8.0 | 14× slower |
+| Ksh | 143 | 7.0 | 16× slower |
+| Brush | 161 | 6.2 | 18× slower |
+| Bash 5 | 139 | 7.2 | 16× slower |
+| Fish | 80 | 12 | 9.1× slower |
+| Nushell | 80 | 13 | 9.1× slower |
 
-### [Print “ready”](bench/shell-results.json#L232)
+### [Count hits in 16 files with `grep -cF`](bench/shell-results.json#L141)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
-| **JBash** | **3.6** | **276** | Not first |
-| Bash | 4.0 | 249 | 1.1× slower |
-| Zsh | 4.2 | 236 | 1.2× slower |
-| Dash | 2.8 | 362 | 1.3× faster |
-| Ksh | 3.2 | 315 | 1.1× faster |
-| Brush | 6.5 | 153 | 1.8× slower |
-| Bash 5 | 9.3 | 108 | 2.6× slower |
-| Fish | 5.5 | 181 | 1.5× slower |
-| Nushell | 9.9 | 101 | 2.7× slower |
+| **JBash** | **8.5** | **117** | **Fastest** |
+| Bash | 109 | 9.2 | 13× slower |
+| Zsh | 94 | 11 | 11× slower |
+| Dash | 92 | 11 | 11× slower |
+| Ksh | 95 | 11 | 11× slower |
+| Brush | 126 | 7.9 | 15× slower |
+| Bash 5 | 123 | 8.1 | 14× slower |
+| Fish | 73 | 14 | 8.6× slower |
+| Nushell | 76 | 13 | 8.8× slower |
+
+### [Print “ready”](bench/shell-results.json#L243)
+
+| Shell | Time (ms) | Speed (per s) | vs JBash |
+|---|---:|---:|---:|
+| **JBash** | **6.8** | **147** | Not first |
+| Bash | 6.5 | 155 | tie |
+| Zsh | 10 | 100 | 1.5× slower |
+| Dash | 5.7 | 175 | 1.2× faster |
+| Ksh | 6.3 | 158 | tie |
+| Brush | 15 | 67 | 2.2× slower |
+| Bash 5 | 21 | 49 | 3.0× slower |
+| Fish | 12 | 81 | 1.8× slower |
+| Nushell | 21 | 48 | 3.1× slower |
 
 </details>
 
-[Apple M3 Ultra · macOS 27.0.1 · JBash 073cc34 · Bash 3.2.57 and 5.3.20 · Zsh 5.9 · Dash build 16 · Ksh 93u+ · Brush 0.5.0 · Fish 4.10.0 · Nu 0.118.0](bench/shell-results.json)
+[Apple M3 Ultra · macOS 27.0.1 · JBash dc2a881 with JUtils fa72594 · Bash 3.2.57 and 5.3.20 · Zsh 5.9 · Dash build 16 · Ksh 93u+ · Brush 0.5.0 · Fish 4.10.0 · Nu 0.118.0](bench/shell-results.json)
 
-[31 randomized rounds](bench/shell-results.json) per task with a warm cache. Nushell uses its external-command syntax. Every run checked exact bytes, stderr and exit status. [Reproduce the comparison](bench/README.md).
+[31 randomized rounds](bench/shell-results.json) per task with a warm cache. Nushell uses its external-command syntax. Every run checked exact bytes, stderr and exit status. [Reproduce the comparison](bench/README.md). Other work kept the Mac busy during this run (load average 57 on 32 cores at the start), so times are higher than on an idle Mac. All tools ran under the same conditions in shuffled order.
 
 ## Install
 With rustup and the Xcode Command Line Tools, build from sibling checkouts.
@@ -129,8 +129,9 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 ```
 
 ## Limits
-- Dash and Ksh printed “ready” faster. An open Dash session also answers trivial commands faster.
+- Dash prints “ready” about 1 ms faster. macOS Bash and Ksh are level with JBash there. In very short scripts this start-up time decides. An open Dash session also answers trivial commands faster.
 - Terminal output, redirections and unsupported pipelines can require external programs.
+- `declare -i a=2 b=a*3` sets `b` to 0. Bash sets it to 6. Use two lines.
 - Bash compatibility is incomplete.
 
 JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The [patched core](vendor/brush-core) retains its [MIT license](vendor/brush-core/LICENSE).
