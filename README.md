@@ -145,7 +145,7 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 ## Limits
 - Dash prints “ready” about 1 ms faster. macOS Bash and Ksh are level with JBash there. In very short scripts this start-up time decides. An open Dash session also answers trivial commands faster.
 - Terminal output, redirections and unsupported pipelines can require external programs.
-- JBash is not a full replacement for Bash. `select` and `coproc` do not work, a `RETURN` trap set inside a function does not run, namerefs, `disown`, `SECONDS=` and `RANDOM=` behave differently, and error messages have other words. The [compatibility matrix](docs/compatibility.md) has the full list. Use Bash for scripts that need these.
+- JBash is not a full replacement for Bash. `select` and `coproc` do not work, a `RETURN` trap set inside a function does not run, namerefs, `disown`, `SECONDS=` and `RANDOM=` behave differently. Some failures return another exit code, and error messages have other words. The [compatibility matrix](docs/compatibility.md) has the full list. Use Bash for scripts that need these.
 
 JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The [patched core](vendor/brush-core) retains its [MIT license](vendor/brush-core/LICENSE).
 
