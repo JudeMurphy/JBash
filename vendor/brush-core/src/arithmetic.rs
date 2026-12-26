@@ -76,6 +76,40 @@ impl ExpandAndEvaluate for ast::UnexpandedArithmeticExpr {
     }
 }
 
+/// Parses an expression. As in bash, `--` and `++` are two signs unless they touch a variable,
+/// so `$((-$n))` works for a negative `n`.
+fn parse(text: &str) -> Result<ast::ArithmeticExpr, brush_parser::WordParseError> {
+    brush_parser::arithmetic::parse(text).or_else(|err| {
+        if !text.contains("--") && !text.contains("++") {
+            return Err(err);
+        }
+        let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let mut signs = String::with_capacity(text.len() + 8);
+        let mut rest = text;
+        while let Some(at) = rest.find("--").into_iter().chain(rest.find("++")).min() {
+            let (before, after) = (&rest[..at], &rest[at + 2..]);
+            signs.push_str(before);
+            let word = signs.trim_end();
+            let word = &word[word.rfind(|c| !is_name(c)).map_or(0, |i| i + 1)..];
+            let touches_variable = signs.trim_end().ends_with(']')
+                || word.starts_with(|c: char| !c.is_ascii_digit())
+                || after
+                    .trim_start()
+                    .starts_with(|c: char| is_name(c) && !c.is_ascii_digit());
+            if touches_variable {
+                signs.push_str(&rest[at..at + 2]);
+                rest = after;
+            } else {
+                signs.push_str(&rest[at..=at]);
+                signs.push(' ');
+                rest = &rest[at + 1..];
+            }
+        }
+        signs.push_str(rest);
+        brush_parser::arithmetic::parse(&signs).map_err(|_| err)
+    })
+}
+
 /// Evaluate the given arithmetic expression, returning the resulting numeric value.
 ///
 /// # Arguments
@@ -99,8 +133,7 @@ pub(crate) async fn expand_and_eval(
         .map_err(|_e| EvalError::FailedToExpandExpression(expr.to_owned()))?;
 
     // Now parse.
-    let expr = brush_parser::arithmetic::parse(&expanded_self)
-        .map_err(|_e| EvalError::ParseError(expanded_self))?;
+    let expr = parse(&expanded_self).map_err(|_e| EvalError::ParseError(expanded_self))?;
 
     // Trace if applicable.
     if trace_if_needed && shell.options().print_commands_and_arguments {
@@ -148,7 +181,7 @@ pub(crate) async fn eval_integer(
     {
         value = expanded;
     }
-    let result = brush_parser::arithmetic::parse(&value)
+    let result = parse(&value)
         .map_err(|_e| EvalError::ParseError(value))
         .and_then(|expr| expr.eval(shell));
     match result {
@@ -181,7 +214,8 @@ async fn expand_subscripts(
     // shortcut: all subscripts are expanded before anything is evaluated, so an expression
     // that may skip one or change a variable first stays an error. Expand while evaluating
     // when that is needed.
-    let is_plain = |s: &str| !s.contains(['&', '|', '?', '=']) && !s.contains("++") && !s.contains("--");
+    let is_plain =
+        |s: &str| !s.contains(['&', '|', '?', '=']) && !s.contains("++") && !s.contains("--");
     if !is_plain(rest)
         || pieces.iter().any(|(before, subscript)| {
             !is_plain(before) || !subscript.contains(['$', '`']) && !is_plain(subscript)
@@ -318,8 +352,8 @@ fn deref_lvalue(
         }
     };
 
-    let parsed_value = brush_parser::arithmetic::parse(value_str.as_ref())
-        .map_err(|_err| EvalError::ParseError(value_str.to_string()))?;
+    let parsed_value =
+        parse(value_str.as_ref()).map_err(|_err| EvalError::ParseError(value_str.to_string()))?;
 
     // Literals don't need depth tracking — they can't cause recursion.
     // Only increment depth when the parsed value requires further evaluation
