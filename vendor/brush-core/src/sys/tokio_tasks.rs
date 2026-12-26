@@ -1,8 +1,12 @@
 //! Tasks run on tokio's runtime.
 
-use std::sync::{
-    Mutex, OnceLock, PoisonError,
-    atomic::{AtomicUsize, Ordering::Relaxed},
+use std::{
+    cell::Cell,
+    sync::{
+        Mutex, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
 };
 
 use futures::FutureExt as _;
@@ -11,7 +15,9 @@ use crate::{error, tasks::TaskHandle};
 
 std::thread_local! {
     /// Whether this thread's runtime leaves files and signals to [`io_runtime`].
-    static APART: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static APART: Cell<bool> = const { Cell::new(false) };
+    /// When this thread last let others run.
+    static LAST_TURN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// Makes what is created until the guard is dropped, such as a child process or the reader of a
@@ -53,9 +59,15 @@ impl Drop for Spawned {
 /// Lets the futures started with [`spawn`] go on. They share the shell's thread, and a loop
 /// that starts no program never waits for anything, so it would hold up a background job for
 /// as long as it runs.
+///
+/// Asking the system what has happened takes much longer than a short command, so a loop does
+/// that now and then, not after each one.
 pub(crate) async fn let_others_run() {
-    if SPAWNED.load(Relaxed) > 0 {
+    const TURN: Duration = Duration::from_micros(200);
+
+    if SPAWNED.load(Relaxed) > 0 && LAST_TURN.get().is_none_or(|last| last.elapsed() > TURN) {
         tokio::task::yield_now().await;
+        LAST_TURN.set(Some(Instant::now()));
     }
 }
 
@@ -117,13 +129,10 @@ where
     /// Room for deep functions, like the main thread's.
     const STACK: usize = 256 << 20;
 
-    SPAWNED.fetch_add(1, Relaxed);
-    let spawned = Spawned;
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let thread = std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || {
-            let _spawned = spawned;
             APART.set(true);
             let output = tokio::runtime::Builder::new_current_thread()
                 .enable_time()
@@ -152,8 +161,6 @@ fn join_error(err: tokio::task::JoinError) -> error::Error {
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn, reason = "assertions in a fallible test")]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     /// How long a test task waits for the test to signal it.

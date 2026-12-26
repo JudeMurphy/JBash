@@ -312,3 +312,21 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
     futures::future::try_join_all(checks).await?;
     Ok(())
 }
+
+/// Compares two loops in the same shell version, so that a busy computer slows both.
+#[tokio::test]
+async fn a_background_job_does_not_slow_a_loop() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let mut best = [Duration::MAX; 2];
+    for _ in 0..3 {
+        for (best, job) in best.iter_mut().zip([":", "sleep 20 &>/dev/null &"]) {
+            let code = format!("{job}\nfor ((i=0;i<8000;i++)); do x=$i; done; kill $! 2>/dev/null");
+            let mut cmd = jbash(tmp.path());
+            let start = std::time::Instant::now();
+            finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
+            *best = start.elapsed().min(*best);
+        }
+    }
+    assert!(best[1] < best[0] * 4, "alone and with a job: {best:?}");
+    Ok(())
+}
