@@ -122,6 +122,8 @@ fn run(args: cli::Args) -> Result<u8> {
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        // Room for deep functions in subshells and pipelines, like the main thread's.
+        .thread_stack_size(256 << 20)
         .build()?;
     let result = runtime.block_on(execute(args, setup));
     runtime.shutdown_background();

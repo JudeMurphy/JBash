@@ -869,6 +869,22 @@ async fn login_shell_is_looked_up_only_when_read() -> io::Result<()> {
     Ok(())
 }
 
+/// Functions nest as deep as scripts for Bash need, on every thread that runs them.
+#[tokio::test]
+async fn functions_nest_a_thousand_deep() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let f = "f() { if [ \"$1\" -gt 0 ]; then f $(($1-1)); fi; }; g() { [ \"$1\" = 0 ] || g $(($1-1)); }";
+    let code = format!(
+        "{f}; f 1000; echo $?; g 1000; echo $?; echo $(f 1000; echo sub); f 1000 | :; (f 1000; echo end)"
+    );
+    for (args, input) in [(vec!["-c", &code], ""), (vec!["-s"], code.as_str())] {
+        let ours = run(jbash(home).args(&args), input).await?;
+        assert_eq!(ours.stdout, b"0\n0\nsub\nend\n", "{args:?} {ours:?}");
+    }
+    Ok(())
+}
+
 /// A loop that starts no program must not hold up a background job it waits for.
 #[tokio::test]
 async fn busy_loops_let_background_jobs_run() -> io::Result<()> {
