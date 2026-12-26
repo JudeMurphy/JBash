@@ -125,7 +125,7 @@ The [JBash skill](../.agents/skills/jbash/SKILL.md) helps agents choose a runner
 | Locate one symbol | With [JUtils MCP](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) enabled, call `jutils_understand` with `{"root":"src","query":"serve"}`. |
 | Inspect independent symbols in one scan | Call `jutils_understand` with `{"root":"src","query":["run","serve"]}`. Check each row. Use `jutils_read` to combine symbols and file excerpts. |
 | Run an approved script or pipeline | Use `jbash -c` for one command or [a private session](#keep-an-agent-shell-open) to retain state and schedule dependent jobs. |
-| Stream background jobs or show a terminal | Use [JTerm](https://github.com/JudeMurphy/JTerm#agent-skill). |
+| Stream background jobs or show a terminal | Use [JTerm](https://github.com/JudeMurphy/JTerm/blob/main/docs/guide.md#agent-skill). |
 
 JUtils MCP is read-only. Shell execution needs separate approval. A host already running JBash can opt into [in-process reads](session.md#in-process-jutils-reads) with a trusted `--jcore` library. [Map suggested tests to approved commands](session.md#choose-a-focused-test-with-a-trusted-runner) before running full verification.
 
