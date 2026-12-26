@@ -282,6 +282,11 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
         "(sleep 5) & wait",
         "trap - EXIT; sleep 5",
         "trap 'echo late; exit 5' EXIT; sleep 5",
+        // The job must go on, or the handler waits for ever.
+        "trap 'wait; echo $?' EXIT; \
+            (for i in {1..60}; do /usr/bin/true; done; echo job) & while :; do :; done",
+        "trap 'wait; echo $?' EXIT; \
+            (while read -r l; do echo $l; done < <(sleep 0.3; echo in)) & while :; do :; done",
     ];
     let checks = codes.iter().flat_map(|code| {
         [Signal::SIGTERM, Signal::SIGHUP].map(|signal| async move {

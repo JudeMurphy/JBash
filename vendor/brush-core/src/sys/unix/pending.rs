@@ -47,9 +47,12 @@ extern "C" fn end(sig: i32) {
     }
 }
 
-/// Returns whether a signal has come that ends the shell.
+/// Returns whether a signal has come that ends the shell, and with it what this thread does.
+/// Jobs have threads of their own and go on, as the `EXIT` handler may wait for them.
 pub(crate) fn ending() -> bool {
     ENDING.load(Ordering::Relaxed) != 0
+        // SAFETY: always succeeds.
+        && SHELL_THREAD.load(Ordering::Relaxed) == unsafe { nix::libc::pthread_self() }
 }
 
 /// Waits for a signal that ends a shell with an `EXIT` handler, and returns its number.
@@ -77,7 +80,7 @@ pub(crate) async fn ended() -> i32 {
 
 /// Arranges for [`ended`] to see the signals that end the shell.
 fn arm() -> Result<(), error::Error> {
-    if WRITER.load(Ordering::Relaxed) < 0 && !ending() {
+    if WRITER.load(Ordering::Relaxed) < 0 && ENDING.load(Ordering::Relaxed) == 0 {
         let (reader, writer) = crate::sys::pipes::pipe()?;
         WRITER.store(writer.into_raw_fd(), Ordering::Relaxed);
         *READER.lock().unwrap_or_else(PoisonError::into_inner) = Some(reader);
