@@ -13,7 +13,7 @@ Every number is the median time for the whole script, startup included. Lower is
 
 Count lines with `cat | wc -l`, hits with `grep | wc -l` or matches directly with `grep -cF`.
 
-| Shell | Count lines | Count hits | Count directly |
+| Shell | Count lines | Count hits | Direct count |
 |---|---:|---:|---:|
 | **JBash** | **8.2 ms** | **9.4 ms** | **8.8 ms** |
 | Bash | 74 ms | 84 ms | 67 ms |
