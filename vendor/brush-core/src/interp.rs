@@ -367,7 +367,7 @@ fn spawn_compound_in_subshell<SE: extensions::ShellExtensions>(
     let spawner = shell.task_spawner().clone();
     spawner.spawn_blocking(async move {
         let result = compound.execute(&mut shell, &params).await;
-        Ok(shell.end_subshell(result, || params.try_stderr(&shell)))
+        Ok(shell.leave_subshell(result, &params).await)
     })
 }
 
@@ -563,11 +563,17 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
             }
         };
         Ok(match ended {
-            Ok(result) => {
-                cloned_shell.end_subshell(result, || cloned_params.try_stderr(&cloned_shell))
-            }
+            Ok(result) => cloned_shell.leave_subshell(result, &cloned_params).await,
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            Err(signal) => ExecutionResult::new(128 + signal as u8),
+            Err(signal) => {
+                let result = ExecutionResult::new(128 + signal as u8);
+                if signal != 9 {
+                    let _ = cloned_shell
+                        .leave_subshell(Ok(ExecutionResult::new(128 + signal as u8)), &cloned_params)
+                        .await;
+                }
+                result
+            }
         })
     });
 
@@ -1097,7 +1103,7 @@ impl Execute for ast::CompoundCommand {
                 // Handle errors within the subshell context to prevent fatal errors
                 // from propagating to the parent shell.
                 let result = list.execute(&mut subshell, params).await;
-                Ok(shell.end_subshell(result, || Some(params.stderr(shell))))
+                Ok(subshell.leave_subshell(result, params).await)
             }
             Self::ForClause(f) => f.execute(shell, params).await,
             Self::CaseClause(c) => c.execute(shell, params).await,
@@ -2504,10 +2510,11 @@ fn setup_process_substitution(
     let subshell_cmd = subshell_cmd.to_owned();
     shell.task_spawner().spawn_apart(async move {
         // Intentionally ignore the result of the subshell command.
-        let _ = subshell_cmd
+        let result = subshell_cmd
             .list
             .execute(&mut subshell, &child_params)
             .await;
+        let _ = subshell.leave_subshell(result, &child_params).await;
     });
 
     // Starting at 63 (a.k.a. 64-1)--and decrementing--look for an

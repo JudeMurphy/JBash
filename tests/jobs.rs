@@ -150,3 +150,36 @@ async fn kill_asks_a_job_to_end_unless_told_otherwise() -> io::Result<()> {
     ])
     .await
 }
+
+#[tokio::test]
+async fn subshells_run_their_own_exit_trap() -> io::Result<()> {
+    like_bash(&[
+        "(trap 'echo bye' EXIT; echo in; exit 2); echo $?",
+        "(trap 'exit 9' EXIT; exit 5); echo $?",
+        "(trap 'echo \"bye $?\"' EXIT; false); echo $?",
+        "(trap 'echo bye' EXIT; set -e; false; echo no); echo $?",
+        "(trap 'echo bye' EXIT; trap - EXIT); echo $?",
+        "(trap 'echo one' EXIT; (trap 'echo two' EXIT); echo three)",
+        "f() { trap 'echo bye' EXIT; return 3; }; (f; echo \"in $?\"); echo $?",
+        "x=$(trap 'echo bye' EXIT; echo in; exit 4); echo \"$? $x\"",
+        "(trap 'echo bye' EXIT; echo in) >log; cat log",
+        "(trap 'echo bye' EXIT; echo in) | cat; echo ${PIPESTATUS[0]}",
+        "{ trap 'echo bye' EXIT; exit 3; } | cat; echo ${PIPESTATUS[0]}",
+        "f() { trap 'echo bye' EXIT; exit 3; }; f | cat; echo ${PIPESTATUS[0]}",
+        "(trap 'echo bye' EXIT; exit 9) & wait $!; echo $?",
+        "(trap 'echo bye' EXIT; >up; sleep 5 &>/dev/null; echo x) & \
+            while [ ! -e up ]; do sleep 0.02; done; kill -TERM $!; wait $!; echo $?",
+        "(trap 'rm -f held' EXIT; >held; exit 1); [ -e held ] || echo clean",
+        // The handler of the shell around it is not the subshell's.
+        "trap 'echo outer' EXIT; (true); x=$(true); true | true; true & wait; echo end",
+        "trap 'echo outer' EXIT; (trap 'echo inner' EXIT); echo end",
+    ])
+    .await?;
+
+    // Bash 3.2 forgets the handler here, 5.3 runs it.
+    let tmp = TempDir::new()?;
+    let code = "cat <(trap 'echo bye' EXIT; echo in)";
+    let ours = run(jbash(tmp.path()).args(["-c", code]), "").await?;
+    assert_eq!(ours.stdout, b"in\nbye\n");
+    Ok(())
+}
