@@ -2423,7 +2423,12 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             }
         };
 
-        let value = value.into();
+        let value = crate::arithmetic::integer_value(
+            self.shell,
+            variable_name,
+            env::EnvironmentLookup::Anywhere,
+            value.into(),
+        )?;
 
         if let Some(index) = index {
             self.shell.env_mut().update_or_add_array_element(

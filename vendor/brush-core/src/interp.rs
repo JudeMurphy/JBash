@@ -1047,6 +1047,12 @@ impl Execute for ast::ForClauseCommand {
             }
 
             // Update the variable.
+            let value = arithmetic::integer_value(
+                shell,
+                &self.variable_name,
+                EnvironmentLookup::Anywhere,
+                value,
+            )?;
             shell.env_mut().update_or_add(
                 &self.variable_name,
                 ShellValueLiteral::Scalar(value),
@@ -1594,7 +1600,7 @@ async fn execute_command(
     params: ExecutionParameters,
     cmd_name: String,
     assignments: &[&ast::Assignment],
-    args: Vec<CommandArg>,
+    mut args: Vec<CommandArg>,
 ) -> Result<ExecutionSpawnResult, error::Error> {
     // Run the command in a new ephemeral environment scope, for its variable assignments.
     let mut scoped;
@@ -1633,6 +1639,8 @@ async fn execute_command(
             .await;
     }
 
+    evaluate_integer_declarations(&mut shell, &cmd_name, &mut args)?;
+
     // Construct the command struct.
     let mut cmd = commands::SimpleCommand::new(shell, params, cmd_name, args);
     cmd.process_group_id = context.process_group_id;
@@ -1643,6 +1651,68 @@ async fn execute_command(
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?
     cmd.execute().await
+}
+
+/// Evaluates the values a declaration builtin assigns to integer variables. The builtins
+/// store the values they're given, and `declare -i x=2+3` stores 5.
+fn evaluate_integer_declarations(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    args: &mut [CommandArg],
+) -> Result<(), error::Error> {
+    if !args.iter().any(|arg| matches!(arg, CommandArg::Assignment(_))) {
+        return Ok(());
+    }
+    // Only declaration builtins receive assignments. A function by this name shadows one
+    // and takes them as text.
+    if shell.funcs().get(name).is_some() {
+        return Ok(());
+    }
+    let flag = args.iter().rev().find_map(|arg| match arg {
+        CommandArg::String(s) if s.starts_with("--") => None,
+        CommandArg::String(s) if s.starts_with(['-', '+']) && s.contains('i') => {
+            Some(s.starts_with('-'))
+        }
+        _ => None,
+    });
+    let creates_local = name == "local"
+        || matches!(name, "declare" | "typeset")
+            && shell.in_function()
+            && !args.iter().any(|arg| {
+                matches!(arg, CommandArg::String(s) if s.starts_with('-') && s.contains('g'))
+            });
+    let lookup = if creates_local {
+        EnvironmentLookup::OnlyInCurrent(EnvironmentScope::Local)
+    } else {
+        EnvironmentLookup::Anywhere
+    };
+    for arg in args {
+        let CommandArg::Assignment(assignment) = arg else {
+            continue;
+        };
+        let (ast::AssignmentName::VariableName(target)
+        | ast::AssignmentName::ArrayElementName(target, _)) = &assignment.name;
+        let is_integer = flag.unwrap_or_else(|| {
+            shell
+                .env()
+                .get_using_policy(target, lookup)
+                .is_some_and(|var| var.is_treated_as_integer())
+        });
+        if !is_integer {
+            continue;
+        }
+        match &mut assignment.value {
+            ast::AssignmentValue::Scalar(word) => {
+                word.value = arithmetic::eval_integer(shell, std::mem::take(&mut word.value))?;
+            }
+            ast::AssignmentValue::Array(elements) => {
+                for (_, word) in elements {
+                    word.value = arithmetic::eval_integer(shell, std::mem::take(&mut word.value))?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Tokenizes the body of an alias into the unexpanded words that should replace the aliased command
@@ -1784,7 +1854,7 @@ async fn apply_assignment(
 
     // Keep command-local assignments and tracing on the full expansion path.
     let mut append = assignment.append;
-    let new_value = match &assignment.value {
+    let mut new_value = match &assignment.value {
         ast::AssignmentValue::Scalar(unexpanded_value) => {
             let value = if !append
                 && array_index.is_none()
@@ -1886,6 +1956,22 @@ async fn apply_assignment(
         EnvironmentLookup::Anywhere,
         EnvironmentLookup::OnlyInCurrent,
     );
+    let is_integer = shell
+        .env()
+        .get_using_policy(variable_name.as_str(), lookup)
+        .is_some_and(|var| var.is_treated_as_integer());
+    if is_integer {
+        match &mut new_value {
+            ShellValueLiteral::Scalar(s) => {
+                *s = arithmetic::eval_integer(shell, std::mem::take(s))?;
+            }
+            ShellValueLiteral::Array(ArrayLiteral(elements)) => {
+                for (_, s) in elements {
+                    *s = arithmetic::eval_integer(shell, std::mem::take(s))?;
+                }
+            }
+        }
+    }
     let existing_value = shell
         .env_mut()
         .get_mut_using_policy(variable_name.as_str(), lookup);

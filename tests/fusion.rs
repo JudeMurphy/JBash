@@ -868,3 +868,28 @@ async fn login_shell_is_looked_up_only_when_read() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn integer_variables_evaluate_every_assignment() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    for code in [
+        r#"declare -i x=1; x=2+3; echo "$x""#,
+        r#"declare -i x=2*3 y; x+=2*2; y='x + 1'; y=$y+$y; echo "$x $y""#,
+        r#"n=4; declare -i x; x=n*2; echo "$x"; x='n=7'; echo "$x $n"; x=010; echo "$x"; x=; echo "$x""#,
+        r#"declare -ia a; a[1]=2+3; a+=(1+1); a[1]+=2*2; echo "${a[@]}"; a=(1+1 2*3); echo "${a[@]}""#,
+        r#"declare -i x; for x in 1+1 3; do echo "$x"; done; printf -v x 3+3; echo "$x"; unset y; : ${x:=2+2}; echo "$x""#,
+        r#"f() { local -i n=1+1; n=n+4; echo "$n"; local x=1+1; echo "$x"; }; declare -i x=5; f; echo "$x""#,
+        r#"declare -i x=1; export x=4+4; echo "$x"; declare +i x=1+1; echo "$x"; x=1+1; echo "$x""#,
+        r#"declare -i x=1; (x=x+1; echo "$x"); x=3+3 eval 'echo "$x"'; echo "$x""#,
+        "declare -i x=5; (x=1/0; echo no); echo \"$? $x\"\nx=1/0\necho \"$? $x\"\nx=1+ \necho \"$? $x\"",
+    ] {
+        for (args, input) in [(vec!["-c", code], ""), (vec!["-s"], code)] {
+            let ours = run(jbash(home).args(&args), input).await?;
+            let bash = run(shell(Path::new("/bin/bash"), home).args(&args), input).await?;
+            assert_eq!(ours.stdout, bash.stdout, "{args:?} {code}");
+            assert_eq!(ours.status, bash.status, "{args:?} {code}");
+        }
+    }
+    Ok(())
+}

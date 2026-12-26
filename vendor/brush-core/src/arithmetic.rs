@@ -113,6 +113,44 @@ pub(crate) async fn expand_and_eval(
     expr.eval(shell)
 }
 
+/// Evaluates an already expanded value for the variable `name` if that variable has the
+/// integer attribute, as every assignment does. Returns any other value unchanged.
+pub(crate) fn integer_value(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    lookup: env::EnvironmentLookup,
+    value: String,
+) -> Result<String, crate::Error> {
+    if shell
+        .env()
+        .get_using_policy(name, lookup)
+        .is_some_and(|var| var.is_treated_as_integer())
+    {
+        eval_integer(shell, value)
+    } else {
+        Ok(value)
+    }
+}
+
+/// Evaluates an already expanded value assigned with the integer attribute. As in bash, an
+/// invalid expression ends a whole `-c` string, but only the current command elsewhere.
+pub(crate) fn eval_integer(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    value: String,
+) -> Result<String, crate::Error> {
+    if value.trim().is_empty() {
+        return Ok("0".into());
+    }
+    let result = brush_parser::arithmetic::parse(&value)
+        .map_err(|_e| EvalError::ParseError(value))
+        .and_then(|expr| expr.eval(shell));
+    match result {
+        Ok(n) => Ok(n.to_string()),
+        Err(e) if shell.options().command_string_mode => Err(crate::Error::from(e).into_fatal()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Trait implemented by evaluatable arithmetic expressions.
 pub trait Evaluatable {
     /// Evaluate the given arithmetic expression, returning the resulting numeric value.
