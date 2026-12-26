@@ -162,6 +162,11 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
 
     /// History of commands executed in the shell.
     history: Option<crate::history::History>,
+
+    /// JBash: the file mode mask and the resource limits, where they aren't the process's.
+    #[cfg(unix)]
+    #[cfg_attr(feature = "serde", serde(skip))]
+    limits: crate::sys::limits::Limits,
 }
 
 impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
@@ -208,6 +213,8 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             history: self.history.clone(),
             depth: self.depth + 1,
             command_number: self.command_number,
+            #[cfg(unix)]
+            limits: self.limits.for_subshell(),
         }
     }
 }

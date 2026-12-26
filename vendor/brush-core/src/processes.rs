@@ -188,6 +188,9 @@ pub struct LaunchRequest {
     /// Whether to kill the process if the shell drops the [`ChildProcess`] for it
     /// before it exits.
     pub kill_on_drop: bool,
+    /// JBash: the file mode mask and the resource limits, where they aren't the shell's own.
+    #[cfg(unix)]
+    pub limits: sys::limits::Limits,
 }
 
 /// The process group a process should run in. Platforms and

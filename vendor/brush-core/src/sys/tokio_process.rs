@@ -108,6 +108,10 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
         ProcessGroup::NewSession => cmd.lead_session(),
     }
 
+    // After the descriptors, which a limit could forbid.
+    #[cfg(unix)]
+    command.limits.apply(&mut cmd);
+
     // Keep posix_spawn available for ordinary commands. On explicit closures,
     // release reserved standard descriptors after other child mappings are set.
     #[cfg(unix)]

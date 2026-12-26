@@ -357,3 +357,59 @@ async fn a_broken_pipe_ends_the_shell_that_writes() -> io::Result<()> {
     ])
     .await
 }
+
+/// These belong to the process, which the subshells share. After `(umask 000; …)` the rest of
+/// the script created files that everybody can write.
+#[tokio::test]
+async fn a_subshell_keeps_its_mask_to_itself() -> io::Result<()> {
+    let list = "stat -f '%Lp %N' *";
+    like_bash(
+        &[
+            "(umask 000; >a; mkdir d; echo x >>e; : <>g; echo y &>i; umask); umask; >b; LIST",
+            "(umask 077; touch a; mkdir d; echo x >f; umask); umask; >b; LIST",
+            "x=$(umask 077; >a; umask); echo $x; umask; >b; LIST",
+            "{ umask 000; >a; } | cat; umask 000 | cat; umask; >b; LIST",
+            "(umask 000; >up; sleep 0.2; umask; >a) & while [ ! -e up ]; do sleep 0.02; done; \
+                umask; umask 077; >b; wait; >c; LIST",
+            "umask; (sleep 0.2; umask; >a; touch b) & umask 077; wait; >c; LIST",
+            "umask 027; (umask; umask 002; (umask 0; umask; >a); umask; >b); umask; >c; LIST",
+            "(umask 000; echo x >a; chmod 600 a; echo y >a; echo z >>a); cat a; LIST",
+            "(umask 077; /bin/bash -c umask; exec /bin/bash -c umask); umask",
+            "f() { umask 077; }; (f; umask); umask; f; umask",
+            "umask -S; umask -p; umask -pS; umask u=rwx,g=,o=; umask; umask g+w; umask 9; umask",
+            "umask -x 2>/dev/null; echo $?; umask xyz 2>/dev/null; echo $?; umask 0022 5; echo $?",
+        ]
+        .map(|code| format!("umask 022; {}", code.replace("LIST", list)))
+        .each_ref()
+        .map(String::as_str),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_subshell_keeps_its_limits_to_itself() -> io::Result<()> {
+    like_bash(&[
+        "(ulimit -n 100; ulimit -n; ulimit -Hn; sh -c 'ulimit -n'); ulimit -n; sh -c 'ulimit -n'",
+        "x=$(ulimit -n 50; ulimit -n); echo $x; ulimit -n 60 | cat; (ulimit -n 70) & wait; ulimit -n",
+        "ulimit -n 200; (ulimit -n 100; ulimit -n 150 2>/dev/null; echo $?); ulimit -n",
+        "(ulimit -Sn 100; ulimit -Sn 90; ulimit -Sn 95; ulimit -Sn; ulimit -Hn 80 2>/dev/null; echo $?)",
+        "(ulimit -Sn 60; exec sh -c 'ulimit -n')",
+        "(ulimit -f 1; head -c 5000 /dev/zero >a; echo $?) 2>/dev/null; wc -c <a",
+        "(ulimit -c 0; ulimit -c; (ulimit -c)); ulimit -c",
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn ulimit_takes_what_bash_takes() -> io::Result<()> {
+    like_bash(&[
+        "ulimit -a; ulimit -Ha; ulimit -n -c",
+        "ulimit -n 100; ulimit -Sn; ulimit -Hn; ulimit -Sn 90 -f 7; ulimit -n; ulimit -f; ulimit",
+        "ulimit -n100; ulimit -n; ulimit -SHn 99; ulimit -Hn; ulimit 1000; ulimit -f; ulimit -- 9",
+        "ulimit -s 512; ulimit -s; sh -c 'ulimit -s'; ulimit -Hs; (ulimit -s 256; ulimit -s)",
+        "ulimit -Ss 1024; ulimit -s; ulimit -s hard; ulimit -s; ulimit -n unlimited; ulimit -Hn",
+        "ulimit -x 2>/dev/null; echo $?; ulimit -n -5 2>/dev/null; echo $?; ulimit -bogus 2>/dev/null; echo $?",
+        "ulimit -p; ulimit -p 3 2>/dev/null; echo $?; ulimit -n abc 2>/dev/null; echo $?",
+    ])
+    .await
+}

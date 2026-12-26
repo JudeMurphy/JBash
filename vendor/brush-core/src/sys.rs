@@ -37,6 +37,8 @@ pub(crate) use platform::commands;
 pub(crate) use platform::env;
 pub use platform::fd;
 pub use platform::input;
+#[cfg(unix)]
+pub use platform::limits;
 pub(crate) use platform::network;
 pub(crate) use platform::pipes;
 pub use platform::poll;

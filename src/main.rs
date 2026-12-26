@@ -2,6 +2,7 @@ mod cli;
 mod condition;
 mod core;
 mod kill;
+mod limits;
 mod printf;
 mod session;
 mod wait;
@@ -158,6 +159,14 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
         .builtin(
             "kill",
             brush_core::builtins::Registration::of::<kill::Kill>(),
+        )
+        .builtin(
+            "umask",
+            brush_core::builtins::Registration::of::<limits::Umask>(),
+        )
+        .builtin(
+            "ulimit",
+            brush_core::builtins::Registration::of::<limits::Ulimit>(),
         )
         .build()
         .await?;
