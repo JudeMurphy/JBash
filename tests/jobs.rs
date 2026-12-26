@@ -428,6 +428,9 @@ async fn programs_get_no_files_of_other_jobs() -> io::Result<()> {
     let code = "for j in 1 2 3 4 5 6; do \
             (while :; do x=$(echo a; echo b); { echo c; } | read -r y; done) & P=\"$P $!\"; \
         done; \
+        ln -s /usr/bin/true t; for j in 1 2 3; do \
+            (while :; do ./t; done) & P=\"$P $!\"; \
+        done; \
         for j in 1 2 3 4; do \
             (for i in {1..100}; do /bin/ls /dev/fd >$j.$i </dev/null; done) & L=\"$L $!\"; \
         done; \

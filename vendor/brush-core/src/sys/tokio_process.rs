@@ -66,7 +66,9 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
             }
     ) || command.open_files.iter_fds().any(|(fd, _)| fd > 2)
         || (0..=2).any(|fd| command.open_files.try_fd(fd).is_none())
-        || command.limits.any();
+        || command.limits.any()
+        // Darwin's posix_spawn reports a wrong error for `./program` in another folder.
+        || !command.program.is_absolute();
     let mut command = tokio::process::Command::from(compose_std_command(command)?);
     command.kill_on_drop(kill_on_drop);
     let io = super::tasks::enter_io()?;
