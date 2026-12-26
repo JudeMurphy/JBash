@@ -1,26 +1,37 @@
-// The old six-column comparison scrolled off the phone screen.
+// GitHub's phone view is 324 px wide: four short columns, one number per cell.
 #[test]
-fn phone_tables_cover_five_tasks_per_shell() {
-    let mut counts = std::collections::BTreeMap::new();
-    for row in include_str!("../README.md")
+fn phone_tables_compare_every_rival() {
+    let mut rows = 0;
+    let mut ours = 0.0;
+    for line in include_str!("../README.md")
         .lines()
         .filter(|s| s.starts_with("| "))
     {
-        let mut cells = row.trim_matches('|').split('|').map(str::trim);
-        let shell = cells.next().unwrap().trim_matches('*');
-        assert!(cells.clone().count() <= 3 && !row.contains("]("), "{row}");
-        if shell == "Shell" {
+        let cells: Vec<_> = line
+            .trim_matches('|')
+            .split('|')
+            .map(|s| s.trim().trim_matches('*'))
+            .collect();
+        assert!(cells.len() == 4 && !line.contains("]("), "{line}");
+        if cells[0] == "Shell" {
+            assert_eq!(cells[1..], ["Time (ms)", "Speed (per s)", "vs JBash"]);
             continue;
         }
-        for cell in cells {
-            let suffix = if shell == "JBash" { " ms" } else { "×" };
-            if shell == "JBash" || cell != "tie" {
-                let value = cell.trim_matches('*').strip_suffix(suffix).expect(row);
-                assert!(value.parse::<f64>().is_ok(), "{row}");
-            }
-            *counts.entry(shell).or_insert(0) += 1;
+        let number = |s: &str| s.replace(',', "").parse::<f64>().expect(line);
+        let time = number(cells[1]);
+        // The speed is the same measurement, rounded for reading.
+        assert!((number(cells[2]) * time / 1000.0 - 1.0).abs() < 0.08, "{line}");
+        if cells[0] == "JBash" {
+            ours = time;
+            assert!(["Fastest", "Tied", "Not first"].contains(&cells[3]), "{line}");
+        } else if let Some(ratio) = cells[3].strip_suffix("× slower") {
+            assert!(number(ratio) >= 1.0 && time >= ours, "{line}");
+        } else if let Some(ratio) = cells[3].strip_suffix("× faster") {
+            assert!(number(ratio) >= 1.0 && time <= ours, "{line}");
+        } else {
+            assert_eq!(cells[3], "tie", "{line}");
         }
+        rows += 1;
     }
-    assert_eq!(counts.len(), 9);
-    assert!(counts.values().all(|&n| n == 5));
+    assert_eq!(rows, 5 * 9);
 }
