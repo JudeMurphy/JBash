@@ -8,7 +8,7 @@ Count the lines in [16 files](bench/shell-results.json#L39): **JBash 9.4 ms** �
 
 ## Why use JBash
 
-- **Your scripts stay Bash.** Write the pipelines you already write. Check the [compatibility matrix](docs/compatibility.md) before switching.
+- **You write Bash.** Pipelines, functions, arrays and here documents work as you know them. Some parts [still differ](#limits).
 - **Fewer programs to start.** `cat file | wc -l` is counted inside the shell, and common file reads run through [JUtils](https://github.com/JudeMurphy/JUtils) in memory, also a `jutils batch` with several reads.
 - **It is checked.** Every benchmark below compares output, errors and exit status.
 
@@ -40,7 +40,7 @@ Speed is one half, measured [below](#how-it-compares). The other half is what an
 |**Several file reads**|A `jutils batch` runs inside the shell|A program start for each read|
 |**A session for agents**|JSON in, JSON out: status, output, errors and folder for every command|Nushell has an MCP server, the others have nothing like it|
 |**Jobs side by side**|Up to four, answers stay separate and in order|Bash has `&` and `wait`, but the output mixes. Nushell has `par-each`|
-|**Your Bash scripts**|Bash syntax, the gaps are in the [matrix](docs/compatibility.md)|Bash runs all of them. Fish and Nushell have their own language|
+|**Your Bash scripts**|Bash syntax, with [known gaps](#limits)|Bash runs all of them. Fish and Nushell have their own language|
 
 **Where they win:** Dash starts faster and answers trivial commands faster in an open session. Bash is the safe choice for a script that must behave exactly like Bash.
 
@@ -145,7 +145,7 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 ## Limits
 - Dash prints “ready” about 1 ms faster. macOS Bash and Ksh are level with JBash there. In very short scripts this start-up time decides. An open Dash session also answers trivial commands faster.
 - Terminal output, redirections and unsupported pipelines can require external programs.
-- Bash compatibility is incomplete.
+- JBash is not a full replacement for Bash. `select` and `coproc` do not work, a `RETURN` trap set inside a function does not run, namerefs, `disown`, `SECONDS=` and `RANDOM=` behave differently, and error messages have other words. The [compatibility matrix](docs/compatibility.md) has the full list. Use Bash for scripts that need these.
 
 JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The [patched core](vendor/brush-core) retains its [MIT license](vendor/brush-core/LICENSE).
 
