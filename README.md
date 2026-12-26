@@ -1,9 +1,14 @@
-# JBash
+<h1 align="center">
+  <img src="docs/images/jbash.webp" width="100%" alt="JBash, a fast shell for macOS by Jude Murphy">
+</h1>
 
-JBash is a Rust shell for macOS that runs Bash-style scripts and interactive commands.
-It runs supported pipelines without starting child processes, counting lines across [16 files in **8.16 ms** versus **73.56 ms** in macOS Bash (**9.02×**)](bench/shell-results.json#L32).
+**A Bash-style shell for macOS that does the work itself.** Other shells start a new program for every `cat`, `grep` and `wc`. JBash runs the common ones inside the shell.
 
-## Same tasks, same output
+In all four file tasks below, JBash beat **every one of the eight shells we tested**: up to **9.02× macOS Bash · 9.20× Zsh · 10.13× Bash 5 · 6.12× Fish · 6.33× Nushell**. Same output, checked byte for byte.
+
+Counting lines across [16 files](bench/shell-results.json#L32) takes **8 ms** instead of **74 ms**.
+
+## How it compares
 
 Median milliseconds including shell startup. Ratios show each shell’s time divided by JBash’s time. Below 1× the other shell won.
 
