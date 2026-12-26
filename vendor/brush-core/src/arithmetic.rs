@@ -89,8 +89,15 @@ fn parse(text: &str) -> Result<ast::ArithmeticExpr, brush_parser::WordParseError
         while let Some(at) = rest.find("--").into_iter().chain(rest.find("++")).min() {
             let (before, after) = (&rest[..at], &rest[at + 2..]);
             signs.push_str(before);
+            // Bash does not accept two signs before `~` and `!`.
+            if after
+                .trim_start_matches([' ', '\t', '\n', '-', '+'])
+                .starts_with(['~', '!'])
+            {
+                return Err(err);
+            }
             let word = signs.trim_end();
-            let word = &word[word.rfind(|c| !is_name(c)).map_or(0, |i| i + 1)..];
+            let word = word.rsplit(|c| !is_name(c)).next().unwrap_or_default();
             let touches_variable = signs.trim_end().ends_with(']')
                 || word.starts_with(|c: char| !c.is_ascii_digit())
                 || after
