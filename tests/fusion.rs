@@ -869,6 +869,38 @@ async fn login_shell_is_looked_up_only_when_read() -> io::Result<()> {
     Ok(())
 }
 
+/// A value sees the ones declared before it, and a subscript is expanded when it is read.
+#[tokio::test]
+async fn integer_declarations_store_each_value_before_the_next() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    for code in [
+        r#"f() { local -i a=2 b=a*3; echo "$a $b"; }; f"#,
+        r#"a=9; f() { local -i a=2 b=a*3 c; c=b+a; echo "$a $b $c $_"; }; f; echo "$a""#,
+        r#"declare -i a=2 b=a*3 c=a+b; echo "$? $a $b $c""#,
+        r#"declare -i a=1 a+=2 b=a; echo "$a $b"; f() { typeset -i a=2 b=a*3; echo "$a $b"; }; f"#,
+        r#"declare -ir a=2 b=a*3; echo "$a $b"; declare -i -x c=2 d=c*3; echo "$c $d""#,
+        r#"x=5; f() { local -i x=x+1 y=x; echo "$x $y"; }; f; echo "$x"; set -u; f"#,
+        r#"declare -i n=1; export n=n+1 m=n+1; echo "$n $m"; readonly n=n+1 m=n+1; echo "$n $m""#,
+        "set -a; f() { local -i a=2 b=a*3; /usr/bin/env | /usr/bin/grep '^[ab]='; }; f",
+        r#"declare -i a=2 b=a*3 9c=4 d=b+1; echo "$? $a $b $d""#,
+        r#"declare -i a=2 b=a*3 | cat; echo "$a|$b"; x=$(declare -i a=2 b=a*3; echo "$b"); echo "$x""#,
+        r#"declare -i x=3; x='a[$(echo ran >&2)]'; echo "$? $x"; a=(4 5); x='a[$(echo 1)] + a[$(echo 0)]*2'; echo "$x""#,
+        r#"declare -i x=1; a=(1 2 3) b=(1 0) i=1; x='a[$i]'; echo "$x"; x+='a[$(echo ${b[0]})]'; echo "$x""#,
+        r#"a=(1 2 3); declare -i x='a[$(echo 2)]' y=x+1; echo "$x $y"; printf -v x %s 'a[$(echo 1)]'; echo "$x""#,
+        r#"a=(4 5); declare -i x; for x in 'a[$(echo 1)]' 'a[0]'; do echo "$x"; done; unset y; : ${x:=1}; echo "$x""#,
+        r#"declare -i x; x='$(echo 2)'; echo no"#,
+    ] {
+        for (args, input) in [(vec!["-c", code], ""), (vec!["-s"], code)] {
+            let ours = run(jbash(home).args(&args), input).await?;
+            let bash = run(shell(Path::new("/bin/bash"), home).args(&args), input).await?;
+            assert_eq!(ours.stdout, bash.stdout, "{args:?} {code}");
+            assert_eq!(ours.status, bash.status, "{args:?} {code}");
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn integer_variables_evaluate_every_assignment() -> io::Result<()> {
     let tmp = TempDir::new()?;

@@ -10,14 +10,15 @@ use brush_parser::ast;
 
 use crate::{
     ErrorKind, ExecutionControlFlow, ExecutionExitCode, ExecutionParameters, ExecutionResult,
-    Shell, ShellFd, builtins, commands, env, error, escape,
+    Shell, ShellFd, arithmetic, builtins, commands, env, error, escape,
     extensions::{self, ProcessLauncher as _, ShellExtensions, TaskSpawner as _},
     functions,
     interp::{self, Execute, ProcessGroupPolicy},
     openfiles::{self, OpenFiles},
     pathsearch, processes,
     results::ExecutionSpawnResult,
-    sys, trace_categories, traps, variables,
+    sys, trace_categories, traps,
+    variables::{self, ShellValue, ShellValueUnsetType, ShellVariable},
 };
 
 /// Encapsulates the result of waiting for a command to complete.
@@ -790,7 +791,12 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     // In POSIX mode, special builtins that return errors are to be treated as fatal.
     let mark_errors_fatal = builtin.is_special() && context.shell.options().posix_mode;
 
-    match builtin.execute(context, args).await {
+    let result = if assigns_integer(context.shell, &context.command_name, &args) {
+        Box::pin(declare_integers(builtin, context, args)).await
+    } else {
+        builtin.execute(context, args).await
+    };
+    match result {
         Ok(result) => Ok(result),
         Err(e) => {
             // Broken pipe errors should silently return the appropriate exit code
@@ -803,6 +809,142 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
             Err(if mark_errors_fatal { e.into_fatal() } else { e })
         }
     }
+}
+
+/// The scope a declaration builtin looks a name up in.
+fn declaration_lookup(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    args: &[CommandArg],
+) -> env::EnvironmentLookup {
+    let creates_local = name == "local"
+        || matches!(name, "declare" | "typeset")
+            && shell.in_function()
+            && !options(args).any(|s| s.starts_with('-') && s.contains('g'));
+    if creates_local {
+        env::EnvironmentLookup::OnlyInCurrent(env::EnvironmentScope::Local)
+    } else {
+        env::EnvironmentLookup::Anywhere
+    }
+}
+
+/// The option words of a declaration builtin.
+fn options(args: &[CommandArg]) -> impl Iterator<Item = &str> {
+    args.iter().skip(1).map_while(|arg| match arg {
+        CommandArg::String(s) if s.starts_with(['-', '+']) => Some(s.as_str()),
+        _ => None,
+    })
+}
+
+/// Whether the declaration makes its variables integers, or stops them being so.
+fn integer_flag(args: &[CommandArg]) -> Option<bool> {
+    options(args)
+        .filter(|s| !s.starts_with("--") && s.contains('i'))
+        .last()
+        .map(|s| s.starts_with('-'))
+}
+
+const fn assigned_name(assignment: &ast::Assignment) -> &String {
+    let (ast::AssignmentName::VariableName(name) | ast::AssignmentName::ArrayElementName(name, _)) =
+        &assignment.name;
+    name
+}
+
+/// Whether a builtin assigns to an integer variable. Only the declaration builtins receive
+/// assignments.
+fn assigns_integer(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    args: &[CommandArg],
+) -> bool {
+    let mut targets = args
+        .iter()
+        .filter_map(|arg| match arg {
+            CommandArg::Assignment(assignment) => Some(assigned_name(assignment)),
+            CommandArg::String(_) => None,
+        })
+        .peekable();
+    targets.peek().is_some()
+        && integer_flag(args).unwrap_or_else(|| {
+            let lookup = declaration_lookup(shell, name, args);
+            targets.any(|target| is_integer(shell, target, lookup))
+        })
+}
+
+fn is_integer(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    lookup: env::EnvironmentLookup,
+) -> bool {
+    shell
+        .env()
+        .get_using_policy(name, lookup)
+        .is_some_and(ShellVariable::is_treated_as_integer)
+}
+
+/// Runs a declaration builtin once for each variable, so that `declare -i a=2 b=a*3`
+/// evaluates each value with the ones before it stored. The builtins store the values
+/// they're given.
+async fn declare_integers<SE: extensions::ShellExtensions>(
+    builtin: &builtins::Registration<SE>,
+    context: ExecutionContext<'_, SE>,
+    mut args: Vec<CommandArg>,
+) -> Result<ExecutionResult, error::Error> {
+    let ExecutionContext {
+        shell,
+        command_name,
+        params,
+    } = context;
+    let lookup = declaration_lookup(shell, &command_name, &args);
+    let flag = integer_flag(&args);
+    let inherits = options(&args).any(|s| s.starts_with('-') && s.contains('I'));
+    let operands = args.split_off(1 + options(&args).count());
+    let mut result = ExecutionResult::success();
+
+    for mut operand in operands {
+        if let CommandArg::Assignment(assignment) = &mut operand {
+            let name = assigned_name(assignment);
+            if flag.unwrap_or_else(|| is_integer(shell, name, lookup)) {
+                // A new local variable hides the outer one from its own value.
+                if matches!(lookup, env::EnvironmentLookup::OnlyInCurrent(_))
+                    && !inherits
+                    && env::valid_variable_name(name)
+                    && shell.env().get_using_policy(name, lookup).is_none()
+                {
+                    let value = match (&assignment.name, &assignment.value) {
+                        (ast::AssignmentName::VariableName(_), ast::AssignmentValue::Scalar(_)) => {
+                            ShellValue::String(String::new())
+                        }
+                        _ => ShellValue::Unset(ShellValueUnsetType::Untyped),
+                    };
+                    let mut var = ShellVariable::new(value);
+                    if shell.options().export_variables_on_modification {
+                        var.export();
+                    }
+                    shell
+                        .env_mut()
+                        .add(name, var, env::EnvironmentScope::Local)?;
+                }
+                let words = match &mut assignment.value {
+                    ast::AssignmentValue::Scalar(word) => vec![word],
+                    ast::AssignmentValue::Array(elements) => {
+                        elements.iter_mut().map(|(_, word)| word).collect()
+                    }
+                };
+                for word in words {
+                    let value = std::mem::take(&mut word.value);
+                    word.value = arithmetic::eval_integer(shell, &params, value).await?;
+                }
+            }
+        }
+        let args = args.iter().cloned().chain([operand]).collect();
+        let context = ExecutionContext::new(shell, command_name.clone(), params.clone());
+        let this = builtin.execute(context, args).await?;
+        if !this.is_success() {
+            result = this;
+        }
+    }
+    Ok(result)
 }
 
 pub(crate) async fn invoke_shell_function(

@@ -115,8 +115,9 @@ pub(crate) async fn expand_and_eval(
 
 /// Evaluates an already expanded value for the variable `name` if that variable has the
 /// integer attribute, as every assignment does. Returns any other value unchanged.
-pub(crate) fn integer_value(
+pub(crate) async fn integer_value(
     shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
     name: &str,
     lookup: env::EnvironmentLookup,
     value: String,
@@ -126,7 +127,7 @@ pub(crate) fn integer_value(
         .get_using_policy(name, lookup)
         .is_some_and(|var| var.is_treated_as_integer())
     {
-        eval_integer(shell, value)
+        eval_integer(shell, params, value).await
     } else {
         Ok(value)
     }
@@ -134,12 +135,18 @@ pub(crate) fn integer_value(
 
 /// Evaluates an already expanded value assigned with the integer attribute. As in bash, an
 /// invalid expression ends a whole `-c` string, but only the current command elsewhere.
-pub(crate) fn eval_integer(
+pub(crate) async fn eval_integer(
     shell: &mut Shell<impl extensions::ShellExtensions>,
-    value: String,
+    params: &ExecutionParameters,
+    mut value: String,
 ) -> Result<String, crate::Error> {
     if value.trim().is_empty() {
         return Ok("0".into());
+    }
+    if value.contains(['$', '`'])
+        && let Some(expanded) = Box::pin(expand_subscripts(shell, params, &value)).await?
+    {
+        value = expanded;
     }
     let result = brush_parser::arithmetic::parse(&value)
         .map_err(|_e| EvalError::ParseError(value))
@@ -149,6 +156,55 @@ pub(crate) fn eval_integer(
         Err(e) if shell.options().command_string_mode => Err(crate::Error::from(e).into_fatal()),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Expands the subscripts of an already expanded expression, as bash does when it reads an
+/// element: `x='a[$(cmd)]'` runs `cmd`. Returns `None` to leave the text to the parser.
+async fn expand_subscripts(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    text: &str,
+) -> Result<Option<String>, crate::Error> {
+    let mut pieces = vec![];
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('[') {
+        let mut depth = 1;
+        let Some(end) = after.find(|c| {
+            depth += i32::from(c == '[') - i32::from(c == ']');
+            depth == 0
+        }) else {
+            return Ok(None);
+        };
+        pieces.push((before, &after[..end]));
+        rest = &after[end + 1..];
+    }
+    // shortcut: all subscripts are expanded before anything is evaluated, so an expression
+    // that may skip one or change a variable first stays an error. Expand while evaluating
+    // when that is needed.
+    let is_plain = |s: &str| !s.contains(['&', '|', '?', '=']) && !s.contains("++") && !s.contains("--");
+    if !is_plain(rest)
+        || pieces.iter().any(|(before, subscript)| {
+            !is_plain(before) || !subscript.contains(['$', '`']) && !is_plain(subscript)
+        })
+    {
+        return Ok(None);
+    }
+    let options = expansion::ExpanderOptions {
+        kind: expansion::WordKind::ArithmeticExpression,
+        ..Default::default()
+    };
+    let mut expanded = String::new();
+    for (before, subscript) in pieces {
+        expanded.push_str(before);
+        expanded.push('[');
+        let index =
+            expansion::basic_expand_word_with_options(shell, params, subscript, &options).await?;
+        // An empty expression is 0.
+        expanded.push_str(if index.trim().is_empty() { "0" } else { &index });
+        expanded.push(']');
+    }
+    expanded.push_str(rest);
+    Ok(Some(expanded))
 }
 
 /// Trait implemented by evaluatable arithmetic expressions.
