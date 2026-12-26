@@ -271,7 +271,7 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
         "while :; do sleep 0.01; done",
         "i=0; while ((i<100000000)); do i=$((i+1)); done",
         // Bash 3.2 waits for the program first.
-        "x=$(/bin/sleep 0.5)",
+        "x=$(/bin/sleep 2)",
         "(trap 'echo no' EXIT; sleep 5)",
         "sleep 5 | cat",
         "f() { sleep 5; }; f",
@@ -323,7 +323,7 @@ async fn a_background_job_does_not_slow_a_loop() -> io::Result<()> {
     let mut best = [Duration::MAX; 2];
     for _ in 0..3 {
         for (best, job) in best.iter_mut().zip([":", "sleep 20 &>/dev/null &"]) {
-            let code = format!("{job}\nfor ((i=0;i<8000;i++)); do x=$i; done; kill $! 2>/dev/null");
+            let code = format!("{job}\nfor ((i=0;i<40000;i++)); do x=$i; done; kill $! 2>/dev/null");
             let mut cmd = jbash(tmp.path());
             let start = std::time::Instant::now();
             finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
