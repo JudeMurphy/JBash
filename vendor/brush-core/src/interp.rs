@@ -67,6 +67,20 @@ impl ExecutionParameters {
         self.try_fd(shell, openfiles::OpenFiles::STDIN_FD)
     }
 
+    /// Whether builtins can use Rust's stdout, which silently discards EBADF.
+    #[cfg(target_os = "macos")]
+    pub fn inherited_stdout_writable() -> bool {
+        // Redirections replace OpenFile entries, never the inherited access mode.
+        static WRITABLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            // SAFETY: F_GETFL only reads the status flags of stdout.
+            let flags = unsafe { libc::fcntl(libc::STDOUT_FILENO, libc::F_GETFL) };
+            !jutils_reads::stdio::inherited_closed(libc::STDOUT_FILENO)
+                && flags >= 0
+                && flags & libc::O_ACCMODE != libc::O_RDONLY
+        });
+        *WRITABLE
+    }
+
     /// Returns the standard output file; usable with `write!` et al. In the event that
     /// no such file is available, returns a valid implementation of `std::io::Write`
     /// that fails all I/O requests.
@@ -79,9 +93,13 @@ impl ExecutionParameters {
         &self,
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> impl std::io::Write + 'static {
-        self.try_stdout(shell).unwrap_or_else(|| {
-            ioutils::FailingReaderWriter::new("standard output not available").into()
-        })
+        match self.try_stdout(shell) {
+            #[cfg(target_os = "macos")]
+            Some(OpenFile::Stdout(_)) if !Self::inherited_stdout_writable() => {}
+            Some(out) => return out,
+            None => {}
+        }
+        ioutils::FailingReaderWriter::new("Bad file descriptor").into()
     }
 
     /// Tries to retrieve the standard output file. Returns `None` if not set.

@@ -35,6 +35,10 @@ pub fn strings(context: &ExecutionContext<'_>, args: &[CommandArg]) -> Option<io
 // Accept a bare literal, or one inert quoted format followed by exactly "$@".
 // Reject concatenated quotes, substitutions and redirections before any I/O.
 pub fn standalone(text: &str, args: &[String]) -> Option<io::Result<u8>> {
+    #[cfg(target_os = "macos")]
+    if !brush_core::ExecutionParameters::inherited_stdout_writable() {
+        return None;
+    }
     let (command, rest) = text.split_once(' ')?;
     let rest = rest.trim_start_matches([' ', '\t']);
     if !matches!(command, "echo" | "printf") {

@@ -694,3 +694,55 @@ async fn inherited_lang_keeps_batch_refusals_and_exit_status() -> io::Result<()>
         jutils batch rev f"#;
     compare(home, code, true).await
 }
+
+#[test]
+fn builtin_write_errors_stop_errexit() -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let tmp = TempDir::new()?;
+    for closed in [false, true] {
+        let run = |script: &str| -> io::Result<_> {
+            let mut cmd = jbash(tmp.path());
+            let cmd = cmd.as_std_mut().args(["-c", script]);
+            if closed {
+                // SAFETY: close only this child's stdout just before exec.
+                unsafe {
+                    cmd.pre_exec(|| {
+                        nix::libc::close(1);
+                        Ok(())
+                    });
+                }
+            } else {
+                cmd.stdout(fs::File::open("/dev/null")?);
+            }
+            cmd.output()
+        };
+        for code in ["echo ok", "printf ok", "pwd"] {
+            let builtin = code.split_whitespace().next().unwrap();
+            for script in [
+                code.to_owned(),
+                format!("set -e; {code}; echo continued >&2"),
+            ] {
+                let out = run(&script)?;
+                let error = String::from_utf8_lossy(&out.stderr);
+                assert_eq!(
+                    out.status.code(),
+                    Some(1),
+                    "{script}, closed={closed}: {out:?}"
+                );
+                assert!(
+                    error.contains(builtin)
+                        && error.contains("Bad file descriptor")
+                        && !error.contains("continued"),
+                    "{script}: {error}"
+                );
+            }
+        }
+        let silent =
+            run("set -e; echo -n; printf ''; printf -v x ok; echo ok >/dev/null; pwd >/dev/null")?;
+        assert!(
+            silent.status.success() && silent.stderr.is_empty(),
+            "{silent:?}"
+        );
+    }
+    Ok(())
+}
