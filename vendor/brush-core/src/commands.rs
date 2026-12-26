@@ -547,6 +547,9 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     ) -> Result<ExecutionSpawnResult, error::Error> {
         let mut shell = self.shell;
         let last_arg = Self::take_last_arg(&self.args);
+        // JBash: `exec` runs the program as a child here, since the shell itself has to go on.
+        // To the subshell it's the end all the same.
+        let replaces = self.command_name == "exec" && self.args.len() > 1 && shell.is_subshell();
 
         let cmd_context = ExecutionContext::new(&mut shell, self.command_name, self.params);
 
@@ -555,7 +558,14 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         // Update $_ after command execution.
         shell.update_last_arg_variable(last_arg);
 
-        let result = result?;
+        let mut result = result.map_err(|err| if replaces { err.into_fatal() } else { err })?;
+        if replaces {
+            // Only a shell that is still there runs its handler.
+            if !matches!(u8::from(result.exit_code), 126 | 127) {
+                shell.traps_mut().remove_handlers(traps::TrapSignal::Exit);
+            }
+            result.next_control_flow = crate::ExecutionControlFlow::ExitShell;
+        }
 
         Ok(result.into())
     }
