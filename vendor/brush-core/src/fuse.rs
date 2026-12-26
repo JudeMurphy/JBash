@@ -25,11 +25,8 @@ fn check_process_limits(
         rlim_cur: 0,
         rlim_max: 0,
     };
-    // SAFETY: fd is borrowed for this call, limit is writable and F_GETFL takes no argument.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0
-        || flags & libc::O_ACCMODE == libc::O_RDONLY
-        || flags & libc::O_NONBLOCK != 0
+    // SAFETY: limit is a writable rlimit for this call.
+    if !jutils_reads::stdio::writable(fd)
         || unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0
         || limit.rlim_cur != libc::RLIM_INFINITY
         || shell.funcs().iter().any(|(_, f)| f.is_exported())
@@ -133,10 +130,11 @@ pub(crate) fn run(
             }
         }
         _ => {
+            // Without LC_ALL the standalone batch reader checks LANG as well as each category.
             if !scoped_c
                 && first[0] == "jutils"
                 && c
-                && ["LC_COLLATE", "LC_NUMERIC"]
+                && ["LC_COLLATE", "LC_NUMERIC", "LANG"]
                     .iter()
                     .any(|key| !matches!(locale(key), "C" | "POSIX"))
             {
@@ -160,11 +158,11 @@ pub(crate) fn run(
             if (!c || !single && !shell_c) && !ctype.ends_with(".UTF-8") && ctype != "UTF-8" {
                 return None;
             }
-            if stages.iter().any(|stage| {
-                stage
-                    .iter()
-                    .any(|arg| matches!(*arg, "sort" | "uniq" | "comm"))
-            }) && !scoped_c
+            // A prefix assignment applies only to the first jutils invocation.
+            // Its own batch is checked above. Every ordinary filter inherits the shell locale.
+            if stages
+                .iter()
+                .any(|stage| matches!(stage[0], "sort" | "uniq" | "comm"))
                 && !matches!(locale("LC_COLLATE"), "C" | "POSIX")
             {
                 return None;

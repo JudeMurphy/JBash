@@ -612,3 +612,85 @@ async fn utf8_ascii_filters_skip_children() -> io::Result<()> {
     assert!(!forked(home, code, true).await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn scoped_jutils_locale_does_not_change_later_stages() -> io::Result<()> {
+    let Some(exe) = std::env::var_os("JBASH_TEST_JUTILS") else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    symlink(exe, home.join("jutils"))?;
+    fs::write(home.join("f"), b"a\nZ\n")?;
+    let script = r#"PATH=$PWD:$PATH
+        unset LC_ALL
+        export LC_CTYPE=C LC_COLLATE=en_US.UTF-8
+        LC_ALL=C jutils cat f | sort
+        LC_ALL=C jutils cat f | sort -u
+        LC_ALL=C jutils cat f | sort -r
+        LC_ALL=C jutils cat f | cut -b1 | sort
+        LC_ALL=C jutils cat f | LC_ALL=en_US.UTF-8 sort
+        LC_ALL=C jutils cat f | LC_ALL=C sort
+        LC_ALL=C jutils cat f | LANG=C sort
+        echo "$? ${PIPESTATUS[*]}""#;
+    compare(home, script, true).await?;
+    Ok(())
+}
+
+#[test]
+fn closed_stdio_at_shell_start_reaches_the_program() -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let tmp = TempDir::new()?;
+    for (fd, code, redirected) in [
+        (
+            1,
+            "set -e; date -u +%F; echo continued >&2",
+            "set -e; date -u +%F >&-; echo continued >&2",
+        ),
+        (0, "tr -d a", "tr -d a <&-"),
+    ] {
+        let expected = jbash(tmp.path())
+            .as_std_mut()
+            .args(["--no-fuse", "-c", redirected])
+            .output()?;
+        assert_eq!(expected.status.code(), Some(1));
+        for fused in [true, false] {
+            let mut cmd = jbash(tmp.path());
+            if !fused {
+                cmd.arg("--no-fuse");
+            }
+            // SAFETY: close only this child's selected standard descriptor before exec.
+            unsafe {
+                cmd.as_std_mut().pre_exec(move || {
+                    nix::libc::close(fd);
+                    Ok(())
+                });
+            }
+            assert_eq!(
+                cmd.as_std_mut().args(["-c", code]).output()?,
+                expected,
+                "{code}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn inherited_lang_keeps_batch_refusals_and_exit_status() -> io::Result<()> {
+    let Some(exe) = std::env::var_os("JBASH_TEST_JUTILS") else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    symlink(exe, home.join("jutils"))?;
+    fs::write(home.join("f"), "a\nZ\né\n")?;
+    let code = r#"PATH=$PWD:$PATH
+        unset LC_ALL
+        export LANG=en_US.UTF-8 LC_CTYPE=C LC_COLLATE=C LC_NUMERIC=C
+        LC_ALL=C jutils batch sort f
+        jutils batch sort f
+        echo "$? ${PIPESTATUS[*]}"
+        jutils batch rev f"#;
+    compare(home, code, true).await
+}

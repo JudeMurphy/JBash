@@ -11,15 +11,12 @@ enum ReaderWriterError {
     /// I/O write error.
     #[error("I/O write error: {0}")]
     Write(&'static str),
-    /// I/O flush error.
-    #[error("I/O flush error: {0}")]
-    Flush(&'static str),
 }
 
-/// An implementation of `std::io::Read` and `std::io::Write` that always fails.
+/// An unbuffered stream that rejects reads and writes.
 ///
 /// Also implements `openfiles::Stream` for use with `openfiles::OpenFile`. Useful
-/// for providing a valid stream that gracefully fails all operations in cases where
+/// for providing a valid stream that fails reads and writes in cases where
 /// no real I/O is possible.
 #[derive(Clone)]
 pub(crate) struct FailingReaderWriter {
@@ -67,9 +64,8 @@ impl std::io::Write for FailingReaderWriter {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Err(std::io::Error::other(ReaderWriterError::Flush(
-            self.message,
-        )))
+        // No bytes were buffered. Silent builtins such as set -e need no stdout.
+        Ok(())
     }
 }
 

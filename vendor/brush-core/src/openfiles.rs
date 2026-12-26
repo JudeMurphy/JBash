@@ -318,13 +318,19 @@ impl OpenFiles {
     /// Creates a new `OpenFiles` instance populated with stdin, stdout, and stderr
     /// from the host environment.
     pub(crate) fn new() -> Self {
-        Self {
-            files: HashMap::from([
-                (Self::STDIN_FD, Some(std::io::stdin().into())),
-                (Self::STDOUT_FD, Some(std::io::stdout().into())),
-                (Self::STDERR_FD, Some(std::io::stderr().into())),
-            ]),
+        let mut files = HashMap::from([
+            (Self::STDIN_FD, Some(std::io::stdin().into())),
+            (Self::STDOUT_FD, Some(std::io::stdout().into())),
+            (Self::STDERR_FD, Some(std::io::stderr().into())),
+        ]);
+        // Treat inherited closures like explicit shell redirections, even without fusion.
+        #[cfg(target_os = "macos")]
+        for (&fd, file) in &mut files {
+            if jutils_reads::stdio::inherited_closed(fd) {
+                *file = None;
+            }
         }
+        Self { files }
     }
 
     /// Updates the open files from the provided iterator of (fd number, `OpenFile`) pairs.
