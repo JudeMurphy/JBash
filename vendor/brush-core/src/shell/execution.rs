@@ -219,7 +219,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let params = self.default_exec_params();
         let source_info = SourceInfo::from("-c");
         // A top-level -c program runs once. Avoid cloning its AST into the parser cache.
-        let parsed = self.parse(command.into().as_bytes());
+        let parsed = self.parse_command_string(&command.into(), &mut params.stderr(self));
         let mut result = self
             .run_parsed_result(parsed, &source_info, &params)
             .await?;

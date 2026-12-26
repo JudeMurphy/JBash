@@ -869,6 +869,33 @@ async fn login_shell_is_looked_up_only_when_read() -> io::Result<()> {
     Ok(())
 }
 
+/// Agents often leave out the end word of a last here document.
+#[tokio::test]
+async fn here_documents_may_end_with_the_command() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    for code in [
+        "x=1; cat <<E; echo after\na $x\nb",
+        "cat <<\"E\"\na $x \\\n",
+        "cat <<'E F' | wc -l\na\nE \n",
+        "cat <<-E\n\ta\n\t",
+        "cat <<A - <<B\n1\nA\n2",
+        "cat <<A - <<B\n1\n",
+        "cat <<E",
+        "cat <<E; if\nthen",
+        "cat <<E; echo \"\na\nE\n",
+    ] {
+        let ours = run(jbash(home).args(["-c", code]), "").await?;
+        let bash = run(shell(Path::new("/bin/bash"), home).args(["-c", code]), "").await?;
+        assert_eq!(ours.stdout, bash.stdout, "{code}");
+        assert_eq!(ours.status, bash.status, "{code}");
+        assert!(!ours.stderr.is_empty(), "{code}");
+        let checked = run(jbash(home).args(["-n", "-c", code]), "").await?;
+        assert_eq!(checked.status.success(), bash.status.success(), "{code}");
+    }
+    Ok(())
+}
+
 /// Functions nest as deep as scripts for Bash need, on every thread that runs them.
 #[tokio::test]
 async fn functions_nest_a_thousand_deep() -> io::Result<()> {

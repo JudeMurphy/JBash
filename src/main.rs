@@ -104,7 +104,7 @@ fn run(args: cli::Args) -> Result<u8> {
             let mut syntax: Shell = Shell::default();
             *syntax.options_mut() = opts;
             let parsed = if let Some(command) = &args.command {
-                syntax.parse(command.as_bytes())
+                syntax.parse_command_string(command, &mut io::stderr())
             } else if let Some(path) = &args.script {
                 let file = std::fs::File::open(path).map_err(|e| {
                     brush_core::Error::from(ErrorKind::FailedSourcingFile(path.into(), e))
