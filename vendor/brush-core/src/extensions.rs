@@ -171,6 +171,20 @@ pub trait TaskSpawner: Clone + Default + Send + Sync + 'static {
     where
         F: Future + Send + 'static,
         F::Output: Send + Sync + 'static;
+
+    /// JBash: starts running shell code that goes on whatever the caller does, also while a
+    /// builtin of the caller blocks its thread: a background job or a process substitution.
+    ///
+    /// # Arguments
+    ///
+    /// * `future` - The future to run.
+    fn spawn_apart<F>(&self, future: F) -> TaskHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.spawn(future)
+    }
 }
 
 /// Default task spawner implementation: runs tasks on tokio's runtime, with
@@ -196,6 +210,14 @@ impl TaskSpawner for DefaultTaskSpawner {
         F::Output: Send + Sync + 'static,
     {
         sys::tasks::spawn_blocking(future)
+    }
+
+    fn spawn_apart<F>(&self, future: F) -> TaskHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        sys::tasks::spawn_apart(future)
     }
 }
 

@@ -1038,7 +1038,7 @@ impl Execute for ast::CoprocessCommand {
             .set_fd(OpenFiles::STDOUT_FD, stdout_writer.into());
 
         let body = self.body.clone();
-        let join_handle = shell.task_spawner().spawn(async move {
+        let join_handle = shell.task_spawner().spawn_apart(async move {
             let pipeline_context = PipelineExecutionContext {
                 shell: commands::ShellForCommand::ParentShell(&mut child_shell),
                 process_group_id: None,
@@ -2368,7 +2368,7 @@ fn setup_process_substitution(
     // Asynchronously spawn off the subshell; we intentionally don't block on its
     // completion.
     let subshell_cmd = subshell_cmd.to_owned();
-    shell.task_spawner().spawn(async move {
+    shell.task_spawner().spawn_apart(async move {
         // Intentionally ignore the result of the subshell command.
         let _ = subshell_cmd
             .list

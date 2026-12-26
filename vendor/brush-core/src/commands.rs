@@ -551,11 +551,10 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             // The stage runs in a shell of its own, as a subshell does, so an
             // error ends the stage alone: it's reported on the stage's
             // standard error and becomes the stage's status.
-            let stderr = params.try_stderr(&shell);
-            let cmd_context = ExecutionContext::new(&mut shell, command_name, params);
+            let cmd_context = ExecutionContext::new(&mut shell, command_name, params.clone());
 
             let result = execute_builtin_command(&builtin, cmd_context, args).await;
-            let result = shell.end_subshell(result, || stderr);
+            let result = shell.leave_subshell(result, &params).await;
 
             // Update $_ after command execution.
             shell.update_last_arg_variable(last_arg);
@@ -634,8 +633,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         let task = spawner.spawn_blocking(async move {
             // The stage runs in a shell of its own, as a subshell does, so an
             // error ends the stage alone.
-            let stderr = params.try_stderr(&shell);
-            let cmd_context = ExecutionContext::new(&mut shell, command_name, params);
+            let cmd_context = ExecutionContext::new(&mut shell, command_name, params.clone());
 
             let spawn_result =
                 invoke_shell_function(func_registration, cmd_context, &args[1..]).await;
@@ -657,7 +655,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
                     );
                 }
             };
-            Ok(shell.end_subshell(result, || stderr))
+            Ok(shell.leave_subshell(result, &params).await)
         });
 
         async move { ExecutionSpawnResult::StartedTask(task.await) }
@@ -1145,9 +1143,10 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     let cmd_join_handle = shell
         .task_spawner()
         .spawn_blocking(async move {
-            subshell
+            let result = subshell
                 .run_parsed_result(parse_result, &crate::SourceInfo::from("main"), &params)
-                .await
+                .await?;
+            Ok::<_, error::Error>(subshell.leave_subshell(Ok(result), &params).await)
         })
         .await;
 

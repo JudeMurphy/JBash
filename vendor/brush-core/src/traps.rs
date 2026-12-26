@@ -183,9 +183,66 @@ pub struct TrapHandlerConfig {
     pub(crate) saved: sys::unix::pending::Saved,
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) changed: bool,
+    /// JBash: handlers of the shell this one is a subshell of. They are listed, but don't run.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    inherited: std::collections::HashSet<TrapSignal>,
+    /// JBash: set in shell code that runs in the background.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) background: Option<std::sync::Arc<crate::background::Background>>,
+}
+
+/// JBash: tells a waiting builtin that a signal with a handler has arrived.
+pub struct Watch(pub(crate) Option<std::sync::Arc<crate::background::Background>>);
+
+impl Watch {
+    /// Returns the number of a signal whose handler is still to run.
+    pub fn signal(&self) -> Option<i32> {
+        match &self.0 {
+            Some(background) => background.pending(),
+            #[cfg(target_os = "macos")]
+            None => sys::unix::pending::first(),
+            #[cfg(not(target_os = "macos"))]
+            None => None,
+        }
+    }
 }
 
 impl TrapHandlerConfig {
+    /// JBash: returns the configuration a subshell starts with.
+    pub(crate) fn for_subshell(&self) -> Self {
+        let mut config = self.clone();
+        config.background = None;
+        config.inherited = self
+            .handlers
+            .iter()
+            .filter(|(_, handler)| !handler.command.is_empty())
+            .map(|(signal, _)| *signal)
+            .collect();
+        config
+    }
+
+    /// JBash: returns whether the signal's handler belongs to the shell this one came from.
+    pub(crate) fn is_inherited(&self, signal: TrapSignal) -> bool {
+        self.inherited.contains(&signal)
+    }
+
+    /// JBash: returns whether a signal from outside runs a handler here.
+    pub(crate) fn catches_signals(&self) -> bool {
+        self.handlers.iter().any(|(signal, handler)| {
+            matches!(signal, TrapSignal::Signal(_))
+                && !handler.command.is_empty()
+                && !self.is_inherited(*signal)
+        })
+    }
+
+    fn update(&mut self, signal: TrapSignal) {
+        self.changed = true;
+        self.inherited.remove(&signal);
+        if let Some(background) = &self.background {
+            background.set_handled(self);
+        }
+    }
+
     /// Iterates over the registered handlers for trap signals.
     pub fn iter_handlers(&self) -> impl Iterator<Item = (TrapSignal, &TrapHandler)> {
         self.handlers
@@ -220,7 +277,6 @@ impl TrapHandlerConfig {
         command: String,
         source_info: crate::SourceInfo,
     ) {
-        self.changed = true;
         let _ = self.handlers.insert(
             signal_type,
             TrapHandler {
@@ -228,6 +284,7 @@ impl TrapHandlerConfig {
                 source_info,
             },
         );
+        self.update(signal_type);
     }
 
     /// Removes handlers for a trap signal.
@@ -236,7 +293,7 @@ impl TrapHandlerConfig {
     ///
     /// * `signal_type` - The type of signal to remove handlers for.
     pub fn remove_handlers(&mut self, signal_type: TrapSignal) {
-        self.changed = true;
         self.handlers.remove(&signal_type);
+        self.update(signal_type);
     }
 }

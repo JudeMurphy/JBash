@@ -46,6 +46,11 @@ pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> 
 
 pub(crate) type Saved = HashMap<Signal, SigAction>;
 
+/// Returns the number of a signal whose handler is still to run.
+pub(crate) fn first() -> Option<i32> {
+    crate::background::first(PENDING.load(Ordering::Relaxed))
+}
+
 pub(crate) fn take() -> impl Iterator<Item = TrapSignal> {
     let mut bits = PENDING.swap(0, Ordering::Relaxed);
     std::iter::from_fn(move || {

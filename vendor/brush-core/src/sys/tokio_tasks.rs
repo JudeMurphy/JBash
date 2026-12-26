@@ -67,6 +67,47 @@ where
     std::future::ready(task)
 }
 
+/// Starts running a future on a thread with a runtime of its own. Neither it nor the caller
+/// holds up the other, even when a builtin such as `read` blocks its thread.
+///
+/// # Arguments
+///
+/// * `future` - The future to run.
+pub(crate) fn spawn_apart<F>(future: F) -> TaskHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    /// Room for deep functions, like the main thread's.
+    const STACK: usize = 256 << 20;
+
+    SPAWNED.fetch_add(1, Relaxed);
+    let spawned = Spawned;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let thread = std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            let _spawned = spawned;
+            let output = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .thread_stack_size(STACK)
+                .build()
+                .map(|runtime| {
+                    let output = runtime.block_on(future);
+                    runtime.shutdown_background();
+                    output
+                });
+            let _ = sender.send(output);
+        });
+    TaskHandle::from_future(async move {
+        thread?;
+        match receiver.await {
+            Ok(output) => Ok(output?),
+            Err(err) => Err(error::ErrorKind::TaskError(Box::new(err)).into()),
+        }
+    })
+}
+
 fn join_error(err: tokio::task::JoinError) -> error::Error {
     error::ErrorKind::TaskError(Box::new(err)).into()
 }
