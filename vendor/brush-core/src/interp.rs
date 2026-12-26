@@ -648,6 +648,9 @@ impl Execute for ast::Pipeline {
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
+        // Loops such as `while [ $(jobs -r | wc -l) -ge 4 ]` depend on the jobs' state.
+        shell.jobs_mut().refresh();
+
         // Capture current timing if so requested.
         let stopwatch = self
             .timed

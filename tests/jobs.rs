@@ -183,3 +183,33 @@ async fn subshells_run_their_own_exit_trap() -> io::Result<()> {
     assert_eq!(ours.stdout, b"in\nbye\n");
     Ok(())
 }
+
+#[tokio::test]
+async fn loops_that_limit_jobs_end() -> io::Result<()> {
+    like_bash(&[
+        "sleep 0.1 & sleep 0.1 & while [ $(jobs -r | wc -l) -ge 2 ]; do sleep 0.02; done; echo free",
+        "sleep 0.1 & while [ \"$(jobs -rp | wc -l)\" -gt 0 ]; do :; done; echo free",
+        "sleep 0.1 & while [ -n \"$(jobs)\" ]; do sleep 0.02; done; echo free",
+        "sleep 0.1 & while jobs -r | grep -q sleep; do sleep 0.02; done; echo free",
+        "sleep 0.1 & while (jobs -r | grep -q sleep); do sleep 0.02; done; echo free",
+        "for i in 1 2 3 4 5 6; do (sleep 0.05; exit $((i%2))) & P=\"$P $!\"; \
+            while [ $(jobs -pr | wc -l) -ge 3 ]; do sleep 0.01; done; done; \
+            for p in $P; do wait $p; echo $?; done",
+        "(sleep 0.1; exit 3) & while [ -n \"$(jobs -r)\" ]; do sleep 0.02; done; wait $!; echo $?",
+    ])
+    .await?;
+
+    // As Bash 5.3: jobs that have ended are still there for `wait -n`, each once.
+    let tmp = TempDir::new()?;
+    let code = "(exit 4) & sleep 0.1; (exit 5) & sleep 0.1; echo a | cat; jobs; \
+        wait -n; echo $?; wait -n; echo $?; wait -n; echo $?";
+    let ours = run(jbash(tmp.path()).args(["-c", code]), "").await?;
+    assert_eq!(
+        String::from_utf8_lossy(&ours.stdout),
+        format!(
+            "a\n[1]-  {0:27}( exit 4 )\n[2]+  {1:27}( exit 5 )\n4\n5\n127\n",
+            "Exit 4", "Exit 5"
+        )
+    );
+    Ok(())
+}
