@@ -20,10 +20,27 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         Ok(())
     }
 
+    /// JBash: runs the `EXIT` handler and ends the process with the signal, as Bash does.
+    ///
+    /// # Arguments
+    ///
+    /// * `signal` - The signal's number, from [`crate::traps::ended_by_signal`].
+    pub async fn end_by_signal(&mut self, signal: i32) -> Result<(), error::Error> {
+        #[cfg(target_os = "macos")]
+        crate::sys::unix::pending::update(&mut self.traps)?;
+        let _ = self.run_exit_trap().await;
+        self.traps.remove_handlers(TrapSignal::try_from(signal)?);
+        #[cfg(target_os = "macos")]
+        crate::sys::unix::pending::update(&mut self.traps)?;
+        #[allow(clippy::cast_possible_wrap, reason = "a process ID is an i32")]
+        crate::sys::signal::kill_process(std::process::id() as i32, TrapSignal::try_from(signal)?)
+    }
+
     /// Invokes the `EXIT` trap handler, if any. If the handler exits the shell, returns
     /// the status it exits with, having made it the shell's last exit status.
     pub(crate) async fn run_exit_trap(&mut self) -> Result<Option<u8>, error::Error> {
-        if !self.traps.handles(TrapSignal::Exit) {
+        if !self.traps.handles(TrapSignal::Exit) || std::mem::replace(&mut self.traps.exited, true)
+        {
             return Ok(None);
         }
 

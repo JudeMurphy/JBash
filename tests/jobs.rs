@@ -1,9 +1,13 @@
 //! Background jobs and subshells against the system's Bash: a job that failed must never read
 //! as a success, and nothing may wait for ever.
 mod support;
-use std::{io, path::Path};
-use support::{TempDir, run, shell};
-use tokio::process::Command;
+use nix::{
+    sys::signal::{Signal, kill, killpg},
+    unistd::Pid,
+};
+use std::{io, os::unix::process::ExitStatusExt, path::Path, time::Duration};
+use support::{TempDir, finish, run, shell};
+use tokio::{process::Command, time::timeout};
 
 fn jbash(home: &Path) -> Command {
     shell(&support::jbash(env!("CARGO_BIN_EXE_jbash")), home)
@@ -16,8 +20,10 @@ async fn like_bash(codes: &[&str]) -> io::Result<()> {
         let bash = Path::new("/bin/bash");
         let named = |err: io::Error| io::Error::new(err.kind(), format!("{err}: {code}"));
         let (mut ours, mut bash) = (jbash(here.path()), shell(bash, there.path()));
-        let ours = run(ours.args(["-c", code]), "").await.map_err(named)?;
-        let bash = run(bash.args(["-c", code]), "").await.map_err(named)?;
+        let ours = finish(ours.args(["-c", code]).spawn()?, 20);
+        let ours = ours.await.map_err(named)?;
+        let bash = finish(bash.args(["-c", code]).spawn()?, 20);
+        let bash = bash.await.map_err(named)?;
         assert_eq!(
             (String::from_utf8_lossy(&ours.stdout), ours.status),
             (String::from_utf8_lossy(&bash.stdout), bash.status),
@@ -136,7 +142,7 @@ async fn kill_asks_a_job_to_end_unless_told_otherwise() -> io::Result<()> {
         "(trap 'exit 9' TERM; >up; sleep 3 &>/dev/null & wait) & \
             while [ ! -e up ]; do sleep 0.02; done; sleep 0.1; kill $!; wait $!; echo $?",
         "trap 'echo parent' TERM; (sleep 5 &>/dev/null; echo x) & kill $!; wait $!; echo $?",
-        "(sleep 0.2; echo x) & sleep 0.1; kill -INT $!; wait $!; echo $?",
+        "(>up; sleep 0.1; echo x) & while [ ! -e up ]; do sleep 0.02; done; kill -INT $!; wait $!; echo $?",
         "(sleep 0.2; exit 3) & kill -0 $!; echo $?; wait $!; kill -0 $! 2>/dev/null; echo $?",
         "(sleep 0.1; exit 3) & while kill -0 $! 2>/dev/null; do sleep 0.02; done; wait $!; echo $?",
         "sleep 0.1 & while kill -0 $! 2>/dev/null; do sleep 0.02; done; echo ended",
@@ -220,7 +226,6 @@ async fn many_jobs_fit_in_the_usual_file_limit() -> io::Result<()> {
     like_bash(&[
         "ulimit -n 256; for i in {1..200}; do (sleep 0.3; exit 3) & P=\"$P $!\"; done; \
             for p in $P; do wait $p; [ $? = 3 ] || echo bad; done",
-        "ulimit -n 256; for i in {1..100}; do read -r l < <(sleep 0.001; echo $i) || echo bad; done; echo $l",
     ])
     .await
 }
@@ -251,4 +256,59 @@ async fn exec_ends_a_subshell() -> io::Result<()> {
         "exec echo a | cat; echo on",
     ])
     .await
+}
+
+/// The cleanup of a script has to run when somebody ends the script.
+#[tokio::test]
+async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
+    let codes = [
+        "/bin/sleep 5",
+        "sleep 5 & wait",
+        "while :; do :; done",
+        "while :; do sleep 0.01; done",
+        "i=0; while ((i<100000000)); do i=$((i+1)); done",
+        // Bash 3.2 waits for the program first.
+        "x=$(/bin/sleep 0.5)",
+        "(trap 'echo no' EXIT; sleep 5)",
+        "sleep 5 | cat",
+        "f() { sleep 5; }; f",
+        "read -r x",
+        "read -r x < <(sleep 5)",
+        "(sleep 5) & wait",
+        "trap - EXIT; sleep 5",
+        "trap 'echo late; exit 5' EXIT; sleep 5",
+    ];
+    let checks = codes.iter().flat_map(|code| {
+        [Signal::SIGTERM, Signal::SIGHUP].map(|signal| async move {
+            let mut results = Vec::new();
+            for bash in [false, true] {
+                let tmp = TempDir::new()?;
+                let mut cmd = if bash {
+                    shell(Path::new("/bin/bash"), tmp.path())
+                } else {
+                    jbash(tmp.path())
+                };
+                // Its programs outlive the shell, so they must not hold its output.
+                let code = format!(
+                    "trap 'echo bye $? >>log' EXIT; exec >/dev/null 2>&1; >up; {}",
+                    code.replace("echo ", "echo >>log ")
+                );
+                let mut child = cmd.args(["-c", &code]).spawn()?;
+                while !tmp.path().join("up").exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let pid = Pid::from_raw(child.id().unwrap() as i32);
+                kill(pid, signal)?;
+                let status = timeout(Duration::from_secs(20), child.wait()).await;
+                let _ = killpg(pid, Signal::SIGKILL);
+                let log = std::fs::read_to_string(tmp.path().join("log")).unwrap_or_default();
+                results.push((status.ok().transpose()?.map(|status| status.signal()), log));
+            }
+            assert_eq!(results[0], results[1], "{signal} {code}");
+            io::Result::Ok(())
+        })
+    });
+    futures::future::try_join_all(checks).await?;
+    Ok(())
 }

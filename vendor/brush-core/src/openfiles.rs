@@ -231,7 +231,13 @@ impl From<std::io::PipeWriter> for OpenFile {
 
 impl std::io::Read for OpenFile {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
+        // JBash: a signal that ends the shell ends a blocked `read` too. Its readers retry an
+        // interrupted read, but not one that timed out.
+        #[cfg(target_os = "macos")]
+        if crate::sys::unix::pending::ending() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        let result = match self {
             Self::Stdin(f) => f.read(buf),
             Self::Stdout(_) => Err(std::io::Error::other(
                 error::ErrorKind::OpenFileNotReadable("stdout"),
@@ -247,7 +253,12 @@ impl std::io::Read for OpenFile {
                 error::ErrorKind::OpenFileNotReadable("pipe writer"),
             )),
             Self::Stream(s) => s.read(buf),
+        };
+        #[cfg(target_os = "macos")]
+        if crate::sys::unix::pending::ending() {
+            return Err(std::io::ErrorKind::TimedOut.into());
         }
+        result
     }
 }
 

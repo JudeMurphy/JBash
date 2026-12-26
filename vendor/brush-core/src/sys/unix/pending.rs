@@ -6,7 +6,12 @@ use crate::{
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
 use std::{
     collections::HashMap,
-    sync::atomic::{AtomicU32, Ordering},
+    io::PipeReader,
+    os::fd::IntoRawFd as _,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering},
+    },
 };
 
 static PENDING: AtomicU32 = AtomicU32::new(0);
@@ -15,9 +20,84 @@ extern "C" fn record(sig: i32) {
     PENDING.fetch_or(1u32.wrapping_shl(sig as u32), Ordering::Relaxed);
 }
 
+/// Whether somebody waits in [`ended`].
+static WATCHED: AtomicBool = AtomicBool::new(false);
+static SHELL_THREAD: AtomicUsize = AtomicUsize::new(0);
+/// The signal that ends the shell once its `EXIT` handler has run, or 0.
+static ENDING: AtomicI32 = AtomicI32::new(0);
+/// Closed by the signal handler, which wakes the reader.
+static WRITER: AtomicI32 = AtomicI32::new(-1);
+static READER: Mutex<Option<PipeReader>> = Mutex::new(None);
+static ARMED: futures::task::AtomicWaker = futures::task::AtomicWaker::new();
+
+extern "C" fn end(sig: i32) {
+    ENDING.store(sig, Ordering::Relaxed);
+    let writer = WRITER.swap(-1, Ordering::Relaxed);
+    let shell = SHELL_THREAD.load(Ordering::Relaxed);
+    // SAFETY: these calls are async-signal-safe, the descriptor is ours, and the shell's
+    // thread lives as long as the process.
+    unsafe {
+        if writer >= 0 {
+            nix::libc::close(writer);
+        }
+        // Interrupts a builtin that is blocked in a read.
+        if nix::libc::pthread_self() != shell {
+            nix::libc::pthread_kill(shell, sig);
+        }
+    }
+}
+
+/// Returns whether a signal has come that ends the shell.
+pub(crate) fn ending() -> bool {
+    ENDING.load(Ordering::Relaxed) != 0
+}
+
+/// Waits for a signal that ends a shell with an `EXIT` handler, and returns its number.
+pub(crate) async fn ended() -> i32 {
+    // SAFETY: always succeeds.
+    let thread = unsafe { nix::libc::pthread_self() };
+    SHELL_THREAD.store(thread, Ordering::Relaxed);
+    WATCHED.store(true, Ordering::Relaxed);
+    let reader = std::future::poll_fn(|cx| {
+        ARMED.register(cx.waker());
+        let reader = READER.lock().unwrap_or_else(PoisonError::into_inner).take();
+        reader.map_or(std::task::Poll::Pending, std::task::Poll::Ready)
+    })
+    .await;
+    match super::async_pipe::AsyncPipeReader::new(reader) {
+        Ok(mut reader) => {
+            let _ = reader.read_to_string().await;
+        }
+        Err(_) => std::future::pending().await,
+    }
+    // From here on a signal ends the shell at once, as it does without a handler.
+    WATCHED.store(false, Ordering::Relaxed);
+    ENDING.swap(0, Ordering::Relaxed)
+}
+
+/// Arranges for [`ended`] to see the signals that end the shell.
+fn arm() -> Result<(), error::Error> {
+    if WRITER.load(Ordering::Relaxed) < 0 && !ending() {
+        let (reader, writer) = std::io::pipe()?;
+        WRITER.store(writer.into_raw_fd(), Ordering::Relaxed);
+        *READER.lock().unwrap_or_else(PoisonError::into_inner) = Some(reader);
+        ARMED.wake();
+    }
+    Ok(())
+}
+
 pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> {
     use Signal::*;
+    // Like Bash, clean up before a signal ends the shell.
+    let cleans_up = WATCHED.load(Ordering::Relaxed)
+        && traps
+            .get_handler(TrapSignal::Exit)
+            .is_some_and(|handler| !handler.command.is_empty());
+    if cleans_up {
+        arm()?;
+    }
     for sig in [SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM, SIGQUIT] {
+        let ends = cleans_up && sig != SIGQUIT;
         let handler = traps.get_handler(TrapSignal::Signal(sig));
         let action = if let Some(handler) = handler {
             let disposition = if handler.command.is_empty() {
@@ -26,16 +106,25 @@ pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> 
                 SigHandler::Handler(record)
             };
             SigAction::new(disposition, SaFlags::SA_RESTART, SigSet::empty())
+        } else if ends {
+            SigAction::new(SigHandler::Handler(end), SaFlags::empty(), SigSet::empty())
         } else if let Some(saved) = traps.saved.get(&sig) {
             *saved
         } else {
             continue;
         };
-        // SAFETY: record only sets a bit in a lock-free atomic. Other dispositions
+        let handled = handler.is_some();
+        // SAFETY: record only sets a bit in a lock-free atomic, and end keeps to what a signal
+        // handler may do. Other dispositions
         // are SIG_IGN or the kernel-provided action we replaced for this signal.
         let old = unsafe { sigaction(sig, &action) }?;
-        if handler.is_some() {
-            traps.saved.entry(sig).or_insert(old);
+        if handled || ends {
+            let first = *traps.saved.entry(sig).or_insert(old);
+            // What the shell was started to ignore, it goes on ignoring.
+            if !handled && matches!(first.handler(), SigHandler::SigIgn) {
+                // SAFETY: this is the action the shell started with.
+                unsafe { sigaction(sig, &first) }?;
+            }
         } else {
             traps.saved.remove(&sig);
         }

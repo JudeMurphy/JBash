@@ -224,16 +224,23 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     if args.session {
         return session::serve(shell, args).await;
     }
-    if let Some(command) = args.command {
-        return Ok(shell.run_dash_c_command(command).await?.exit_code.into());
+    if args.command.is_some() || args.script.is_some() {
+        let run = async {
+            match (args.command, args.script) {
+                (Some(command), _) => shell.run_dash_c_command(command).await,
+                (_, Some(script)) => shell.run_script(script, args.params.into_iter()).await,
+                _ => unreachable!(),
+            }
+        };
+        return Ok(match unless_ended(run).await {
+            Ok(result) => result?.exit_code.into(),
+            Err(signal) => {
+                shell.end_by_signal(signal).await?;
+                128 + u8::try_from(signal)?
+            }
+        });
     }
-    if let Some(script) = args.script {
-        return Ok(shell
-            .run_script(script, args.params.into_iter())
-            .await?
-            .exit_code
-            .into());
-    }
+    let interactive = args.interactive;
     let shell = ShellRef::new(tokio::sync::Mutex::new(shell));
     let opts = Default::default();
     if args.interactive && !args.no_editing && io::stdin().is_terminal() {
@@ -242,11 +249,29 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
             .run_interactively()
             .await?;
     } else {
-        InteractiveShell::new(&shell, &mut MinimalInputBackend, &opts)?
-            .run_interactively()
-            .await?;
+        let mut input = MinimalInputBackend;
+        let mut reader = InteractiveShell::new(&shell, &mut input, &opts)?;
+        let run = reader.run_interactively();
+        if interactive {
+            run.await?;
+        } else {
+            match unless_ended(run).await {
+                Ok(result) => result?,
+                Err(signal) => shell.lock().await.end_by_signal(signal).await?,
+            }
+        }
     }
     Ok(shell.lock().await.last_exit_status())
+}
+
+/// Runs the shell, unless a signal ends it before and it has an `EXIT` handler to run. Then
+/// that signal's number is the error.
+async fn unless_ended<T>(run: impl Future<Output = T>) -> std::result::Result<T, i32> {
+    tokio::select! {
+        biased;
+        signal = brush_core::traps::ended_by_signal() => Err(signal),
+        result = run => Ok(result),
+    }
 }
 
 async fn startup(shell: &mut Shell, args: &cli::Args) -> Result<Option<u8>> {

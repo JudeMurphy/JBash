@@ -183,6 +183,9 @@ pub struct TrapHandlerConfig {
     pub(crate) saved: sys::unix::pending::Saved,
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) changed: bool,
+    /// JBash: the shell's `EXIT` handler has started. It runs once.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) exited: bool,
     /// JBash: handlers of the shell this one is a subshell of. They are listed, but don't run.
     #[cfg_attr(feature = "serde", serde(skip))]
     inherited: std::collections::HashSet<TrapSignal>,
@@ -205,6 +208,15 @@ impl Watch {
             None => None,
         }
     }
+}
+
+/// JBash: waits for a signal that ends the shell although it has an `EXIT` handler to run, and
+/// returns its number. Let [`crate::Shell::end_by_signal`] follow.
+pub async fn ended_by_signal() -> i32 {
+    #[cfg(target_os = "macos")]
+    return sys::unix::pending::ended().await;
+    #[cfg(not(target_os = "macos"))]
+    std::future::pending().await
 }
 
 impl TrapHandlerConfig {
