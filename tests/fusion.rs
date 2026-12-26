@@ -873,6 +873,28 @@ async fn login_shell_is_looked_up_only_when_read() -> io::Result<()> {
     Ok(())
 }
 
+/// A loop that starts no program must not hold up a background job it waits for.
+#[tokio::test]
+async fn busy_loops_let_background_jobs_run() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    for code in [
+        "{ : >f; } & while [ ! -e f ]; do :; done; echo ended",
+        "(/bin/ls >/dev/null; : >f) & n=0; until [ -e f ]; do n=$((n+1)); done; echo ended",
+        "{ : >f; } & for ((;;)); do [ -e f ] && break; done; echo ended",
+        "g() { while [ ! -e f ]; do :; done; }; { : >f; } & x=$(g; echo ended); echo \"$x\"",
+        "{ : >f; } & (while [ ! -e f ]; do :; done; echo ended)",
+        "{ while [ ! -e f ]; do :; done; echo ended; } & /bin/ls >/dev/null; : >f; wait",
+    ] {
+        for (args, input) in [(vec!["-c", code], ""), (vec!["-s"], code)] {
+            let ours = run(jbash(home).args(&args), input).await?;
+            assert_eq!(ours.stdout, b"ended\n", "{args:?}");
+            fs::remove_file(home.join("f"))?;
+        }
+    }
+    Ok(())
+}
+
 /// `--` and `++` are two signs unless they touch a variable.
 #[tokio::test]
 async fn doubled_signs_before_a_number_are_two_signs() -> io::Result<()> {

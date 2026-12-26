@@ -1286,6 +1286,7 @@ impl Execute for (WhileOrUntil, &ast::WhileOrUntilClauseCommand) {
             if is_break || result.is_continue() {
                 break;
             }
+            crate::sys::tasks::let_others_run().await;
             if try_batch {
                 try_batch = false;
                 let _ = crate::numeric_loop::batch(shell, params, test_condition, &body.list);
@@ -1350,6 +1351,7 @@ impl Execute for ast::ArithmeticForClauseCommand {
                 break;
             }
 
+            crate::sys::tasks::let_others_run().await;
             if let Some(updater) = &self.updater {
                 updater.eval(shell, params, true).await?;
             }

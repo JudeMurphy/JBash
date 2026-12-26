@@ -20,6 +20,11 @@ where
     )
 }
 
+/// Lets the futures started with [`spawn`] go on.
+pub(crate) async fn let_others_run() {
+    tokio::task::yield_now().await;
+}
+
 /// Starts running a future that may block the thread it runs on (e.g., with
 /// synchronous I/O). With no other threads to run it on, it would hold up
 /// whatever the caller does next, so the returned future yields the task's
