@@ -8,80 +8,80 @@ Count the lines in [16 files](bench/shell-results.json#L32): **JBash 8.2 ms** �
 
 ## How it compares
 
-**Time** is the median for the whole script, startup included. **Speed** is how often it finishes per second. **Improvement** is how much faster or slower JBash is than that shell.
+**Time** is the median for the whole script, startup included. **Speed** is how often it finishes per second. The last column compares each shell with JBash.
 
 ### [Count lines in 16 files with `cat | wc -l`](bench/shell-results.json#L32)
 
-| Shell | Time (ms) | Speed (per s) | Improvement |
+| Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
 | **JBash** | **8.2** | **123** | **Fastest** |
-| Bash | 74 | 14 | 9.0× faster |
-| Zsh | 75 | 13 | 9.2× faster |
-| Dash | 68 | 15 | 8.3× faster |
-| Ksh | 73 | 14 | 9.0× faster |
-| Brush | 94 | 11 | 12× faster |
-| Bash 5 | 83 | 12 | 10× faster |
-| Fish | 38 | 26 | 4.7× faster |
-| Nushell | 47 | 21 | 5.7× faster |
+| Bash | 74 | 14 | 9.0× slower |
+| Zsh | 75 | 13 | 9.2× slower |
+| Dash | 68 | 15 | 8.3× slower |
+| Ksh | 73 | 14 | 9.0× slower |
+| Brush | 94 | 11 | 12× slower |
+| Bash 5 | 83 | 12 | 10× slower |
+| Fish | 38 | 26 | 4.7× slower |
+| Nushell | 47 | 21 | 5.7× slower |
 
 ### [SHA-256 of a file](bench/shell-results.json#L182)
 
-| Shell | Time (ms) | Speed (per s) | Improvement |
+| Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
 | **JBash** | **8.9** | **113** | **Fastest** |
-| Bash | 22 | 46 | 2.5× faster |
-| Zsh | 22 | 45 | 2.5× faster |
-| Dash | 19 | 52 | 2.2× faster |
-| Ksh | 20 | 51 | 2.2× faster |
-| Brush | 29 | 35 | 3.2× faster |
-| Bash 5 | 30 | 34 | 3.3× faster |
-| Fish | 24 | 41 | 2.7× faster |
-| Nushell | 30 | 33 | 3.4× faster |
+| Bash | 22 | 46 | 2.5× slower |
+| Zsh | 22 | 45 | 2.5× slower |
+| Dash | 19 | 52 | 2.2× slower |
+| Ksh | 20 | 51 | 2.2× slower |
+| Brush | 29 | 35 | 3.2× slower |
+| Bash 5 | 30 | 34 | 3.3× slower |
+| Fish | 24 | 41 | 2.7× slower |
+| Nushell | 30 | 33 | 3.4× slower |
 
 <details>
 <summary><strong>Three more tasks, including the one Dash and Ksh win</strong></summary>
 
 ### [Count hits in 16 files with `grep | wc -l`](bench/shell-results.json#L82)
 
-| Shell | Time (ms) | Speed (per s) | Improvement |
+| Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
 | **JBash** | **9.4** | **107** | **Fastest** |
-| Bash | 84 | 12 | 8.9× faster |
-| Zsh | 84 | 12 | 9.0× faster |
-| Dash | 81 | 12 | 8.7× faster |
-| Ksh | 81 | 12 | 8.6× faster |
-| Brush | 107 | 9.4 | 11× faster |
-| Bash 5 | 94 | 11 | 10× faster |
-| Fish | 57 | 17 | 6.1× faster |
-| Nushell | 59 | 17 | 6.3× faster |
+| Bash | 84 | 12 | 8.9× slower |
+| Zsh | 84 | 12 | 9.0× slower |
+| Dash | 81 | 12 | 8.7× slower |
+| Ksh | 81 | 12 | 8.6× slower |
+| Brush | 107 | 9.4 | 11× slower |
+| Bash 5 | 94 | 11 | 10× slower |
+| Fish | 57 | 17 | 6.1× slower |
+| Nushell | 59 | 17 | 6.3× slower |
 
 ### [Count hits in 16 files with `grep -cF`](bench/shell-results.json#L132)
 
-| Shell | Time (ms) | Speed (per s) | Improvement |
+| Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
 | **JBash** | **8.8** | **114** | **Fastest** |
-| Bash | 67 | 15 | 7.6× faster |
-| Zsh | 66 | 15 | 7.6× faster |
-| Dash | 57 | 17 | 6.5× faster |
-| Ksh | 64 | 16 | 7.3× faster |
-| Brush | 74 | 14 | 8.4× faster |
-| Bash 5 | 72 | 14 | 8.3× faster |
-| Fish | 46 | 22 | 5.2× faster |
-| Nushell | 52 | 19 | 5.9× faster |
+| Bash | 67 | 15 | 7.6× slower |
+| Zsh | 66 | 15 | 7.6× slower |
+| Dash | 57 | 17 | 6.5× slower |
+| Ksh | 64 | 16 | 7.3× slower |
+| Brush | 74 | 14 | 8.4× slower |
+| Bash 5 | 72 | 14 | 8.3× slower |
+| Fish | 46 | 22 | 5.2× slower |
+| Nushell | 52 | 19 | 5.9× slower |
 
 ### [Print “ready”](bench/shell-results.json#L232)
 
-| Shell | Time (ms) | Speed (per s) | Improvement |
+| Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
 | **JBash** | **5.5** | **180** | Not first |
-| Bash | 6.3 | 158 | 1.1× faster |
-| Zsh | 7.0 | 142 | 1.3× faster |
-| Dash | 4.2 | 239 | 1.3× slower |
-| Ksh | 4.8 | 209 | 1.2× slower |
-| Brush | 11 | 91 | 2.0× faster |
-| Bash 5 | 14 | 69 | 2.6× faster |
-| Fish | 9.1 | 110 | 1.6× faster |
-| Nushell | 15 | 66 | 2.8× faster |
+| Bash | 6.3 | 158 | 1.1× slower |
+| Zsh | 7.0 | 142 | 1.3× slower |
+| Dash | 4.2 | 239 | 1.3× faster |
+| Ksh | 4.8 | 209 | 1.2× faster |
+| Brush | 11 | 91 | 2.0× slower |
+| Bash 5 | 14 | 69 | 2.6× slower |
+| Fish | 9.1 | 110 | 1.6× slower |
+| Nushell | 15 | 66 | 2.8× slower |
 
 </details>
 
