@@ -191,7 +191,7 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 
 ## Limits
 - Dash starts about 1 ms faster. macOS Bash and Ksh start about as fast as JBash: `-c 'x=1'` takes 4.60 ms in JBash, 4.73 in macOS Bash, 4.99 in Ksh and 3.28 in Dash, median of 200 rounds on a busy Mac. An empty C program takes 3.97 ms, so Dash, which macOS starts from its system cache, stays ahead in very short scripts. The tables above were measured before this start became faster. An open Dash session also answers trivial commands faster.
-- Terminal output, redirections and unsupported pipelines can require external programs.
+- Terminal output, `$(...)` in a word and unsupported pipelines can require external programs.
 - JBash is not a full replacement for Bash. `select` does not work, and a `RETURN` trap set inside a function does not run. Namerefs, `disown`, `SECONDS=` and `RANDOM=` behave differently. Some failures return another exit code than in Bash, and error messages have other words. The [compatibility page](docs/compatibility.md) has the details. Use Bash for scripts that need these.
 
 JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The [patched core](vendor/brush-core) retains its [MIT license](vendor/brush-core/LICENSE).

@@ -660,6 +660,7 @@ async fn filters_and_names_in_american_english_skip_children() -> io::Result<()>
         "export LC_ALL=C LANG=en_US.UTF-8; cat left | sort; ls",
         "export LC_CTYPE=en_US.UTF-8; unset LC_ALL; cat left | sort; ls; cat left | cut -c1-5",
         "export LC_COLLATE=en_US.UTF-8; unset LC_ALL; cat left | sort; ls",
+        "for l in C en_US.UTF-8; do export LC_ALL=$l; wc -l é*; wc -c é*; wc é*; wc -l left é*; wc -l é* | cat; done",
         "export LC_ALL=de_DE.UTF-8; cat left | sort; ls",
         "export LC_ALL=en_US.UTF-8; cat src/binary | cut -c1-5; cat src/binary | sort | wc -l",
         "export LC_ALL=en_US.UTF-8; printf '\\303' > f; cat f | cut -c1; cat f left | tail -1",
