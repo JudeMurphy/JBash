@@ -20,6 +20,35 @@ fn scanner_matches_rust_at_every_byte_and_block_boundary() {
     }
 }
 
+/// Each import costs the loader 50,000 instructions. A new one belongs into src/start.rs of
+/// JUtils.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn starts_with_few_imports() {
+    let r = std::process::Command::new("/usr/bin/nm")
+        .args(["-u", env!("CARGO_BIN_EXE_jbash")])
+        .output()
+        .unwrap();
+    assert!(r.status.success());
+    let known = [
+        "__exit",
+        "_dlopen",
+        "_dlsym",
+        "_mprotect",
+        "_write",
+        "dyld_stub_binder",
+    ];
+    let names = String::from_utf8(r.stdout).unwrap();
+    let new: Vec<_> = names
+        .split_whitespace()
+        .filter(|n| !known.contains(n))
+        .collect();
+    assert!(
+        new.is_empty(),
+        "add these to src/start.rs of JUtils: {new:?}"
+    );
+}
+
 #[test]
 fn fuzz_parser_without_evaluating_input() {
     let shell: brush_core::Shell = Default::default();
