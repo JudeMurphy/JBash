@@ -541,13 +541,19 @@ async fn a_syntax_error_in_eval_fails_only_its_command() -> io::Result<()> {
         "eval \")\" | cat; echo $((PIPESTATUS[0] > 0))",
         "while eval \")\"; do echo no; done; echo $(($? > 0))",
         "eval \")\"; eval \"echo ok\"; echo $(($? > 0))",
-        "eval \")\"; exit",
+        "eval \")\"; exit $(($? > 0))",
         "eval \"echo a; exit 4; )\"; echo $(($? > 0))",
         "f() { . ./bad; return 7; }; printf 'fi\\necho no\\n' >bad; f; echo $?",
         "trap \"echo bye\" EXIT; eval \")\"; echo b",
         "fi; echo no",
         "echo a; x=$(echo a; )); echo no",
-        "set -o posix; eval \")\"; echo no",
     ])
-    .await
+    .await?;
+    // 3.2 goes on here, 5.3 doesn't.
+    let home = TempDir::new()?;
+    let mut command = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), home.path());
+    let posix = command.args(["-c", "set -o posix; eval ')'; echo no"]);
+    let output = finish(posix.spawn()?, 20).await?;
+    assert_eq!((output.stdout, output.status.code()), (vec![], Some(2)));
+    Ok(())
 }
