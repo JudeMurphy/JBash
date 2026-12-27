@@ -1,6 +1,6 @@
 use brush_core::{
-    Shell, ShellExtensions,
-    parser::{ParseError, TokenizerError},
+    Shell, ShellExtensions, SourceInfo,
+    parser::{ParseError, TokenizerError, ast::Program},
 };
 use brush_interactive::{InputBackend, InteractivePrompt, ReadResult, ShellError, ShellRef};
 use nix::{
@@ -10,8 +10,44 @@ use nix::{
 };
 use std::io;
 
-/// Reads the script on standard input a command at a time, and not a byte further: the
-/// commands may read what follows.
+/// Runs the script on standard input a command at a time.
+pub async fn run(shell: &mut Shell<impl ShellExtensions>) -> Result<(), ShellError> {
+    shell.start_interactive_session()?;
+    let result = commands(shell).await;
+    let ended = shell.end_interactive_session();
+    result?;
+    ended?;
+    let _ = shell.save_history();
+    shell.on_exit().await?;
+    Ok(())
+}
+
+async fn commands(shell: &mut Shell<impl ShellExtensions>) -> Result<(), ShellError> {
+    let source = SourceInfo::from("main");
+    loop {
+        shell.check_for_completed_jobs()?;
+        let Some((text, parsed)) = next_command(shell).map_err(ShellError::InputError)? else {
+            return Ok(());
+        };
+        shell.add_to_history(text.trim_end_matches('\n'))?;
+        let params = shell.default_exec_params();
+        let result = shell.run_parsed_result(parsed, &source, &params).await;
+        shell.increment_interactive_line_offset(text.lines().count().max(1));
+        match result {
+            Ok(result) if result.is_exit() => return Ok(()),
+            Ok(_) => {}
+            // It goes on after an error.
+            Err(error) => {
+                let _ = shell.display_error(&mut shell.stderr(), &error);
+            }
+        }
+        if shell.options().exit_after_one_command {
+            return Ok(());
+        }
+    }
+}
+
+/// The same for an interactive shell without a terminal.
 pub struct Script;
 
 impl InputBackend for Script {
@@ -21,34 +57,44 @@ impl InputBackend for Script {
         shell: &ShellRef<impl ShellExtensions>,
         _: InteractivePrompt,
     ) -> Result<ReadResult, ShellError> {
-        next_command(shell).map_err(ShellError::InputError)
+        // Nobody else has the shell between two commands.
+        let shell = shell.try_lock().map_err(io::Error::other)?;
+        let next = next_command(&shell).map_err(ShellError::InputError)?;
+        Ok(next.map_or(ReadResult::Eof, |(text, _)| ReadResult::Input(text)))
     }
 }
 
-fn next_command(shell: &ShellRef<impl ShellExtensions>) -> io::Result<ReadResult> {
+type Parsed = Result<Program, ParseError>;
+
+/// Reads one command, and not a byte further: it may read what follows.
+fn next_command(shell: &Shell<impl ShellExtensions>) -> io::Result<Option<(String, Parsed)>> {
     let mut lines = Lines::new()?;
     let mut text = String::new();
     let mut open = Open::Unknown;
     let mut joined = false;
+    let mut parsed = None;
     while let Some(line) = lines.next()? {
         text.push_str(&line);
         // To parse all of it again after every line takes minutes for a long command.
         let join = std::mem::replace(&mut joined, line.ends_with("\\\n"));
         if !join && !joined && !open.may_end(&line) {
+            parsed = None;
             continue;
         }
-        // Nobody else has the shell between two commands.
-        let Some(next) = shell.try_lock().ok().and_then(|s| Open::of(&s, &text)) else {
+        let result = shell.parse(text.as_bytes());
+        let next = Open::of(shell, &text, &result);
+        parsed = Some(result);
+        let Some(next) = next else {
             break;
         };
         open = next;
     }
     lines.give_back()?;
-    Ok(if text.is_empty() {
-        ReadResult::Eof
-    } else {
-        ReadResult::Input(text)
-    })
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let parsed = parsed.unwrap_or_else(|| shell.parse(text.as_bytes()));
+    Ok(Some((text, parsed)))
 }
 
 /// What a command that is not complete surely still needs. A command that ends unnoticed
@@ -62,8 +108,9 @@ enum Open {
 }
 
 impl Open {
-    fn of(shell: &Shell<impl ShellExtensions>, text: &str) -> Option<Self> {
-        Some(match shell.parse_string(text) {
+    /// Returns `None` for a text that needs no more.
+    fn of(shell: &Shell<impl ShellExtensions>, text: &str, parsed: &Parsed) -> Option<Self> {
+        Some(match parsed {
             Err(ParseError::Tokenizing { inner, .. }) if inner.is_incomplete() => match inner {
                 TokenizerError::UnterminatedSingleQuote(_)
                 | TokenizerError::UnterminatedAnsiCQuote(_) => Self::Text("'"),
@@ -72,14 +119,14 @@ impl Open {
                 TokenizerError::UnterminatedCommandSubstitution => Self::Text(")"),
                 // An escape in such quotes may be any character.
                 TokenizerError::UnterminatedHereDocuments(tags, _) if !tags.contains("$'") => {
-                    Self::HereDocument(unquoted(&tags))
+                    Self::HereDocument(unquoted(tags))
                 }
                 _ => Self::Unknown,
             },
             Err(ParseError::ParsingAtEndOfInput) => Self::compound(shell, text),
             // The parser drops a backslash and a newline at the end.
             Ok(_) if text.ends_with("\\\n") => {
-                let error = shell.parse_string(&text[..text.len() - 1]).err()?;
+                let error = shell.parse(&text.as_bytes()[..text.len() - 1]).err()?;
                 let ParseError::Tokenizing { inner, .. } = error else {
                     return None;
                 };
@@ -148,12 +195,12 @@ impl Lines {
     fn next(&mut self) -> io::Result<Option<String>> {
         let start = self.at;
         let mut searched = start;
+        let mut more = [0; 4096];
         let end = loop {
             if let Some(at) = self.block[searched..].iter().position(|b| *b == b'\n') {
                 break searched + at + 1;
             }
             searched = self.block.len();
-            let mut more = [0; 4096];
             let size = if self.file { more.len() } else { 1 };
             match read(io::stdin(), &mut more[..size]) {
                 Ok(0) => break searched,

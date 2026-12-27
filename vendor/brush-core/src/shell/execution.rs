@@ -90,7 +90,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             callstack::ScriptCallType::Source,
             source_info,
             args,
-            Ok(program),
+            (Ok(program), None),
             params,
         )
         .await
@@ -121,7 +121,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let mut options = std::fs::File::options();
         options.read(true);
 
-        let opened_file: openfiles::OpenFile = self
+        let mut opened_file: openfiles::OpenFile = self
             .open_file(&options, path, params)
             .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
 
@@ -134,10 +134,30 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         let source_info = crate::SourceInfo::from(path.to_owned());
-        let parse_result = self.parse(opened_file);
+        let mut text = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut opened_file, &mut text);
+        if matches!(call_type, callstack::ScriptCallType::Run)
+            && opened_file.is_file()
+            && is_binary(&text)
+        {
+            return Err(error::ErrorKind::FailedSourcingFile(
+                path.to_owned(),
+                std::io::Error::other("cannot execute binary file"),
+            )
+            .into());
+        }
+        // As in Bash, the others are left out.
+        text.retain(|byte| *byte != 0);
+        let (parse_result, before) = self.parse_file(&text, opened_file);
 
-        self.run_in_script_frame(call_type, &source_info, args, parse_result, params)
-            .await
+        self.run_in_script_frame(
+            call_type,
+            &source_info,
+            args,
+            (parse_result, before),
+            params,
+        )
+        .await
     }
 
     /// Runs a script's program in a new call frame for the script, as every way of running
@@ -150,7 +170,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// * `call_type` - The type of script call being made.
     /// * `source_info` - Where the script came from, for its call frame and errors.
     /// * `args` - The arguments to pass to the script as positional parameters.
-    /// * `parse_result` - The script's parsed program, or the error parsing it failed with.
+    /// * `parsed` - The script's parsed program, or the error parsing it failed with and the
+    ///   lines before that.
     /// * `params` - Execution parameters.
     async fn run_in_script_frame<
         S: Into<String>,
@@ -161,13 +182,22 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         call_type: callstack::ScriptCallType,
         source_info: &crate::SourceInfo,
         args: I,
-        parse_result: Result<P, brush_parser::ParseError>,
+        (parsed, before): (
+            Result<P, brush_parser::ParseError>,
+            Option<brush_parser::ast::Program>,
+        ),
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let mut result = self
-            .enter_script(call_type, source_info, args.map(Into::into))
-            .run_parsed_result(parse_result, source_info, params)
-            .await?;
+        let mut shell = self.enter_script(call_type, source_info, args.map(Into::into));
+        let ended = shell.run_before_error(before, source_info, params).await?;
+        let mut result = match (ended, parsed) {
+            (Some(result), _) => result,
+            (None, Err(err)) if matches!(call_type, callstack::ScriptCallType::Source) => {
+                shell.failed_to_parse(err, source_info, params)
+            }
+            (None, parsed) => shell.run_parsed_result(parsed, source_info, params).await?,
+        };
+        drop(shell);
 
         // A `return` that ended the script has been used up at the script's boundary. All
         // other control flow is preserved.
@@ -194,9 +224,52 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         source_info: &crate::SourceInfo,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let parse_result = self.parse_string(command);
-        self.run_parsed_result(parse_result, source_info, params)
-            .await
+        let command = command.into();
+        let parsed = self.parse_string(command.as_str());
+        let before = parsed
+            .is_err()
+            .then(|| self.parse_before_error(command.as_bytes()));
+        if let Some(result) = self.run_before_error(before, source_info, params).await? {
+            return Ok(result);
+        }
+        match parsed {
+            Err(err) if !self.options().posix_mode => {
+                Ok(self.failed_to_parse(err, source_info, params))
+            }
+            parsed => self.run_parsed_result(parsed, source_info, params).await,
+        }
+    }
+
+    /// JBash: runs the lines before one that can't be parsed. Returns the result if they ended
+    /// the script, so that nobody gets to the wrong line.
+    async fn run_before_error(
+        &mut self,
+        before: Option<brush_parser::ast::Program>,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        let Some(before) = before.filter(|before| !before.complete_commands.is_empty()) else {
+            return Ok(None);
+        };
+        let result = self
+            .run_parsed_result(Ok(before), source_info, params)
+            .await?;
+        Ok(Some(result).filter(|result| !result.is_normal_flow()))
+    }
+
+    /// JBash: reports a parse error in `eval`, a trap or a sourced file. As in Bash it's an
+    /// error of that command, and the script goes on.
+    fn failed_to_parse(
+        &mut self,
+        err: brush_parser::ParseError,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> ExecutionResult {
+        let err = error::Error::from(error::ErrorKind::ParseError(err, source_info.clone()));
+        let _ = self.display_error(&mut params.stderr(self), &err);
+        let result = err.into_result(self);
+        self.set_last_exit_status(result.exit_code.into());
+        result
     }
 
     /// Executes the given command, provided to a shell executable on the command
@@ -219,10 +292,18 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let params = self.default_exec_params();
         let source_info = SourceInfo::from("-c");
         // A top-level -c program runs once. Avoid cloning its AST into the parser cache.
-        let parsed = self.parse_command_string(&command.into(), &mut params.stderr(self));
-        let mut result = self
-            .run_parsed_result(parsed, &source_info, &params)
-            .await?;
+        let command = command.into();
+        let parsed = self.parse_command_string(&command, &mut params.stderr(self));
+        let before = parsed
+            .is_err()
+            .then(|| self.parse_before_error(command.as_bytes()));
+        let mut result = match self.run_before_error(before, &source_info, &params).await? {
+            Some(result) => result,
+            None => {
+                self.run_parsed_result(parsed, &source_info, &params)
+                    .await?
+            }
+        };
 
         self.end_command_string_mode()?;
 
@@ -269,7 +350,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         Ok(result)
     }
 
-    pub(crate) async fn run_parsed_result<P: std::borrow::Borrow<brush_parser::ast::Program>>(
+    /// Runs what was parsed, and reports a parse error.
+    pub async fn run_parsed_result<P: std::borrow::Borrow<brush_parser::ast::Program>>(
         &mut self,
         parse_result: Result<P, brush_parser::ParseError>,
         source_info: &crate::SourceInfo,
@@ -320,4 +402,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ) -> Result<i64, error::Error> {
         Ok(expr.eval(self)?)
     }
+}
+
+/// JBash: checks, as Bash 5.3 does, if a file is no script: it has the start of a program, or a
+/// NUL among its first 80 bytes in the first line (after `#!` also in the second).
+fn is_binary(text: &[u8]) -> bool {
+    let start = &text[..text.len().min(80)];
+    let lines = if start.starts_with(b"#!") { 2 } else { 1 };
+    start.starts_with(b"\x7fELF")
+        || start
+            .split(|byte| *byte == b'\n')
+            .take(lines)
+            .any(|line| line.contains(&0))
 }

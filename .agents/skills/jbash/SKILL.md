@@ -96,7 +96,7 @@ Save `$?` and `PIPESTATUS` in one assignment immediately after a pipeline. With 
 - Use `jbash -n script.sh` for syntax and `jbash script.sh arg` for an approved JBash script. Noninteractive shells can execute `BASH_ENV`. Use `env -u BASH_ENV` only for an intentionally isolated run.
 - Put variable lines and checks that every call repeats into one file and use `JBASH_ENV=/path/setup.sh jbash -c '...'`. Only that call reads it, never the programs it starts. A missing or invalid file is an error.
 - For dense batches, use `"${files[@]:i:n}"` starting at index 0 or `"${@:i:n}"` starting at 1. Iterate over `"${!files[@]}"` for sparse indices.
-- JBash requires UTF-8 arguments and environment values. String length counts bytes. Use the required interpreter for locale-sensitive character counts, exact GNU Bash behavior, persistent jobs or advanced job control. There is no automatic Bash fallback. See [compatibility](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md).
+- JBash requires UTF-8 arguments and environment values. `${#x}` counts characters with a UTF-8 locale and bytes with `LC_ALL=C`. Use the required interpreter for exact GNU Bash behavior, persistent jobs or advanced job control. There is no automatic Bash fallback. See [compatibility](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md).
 
 ## Chain small reads
 

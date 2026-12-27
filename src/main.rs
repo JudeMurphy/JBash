@@ -41,10 +41,11 @@ fn main() -> ExitCode {
     match run(args) {
         Ok(code) => code.into(),
         Err(err) => {
-            eprintln!("jbash: {err}");
-            if let Some(ErrorKind::FailedSourcingFile(_, cause)) =
-                err.downcast_ref::<brush_core::Error>().map(|e| e.kind())
-            {
+            let failed = err.downcast_ref::<brush_core::Error>().map(|e| e.kind());
+            if let Some(ErrorKind::FailedSourcingFile(path, cause)) = failed {
+                let text = cause.to_string();
+                let reason = text.split(" (os error").next().unwrap_or_default();
+                eprintln!("jbash: {}: {reason}", path.display());
                 return if cause.kind() == io::ErrorKind::NotFound {
                     127
                 } else {
@@ -52,6 +53,7 @@ fn main() -> ExitCode {
                 }
                 .into();
             }
+            eprintln!("jbash: {err}");
             ExitCode::FAILURE
         }
     }
@@ -273,6 +275,16 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
                 128 + u8::try_from(signal)?
             }
         });
+    }
+    if !args.interactive && !io::stdin().is_terminal() {
+        match unless_ended(script::run(&mut shell)).await {
+            Ok(result) => {
+                shell.finish_jobs().await?;
+                result?;
+            }
+            Err(signal) => shell.end_by_signal(signal).await?,
+        }
+        return Ok(shell.last_exit_status());
     }
     let interactive = args.interactive;
     let shell = ShellRef::new(tokio::sync::Mutex::new(shell));

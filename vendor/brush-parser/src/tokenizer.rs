@@ -1831,6 +1831,7 @@ pub fn unquote_str(s: &str) -> String {
             (_, Some(q)) if c == q && q != '$' => quote = None,
             // JBash: in `$'...'` and `$"..."` the dollar sign belongs to the quotes. With it a
             // here-document would end at the wrong line, and the text after that would run.
+            ('$', None) if chars.next_if_eq(&'$').is_some() => result.push_str("$$"),
             ('$', None) if chars.peek() == Some(&'"') => {}
             ('$', None) if chars.next_if_eq(&'\'').is_some() => quote = Some('$'),
             ('\'' | '"', None) => quote = Some(c),

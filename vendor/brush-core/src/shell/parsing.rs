@@ -38,6 +38,26 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         parser.parse_program()
     }
 
+    /// JBash: parses a file as [`Self::parse`] does, from its text and a reader that tells
+    /// again what ended it. After an error there's also the program of the lines before it.
+    pub(crate) fn parse_file<R: Read>(
+        &self,
+        text: &[u8],
+        reader: R,
+    ) -> (
+        Result<brush_parser::ast::Program, brush_parser::ParseError>,
+        Option<brush_parser::ast::Program>,
+    ) {
+        let parsed = self.parse(text.chain(reader));
+        let before = parsed.is_err().then(|| self.parse_before_error(text));
+        (parsed, before)
+    }
+
+    /// JBash: the lines before the one that can't be parsed.
+    pub(crate) fn parse_before_error(&self, text: &[u8]) -> brush_parser::ast::Program {
+        create_parser(text, &self.parser_options()).parse_program_before_error()
+    }
+
     /// Parses a whole command string. As in bash, a here document whose end word is missing
     /// takes the rest of the string, with a warning.
     ///

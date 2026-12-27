@@ -245,6 +245,7 @@ async fn a_script_on_standard_input_shares_it() -> io::Result<()> {
         "cat <<$'a b'\n$E one\n$E\necho DATA\na b\nread z; echo \"z=$z\"\nL1\n",
         "cat <<$'E\\tF'\n$E one\n$E\necho DATA\nE\tF\nread z; echo \"z=$z\"\nL1\n",
         "cat <<$'it\\'s'\n$E one\n$E\necho DATA\nit's\nread z; echo \"z=$z\"\nL1\n",
+        "cat <<$$'E'\none\n$$E\necho $((1+1))\nread z; echo \"z=$z\"\nL1\n",
         "cat <<\\$\"E x\"\n$E one\n$E\necho DATA\n$E x\nread z; echo \"z=$z\"\nL1\n",
         "cat <<$'\\x45\\1051'\n$E one\n$E\necho DATA\nEE1\nread z; echo \"z=$z\"\nL1\n",
         // Commands that end late, then one that reads a line which is not a command.
@@ -411,6 +412,62 @@ async fn a_script_on_standard_input_may_have_long_commands() -> io::Result<()> {
         for result in from_input(&own, &script).await? {
             let output = String::from_utf8_lossy(&result.stdout);
             assert_eq!(output.trim_start(), end);
+        }
+    }
+    Ok(())
+}
+
+/// Nothing ran when a line further down was wrong, not even the `exit` before the attachment of
+/// a script. As in Bash the lines before it run.
+#[tokio::test]
+async fn lines_before_a_syntax_error_run() -> io::Result<()> {
+    let checks = [
+        ("echo a\nfi\necho b", "a\n", 2),
+        ("echo a\necho b; fi\necho c", "a\n", 2),
+        ("echo a\nexit 3\n)))) garbage \"", "a\n", 3),
+        ("echo a\nexit 0\n\x01\x02 ' \" (", "a\n", 0),
+        ("x=1\nif true; then\necho $x\nfi\necho b\nfor", "1\nb\n", 2),
+        ("echo a; fi", "", 2),
+        ("cat <<E\nhi $((1+1))\nE\nfi", "hi 2\n", 2),
+        ("f() {\necho in\n}\nf\nf() {", "in\n", 2),
+        ("set -e\nfalse\nfi", "", 1),
+        ("trap 'echo bye' EXIT\necho a\nfi", "a\nbye\n", 2),
+        ("echo a &&\nfi", "", 2),
+        (
+            "while read l; do echo $l; done <<E\n1\n2\nE\ndone",
+            "1\n2\n",
+            2,
+        ),
+        ("echo a\necho \"open", "a\n", 2),
+        (
+            "shopt -s extglob\n[[ ab == a@(b|c) ]] && echo m\nfi",
+            "m\n",
+            2,
+        ),
+    ];
+    let program = jbash(env!("CARGO_BIN_EXE_jbash"));
+    for (script, text, status) in checks {
+        let home = TempDir::new()?;
+        let file = home.path().join("s");
+        std::fs::write(&file, script)?;
+        let sourced = format!("{text}{}", if status == 2 { "=2\n" } else { "" });
+        for (args, text) in [
+            (vec!["-c", script], text),
+            (vec!["s"], text),
+            (vec!["-c", ". ./s; echo =$?"], &sourced),
+        ] {
+            // With a handler the sourced file's comes last.
+            if script.contains("trap") && args.len() == 2 && args[1].starts_with('.') {
+                continue;
+            }
+            let mut command = shell(&program, home.path());
+            let output = finish(command.args(&args).spawn()?, 20).await?;
+            let status = if text.ends_with("=2\n") { 0 } else { status };
+            let result = (
+                String::from_utf8_lossy(&output.stdout),
+                output.status.code(),
+            );
+            assert_eq!(result, (text.into(), Some(status)), "{args:?} {script}");
         }
     }
     Ok(())

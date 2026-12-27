@@ -21,11 +21,13 @@ pub mod escape;
 pub mod expansion;
 mod extendedtests;
 pub mod extensions;
+pub mod fields;
 pub mod functions;
 #[cfg(target_os = "macos")]
 mod fuse;
 #[cfg(target_os = "macos")]
 mod harmless;
+mod hot;
 pub mod history;
 pub mod int_utils;
 pub mod interfaces;
@@ -36,7 +38,6 @@ mod keywords;
 mod literal;
 pub mod namedoptions;
 mod names;
-mod numeric_loop;
 pub mod openfiles;
 pub mod options;
 pub mod pathcache;

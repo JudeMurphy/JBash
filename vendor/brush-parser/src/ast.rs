@@ -2355,8 +2355,9 @@ impl Display for UnaryAssignmentOperator {
 pub enum ArithmeticTarget {
     /// A named variable.
     Variable(String),
-    /// An element in an array.
-    ArrayElement(String, Box<ArithmeticExpr>),
+    /// JBash: an element in an array, and the text between the brackets. Only an indexed array
+    /// takes that as an expression; for an associative array it's the key.
+    ArrayElement(String, String),
 }
 
 impl Node for ArithmeticTarget {}

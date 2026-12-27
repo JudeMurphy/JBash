@@ -333,18 +333,24 @@ impl Expansion {
     }
 
     /// Returns the length that `${#x}` reports.
-    fn polymorphic_len(&self) -> usize {
-        self.len_in(self.kind.counts_chars())
+    ///
+    /// # Arguments
+    ///
+    /// * `length` - Returns the length of a text.
+    fn polymorphic_len(&self, length: impl Fn(&str) -> usize) -> usize {
+        if self.kind.counts_chars() {
+            let pieces = self.fields.iter().flat_map(|field| &field.0);
+            pieces.map(|piece| length(piece.as_str())).sum()
+        } else {
+            self.fields.len()
+        }
     }
 
     /// Returns the length that `${x:offset:length}` addresses.
     fn slice_len(&self) -> usize {
-        self.len_in(self.kind.slices_chars())
-    }
-
-    fn len_in(&self, chars: bool) -> usize {
-        if chars {
-            self.fields.iter().fold(0, |acc, field| acc + field.len())
+        if self.kind.slices_chars() {
+            let pieces = self.fields.iter().flat_map(|field| &field.0);
+            pieces.map(|piece| piece.as_str().chars().count()).sum()
         } else {
             self.fields.len()
         }
@@ -450,10 +456,6 @@ impl WordField {
     pub const fn new() -> Self {
         Self(vec![])
     }
-
-    pub fn len(&self) -> usize {
-        self.0.iter().fold(0, |acc, piece| acc + piece.len())
-    }
 }
 
 impl From<WordField> for String {
@@ -542,10 +544,6 @@ impl ExpansionPiece {
         }
     }
 
-    const fn len(&self) -> usize {
-        self.as_str().len()
-    }
-
     fn make_unsplittable(self) -> Self {
         match self {
             Self::Unsplittable(_) => self,
@@ -603,6 +601,24 @@ pub(crate) async fn basic_expand_regex(
 ) -> Result<crate::regex::Regex, error::Error> {
     let mut expander = WordExpander::new(shell, params, WordKind::Scalar);
     expander.basic_expand_regex(word_str.as_ref()).await
+}
+
+/// JBash: the length of a text: its characters if the locale has more than bytes.
+fn text_length(shell: &Shell<impl extensions::ShellExtensions>, text: &str) -> usize {
+    if text.is_ascii() {
+        return text.len();
+    }
+    let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .filter_map(|name| shell.env_str(name))
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if locale.contains("utf-8") || locale.contains("utf8") {
+        text.chars().count()
+    } else {
+        text.len()
+    }
 }
 
 // Only read ordinary strings. Defer unset variables, arrays, namerefs and
@@ -1904,7 +1920,8 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 if !indirect {
                     use brush_parser::word::{Parameter, SpecialParameter};
                     let length = match &parameter {
-                        Parameter::Named(name) => string_parameter(self.shell, name).map(str::len),
+                        Parameter::Named(name) => string_parameter(self.shell, name)
+                            .map(|text| text_length(self.shell, text)),
                         Parameter::NamedWithAllIndices { name, .. } => {
                             self.shell.env().get(name).and_then(|(_, var)| {
                                 if var.is_treated_as_nameref() {
@@ -1943,7 +1960,8 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                 } else {
                     self.expand_parameter(&parameter, indirect, context).await?
                 };
-                Ok(Expansion::from(expansion.polymorphic_len().to_string()))
+                let length = expansion.polymorphic_len(|text| text_length(self.shell, text));
+                Ok(Expansion::from(length.to_string()))
             }
             brush_parser::word::ParameterExpr::RemoveSmallestSuffixPattern {
                 parameter,
@@ -2125,7 +2143,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                         // there outright.
                         let end_offset = expanded_parameter_len + expanded_length;
                         if expanded_parameter.kind.is_array() || end_offset < expanded_offset {
-                            return Err(error::ErrorKind::CheckedExpansionError(format!(
+                            return Err(error::ErrorKind::BadSubstitution(format!(
                                 "{expanded_length}: substring expression < 0"
                             ))
                             .into());

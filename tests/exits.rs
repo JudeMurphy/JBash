@@ -67,9 +67,7 @@ async fn break_ends_loops_only() -> io::Result<()> {
         "(break; echo a); x=$(continue; echo b); echo $x; { break; echo c; }; set -e; break; echo d",
         "case a in a) break;; esac; echo a; echo 'break; echo in' >s; . ./s; echo $?",
         "while read -r l; do break; done <<<x; break; echo $?; trap 'break; echo t' EXIT",
-        "f() { break; }; for i in 1 2; do f; echo no; done; echo $i",
-        "f() { continue; }; for i in 1 2; do f; echo no; done; echo $i",
-        "for i in 1 2; do (break; echo no); echo $?; done; for i in 1 2; do eval break; done; echo $i",
+        "for i in 1 2; do eval break; done; echo $i",
         "for i in 1 2; do for j in 1 2; do break 9; done; echo no; done; echo $? $i $j",
         "for i in 1 2; do for j in 1 2; do continue 9; done; echo no; done; echo $? $i $j",
         "for i in 1 2; do for j in 1 2; do continue 2; done; echo no; done; echo $? $i $j",
@@ -79,6 +77,76 @@ async fn break_ends_loops_only() -> io::Result<()> {
         "trap 'break' USR1; for i in 1 2 3; do kill -USR1 $$; :; done; echo $i",
     ])
     .await
+}
+
+/// A function, a group in brackets, a compound stage and a background list start without a
+/// loop around them, as in Bash 5.3. In Bash 3.2 `break` reached the loop of the caller.
+#[tokio::test]
+async fn break_stays_in_its_function() -> io::Result<()> {
+    let checks = [
+        (
+            "f() { break; echo in $?; }; for i in 1 2; do f; echo $? $i; done",
+            "in 0\n0 1\nin 0\n0 2\n",
+        ),
+        (
+            "f() { continue; echo in; }; for i in 1 2; do f; echo $i; done",
+            "in\n1\nin\n2\n",
+        ),
+        (
+            "f() { for j in 1 2; do break 2; done; echo in; }; for i in 1 2; do f; done",
+            "in\nin\n",
+        ),
+        (
+            "f() { for j in 1 2; do continue 2; done; echo $j; }; for i in 1 2; do f; done",
+            "2\n2\n",
+        ),
+        (
+            "f() { eval break; echo in; }; for i in 1 2; do f; done",
+            "in\nin\n",
+        ),
+        (
+            "f() { return 3; }; for i in 1 2; do while f; [ $? = 3 ]; do break; done; echo $i; done",
+            "1\n2\n",
+        ),
+        (
+            "f() { :; }; for i in 1 2; do f; break; done; echo $i",
+            "1\n",
+        ),
+        (
+            "f() { g; echo f; }; g() { break; }; while :; do f; break; echo no; done",
+            "f\n",
+        ),
+        ("f() (break; echo q); for i in 1 2; do f; done", "q\nq\n"),
+        (
+            "for i in 1 2; do (break; echo a); echo $?; done",
+            "a\n0\na\n0\n",
+        ),
+        (
+            "for i in 1 2; do (for j in 1 2; do break 2; done; echo in); echo $i; done",
+            "in\n1\nin\n2\n",
+        ),
+        (
+            "for i in 1 2; do { break; echo a; } | cat; echo $i; done",
+            "a\n1\na\n2\n",
+        ),
+        ("for i in 1 2; do break | cat; echo $i; done", "1\n2\n"),
+        (
+            "for i in 1 2; do { break; echo a; } & wait $!; done",
+            "a\na\n",
+        ),
+        (
+            "n=0; f() { if ((n > 40)); then break; fi; ((n++)); }; while ((n < 100)); do f; ((k++ > 200)) && exit; done; echo $n $k",
+            "100 100\n",
+        ),
+    ];
+    let program = jbash(env!("CARGO_BIN_EXE_jbash"));
+    for (script, text) in checks {
+        let home = TempDir::new()?;
+        let mut command = shell(&program, home.path());
+        let output = finish(command.args(["-c", script]).spawn()?, 20).await?;
+        assert_eq!(String::from_utf8_lossy(&output.stdout), text, "{script}");
+    }
+    Ok(())
 }
 
 /// Shell code in the background ended with the script, so its last commands never ran.
@@ -509,4 +577,468 @@ async fn a_bad_substitution_is_an_error() -> io::Result<()> {
         "[[ 'a${' = a'${' ]]; echo $?; case 'a${b}' in *'${b}') echo yes;; esac; echo ${x:-'${'}",
     ])
     .await
+}
+
+/// `eval ")"` ended the whole script, also before `||`. So did a trap and a sourced file that
+/// can't be parsed. The number is 1 in Bash 3.2 and 2 in 5.3.
+#[tokio::test]
+async fn a_syntax_error_in_eval_fails_only_its_command() -> io::Result<()> {
+    like_bash(&[
+        "eval \")\"; echo b $(($? > 0))",
+        "printf 'fi\\necho no\\n' >bad; . ./bad; echo b $(($? > 0))",
+        "eval \"if\"; echo b $(($? > 0))",
+        "set -e; eval \")\"; echo no",
+        "printf 'fi\\necho no\\n' >bad; set -e; . ./bad; echo no",
+        "set -e; eval \")\" || echo or; echo b",
+        "trap \")\" EXIT; echo a",
+        "trap \"echo x; )\" EXIT; exit 3",
+        "trap \")\" USR1; kill -USR1 $$; echo $?; kill -USR1 $$; echo n",
+        "f() { eval \")\"; echo f $(($? > 0)); }; f; echo b $(($? > 0))",
+        "f() { eval \"if\"; }; f; echo b $(($? > 0))",
+        "printf 'fi\\necho no\\n' >bad; . ./bad || echo or; echo b",
+        "x=$(eval \")\"; echo i); echo $x $(($? > 0))",
+        "(eval \")\"; echo i); echo $(($? > 0))",
+        "for i in 1 2; do eval \")\"; echo $i; done",
+        "if eval \")\"; then echo t; else echo e $(($? > 0)); fi",
+        "printf 'fi\\necho no\\n' >bad; x=$(. ./bad; echo $(($? > 0))); echo $x",
+        "eval \"\\\"abc\"; echo $(($? > 0))",
+        "eval \"f() {\"; echo $(($? > 0)); f; echo $(($? > 0))",
+        "trap \")\" ERR; false; echo b $(($? > 0))",
+        "eval \")\" >f; echo $(($? > 0)); command eval \")\"; echo $(($? > 0)); builtin eval \")\"; echo $(($? > 0))",
+        "eval \")\" & wait $!; echo $(($? > 0))",
+        "eval \")\" | cat; echo $((PIPESTATUS[0] > 0))",
+        "while eval \")\"; do echo no; done; echo $(($? > 0))",
+        "eval \")\"; eval \"echo ok\"; echo $(($? > 0))",
+        "eval \")\"; exit $(($? > 0))",
+        "eval \"echo a; exit 4; )\"; echo $(($? > 0))",
+        "f() { . ./bad; return 7; }; printf 'fi\\necho no\\n' >bad; f; echo $?",
+        "trap \"echo bye\" EXIT; eval \")\"; echo b",
+        "fi; echo no",
+        "echo a; x=$(echo a; )); echo no",
+    ])
+    .await?;
+    // 3.2 goes on here, 5.3 doesn't.
+    let home = TempDir::new()?;
+    let mut command = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), home.path());
+    let posix = command.args(["-c", "set -o posix; eval ')'; echo no"]);
+    let output = finish(posix.spawn()?, 20).await?;
+    assert_eq!((output.stdout, output.status.code()), (vec![], Some(2)));
+    Ok(())
+}
+
+/// Only the line with the error ended, so half a result with status 0 looked like a whole one.
+#[tokio::test]
+async fn an_error_ends_all_lines_of_a_substitution() -> io::Result<()> {
+    like_bash(&[
+        "x=$(\necho a\necho $((1/0))\necho b\n); echo \"[$x]\" $?",
+        "x=$(\necho a\nreadonly r=1; r=2\necho b\n); echo \"[$x]\" $?",
+        "x=$(\necho a\nf() { echo $((1/0)); echo f; }; f\necho b\n) || echo or; echo \"[$x]\"",
+        "x=$(\necho a\n(echo $((1/0)))\necho b\n); echo \"[$x]\" $?",
+        "x=$(\necho a\nfalse\necho $?\nexit 4\necho b\n); echo \"[$x]\" $?",
+        "x=$(\ntrap 'echo bye' EXIT\necho $((1/0))\necho b\n); echo \"[$x]\" $?",
+        "set -e; x=$(\necho a\nfalse\necho b\n) || echo or; echo \"[$x]\"",
+        "echo \"$(\necho a\necho $((1/0))\necho b\n)\"; echo $?",
+    ])
+    .await
+}
+
+/// `[ … ] && …` as the last command of a loop, an `if` or `{ }` ended the script with `set -e`,
+/// and the ERR trap ran once more for each command around the one that failed.
+#[tokio::test]
+async fn only_the_command_that_failed_counts() -> io::Result<()> {
+    like_bash(&[
+        "set -e; for i in 1 2; do [ $i = 1 ] && echo $i; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; for i in 1 2; do [ $i = 1 ] && echo $i; done; echo yes $?",
+        "set -e; i=0; while [ $i -lt 2 ]; do i=$((i+1)); [ $i = 1 ] && echo $i; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; i=0; while [ $i -lt 2 ]; do i=$((i+1)); [ $i = 1 ] && echo $i; done; echo yes $?",
+        "set -e; until false; do false && :; break; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; until false; do false && :; break; done; echo yes $?",
+        "set -e; if true; then false && :; fi; echo yes $?",
+        "trap 'echo ERR $?' ERR; if true; then false && :; fi; echo yes $?",
+        "set -e; { false && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false && :; }; echo yes $?",
+        "set -e; case a in a) false && :;; esac; echo yes $?",
+        "trap 'echo ERR $?' ERR; case a in a) false && :;; esac; echo yes $?",
+        "set -e; ( false && : ); echo yes $?",
+        "set -e; f() { false && :; }; f; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() { false && :; }; f; echo yes $?",
+        "set -e; f() { for i in 1; do false && :; done; }; f; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() { for i in 1; do false && :; done; }; f; echo yes $?",
+        "set -e; f() { for i in 1; do false && :; done; echo in; }; f; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() { for i in 1; do false && :; done; echo in; }; f; echo yes $?",
+        "set -e; for i in 1; do false; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; for i in 1; do false; done; echo yes $?",
+        "set -e; { false; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false; }; echo yes $?",
+        "set -e; if false; then :; fi; echo yes $?",
+        "trap 'echo ERR $?' ERR; if false; then :; fi; echo yes $?",
+        "set -e; { ! true; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { ! true; }; echo yes $?",
+        "set -e; ! true; echo yes $?",
+        "trap 'echo ERR $?' ERR; ! true; echo yes $?",
+        "set -e; { ! { false; }; }; echo yes $?",
+        "set -e; for ((i=0;i<2;i++)); do ((i)) && echo $i; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; for ((i=0;i<2;i++)); do ((i)) && echo $i; done; echo yes $?",
+        "set -e; { { false && :; }; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { { false && :; }; }; echo yes $?",
+        "set -e; ( : ) < nofile; echo yes $?",
+        "set -e; f() { :; }; f < nofile; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() { :; }; f < nofile; echo yes $?",
+        "set -e; true | { false && :; }; echo yes $?",
+        "set -e; { false && :; } | true; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false && :; } | true; echo yes $?",
+        "set -e; true | for i in 1; do false && :; done; echo yes $?",
+        "set -e; x=$(false && :); echo yes $?",
+        "trap 'echo ERR $?' ERR; x=$(false && :); echo yes $?",
+        "set -e; x=$(for i in 1; do false && :; done); echo yes $?",
+        "trap 'echo ERR $?' ERR; x=$(for i in 1; do false && :; done); echo yes $?",
+        "set -e; { x=$(false); }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { x=$(false); }; echo yes $?",
+        "set -e; { false || false; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false || false; }; echo yes $?",
+        "set -e; { false && : || false; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false && : || false; }; echo yes $?",
+        "set -e; { false || false && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false || false && :; }; echo yes $?",
+        "set -e; { [[ a = b ]] && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { [[ a = b ]] && :; }; echo yes $?",
+        "set -e; { ((0)) && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { ((0)) && :; }; echo yes $?",
+        "set -e; { true && false; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { true && false; }; echo yes $?",
+        "set -e; true && false; echo yes $?",
+        "trap 'echo ERR $?' ERR; true && false; echo yes $?",
+        "set -e; true && { false && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; true && { false && :; }; echo yes $?",
+        "set -e; { false && :; } && :; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false && :; } && :; echo yes $?",
+        "set -e; { false && :; } || echo or; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false && :; } || echo or; echo yes $?",
+        "set -e; { false && :; }; f() { return 3; }; f; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false && :; }; f() { return 3; }; f; echo yes $?",
+        "set -e; { f() { return 3; }; f && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { f() { return 3; }; f && :; }; echo yes $?",
+        "set -e; f() { return 3; }; { f; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() { return 3; }; { f; }; echo yes $?",
+        "set -e; eval 'false && :'; echo yes $?",
+        "trap 'echo ERR $?' ERR; eval 'false && :'; echo yes $?",
+        "set -e; eval 'for i in 1; do false && :; done'; echo yes $?",
+        "trap 'echo ERR $?' ERR; eval 'for i in 1; do false && :; done'; echo yes $?",
+        "set -e; { eval 'false && :'; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { eval 'false && :'; }; echo yes $?",
+        "set -e; { false && :; } & wait $!; echo yes $?",
+        "trap 'echo ERR $?' ERR; { false && :; } & wait $!; echo yes $?",
+        "set -e; for i in 1; do false && :; done & wait $!; echo yes $?",
+        "trap 'echo ERR $?' ERR; for i in 1; do false && :; done & wait $!; echo yes $?",
+        "set -e; for i in 1; do continue; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; for i in 1; do continue; done; echo yes $?",
+        "set -e; for i in 1 2; do false && : ; continue; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; for i in 1 2; do false && : ; continue; done; echo yes $?",
+        "set -e; for i in 1; do false && :; done | cat; echo yes $?",
+        "trap 'echo ERR $?' ERR; for i in 1; do false && :; done | cat; echo yes $?",
+        "set -e; time { false && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; time { false && :; }; echo yes $?",
+        "set -e; { (false && :); }; echo yes $?",
+        "set -e; { (exit 3) && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { (exit 3) && :; }; echo yes $?",
+        "set -e; { sh -c 'exit 3' && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { sh -c 'exit 3' && :; }; echo yes $?",
+        "set -e; { sh -c 'exit 3'; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { sh -c 'exit 3'; }; echo yes $?",
+        "set -e; { cat nofile && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { cat nofile && :; }; echo yes $?",
+        "set -e; { cat nofile | cat && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { cat nofile | cat && :; }; echo yes $?",
+        "set -e; set -o pipefail; { cat nofile | cat && :; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; set -o pipefail; { cat nofile | cat && :; }; echo yes $?",
+        "set -e; set -o pipefail; { cat nofile | cat; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; set -o pipefail; { cat nofile | cat; }; echo yes $?",
+        "set -e; for i in; do :; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; for i in; do :; done; echo yes $?",
+        "set -e; while false; do :; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; while false; do :; done; echo yes $?",
+        "set -e; { command false && :; }; echo yes $?",
+        "set -e; { command false; }; echo yes $?",
+        "set -e; command eval 'false && :'; echo yes $?",
+        "set -e; { local x; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { local x; }; echo yes $?",
+        "set -e; declare -r r=1; { false && r=2; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; declare -r r=1; { false && r=2; }; echo yes $?",
+        "set -e; { test -f nofile && echo; }; { test -f nofile && echo; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; { test -f nofile && echo; }; { test -f nofile && echo; }; echo yes $?",
+        "set -e; f() { if true; then test -f x && echo; fi; }; f; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() { if true; then test -f x && echo; fi; }; f; echo yes $?",
+        "set -e; f() { { test -f x && echo; }; }; f; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() { { test -f x && echo; }; }; f; echo yes $?",
+        "set -e; f() { test -f x && echo; return; }; f; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() { test -f x && echo; return; }; f; echo yes $?",
+        "set -e; f() { return 1; }; if f; then :; fi; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() { return 1; }; if f; then :; fi; echo yes $?",
+        "set -e; g() { false && :; }; f() { g; echo in; }; f; echo yes $?",
+        "trap 'echo ERR $?' ERR; g() { false && :; }; f() { g; echo in; }; f; echo yes $?",
+        "set -e; g() { false && :; }; { g; }; echo yes $?",
+        "trap 'echo ERR $?' ERR; g() { false && :; }; { g; }; echo yes $?",
+        "set -e; trap 'false && :' EXIT; echo yes $?",
+        "trap 'echo ERR $?' ERR; trap 'false && :' EXIT; echo yes $?",
+        "set -e; trap 'false && :' USR1; kill -USR1 $$; echo yes $?",
+        "trap 'echo ERR $?' ERR; trap 'false && :' USR1; kill -USR1 $$; echo yes $?",
+        "set -e; for i in 1; do eval 'false && :'; done; echo yes $?",
+        "trap 'echo ERR $?' ERR; for i in 1; do eval 'false && :'; done; echo yes $?",
+    ])
+    .await
+}
+
+/// A file that can't be opened ended the rest of the line, not only its command. What is in
+/// brackets is an expression for one kind of array and a key for the other.
+#[tokio::test]
+async fn elements_and_redirections_in_commands() -> io::Result<()> {
+    like_bash(&[
+        "a=(5 6 7); i=1; ((a[i]++)); ((a[i+1]*=2)); echo ${a[*]} $((a[a[0]-4]))",
+        "a=(1 2); echo $((a[ 1 ])) $((a[1,0]))",
+        "a=(1 2 3); i=0; echo $((a[i++])) $i $((a[++i])) $i",
+        "a[3]=1; echo $((a[3]<<2)) ${#a[@]}",
+        "echo $((u[2]))",
+        "set -u; a=(1); echo $((a[0])); echo $((a[5])); echo n",
+        "a=(1 2 3); for ((i=0;i<3;i++)); do ((s+=a[i])); done; echo $s",
+        "a=(3 4); b=(1 0); echo $((a[b[0]])) $((a[b[a[0]-3]]))",
+        "{ :; } < nofile; echo yes $?",
+        "for i in 1; do :; done < nofile; echo $?",
+        "while :; do break; done < nofile; echo $?",
+        "if :; then :; fi < nofile || echo or",
+        "( : ) < nofile; echo $?",
+        "{ echo a; } > /nodir/x; echo $?",
+        "{ echo a; } > /nodir/x && echo no; echo b",
+        "f() { { :; } < nofile; echo in $?; }; f",
+        "if { :; } < nofile; then echo t; else echo e; fi",
+        "while read x; do echo $x; done < nofile; echo $?",
+        "for i in 1 2 3; do { :; } < nofile; echo $i; done",
+        "[[ a ]] < nofile; echo $?",
+        "((1)) < nofile; echo $?",
+        "{ :; } < nofile | cat; echo ${PIPESTATUS[*]}",
+        "{ echo x; } 2>f <nofile; echo $?; cat f | grep -c nofile",
+        "{ :; } < ${x?no}; echo no",
+        "{ :; } < $((1/0)); echo no",
+        "{ :; } < \"\"; echo $?",
+        "case a in a) :;; esac < nofile; echo $?",
+        "{ :; } <&9; echo $?",
+        "x=$( { :; } < nofile; echo i $?); echo $x",
+        "cat <<$$'E'\na\n$$E\necho b",
+        "cat <<$$E\na\n$$E\necho b",
+        "cat <<$$\"E\"$\na\n$$E$\necho b",
+    ])
+    .await
+}
+
+/// `((m[$word]++))` counted all words as one. Bash 3.2 has no such arrays: these are the answers
+/// of 5.3.
+#[tokio::test]
+async fn a_key_is_not_an_expression() -> io::Result<()> {
+    let checks = [
+        (
+            "declare -A m; for w in a b a; do ((m[$w]++)); done; echo ${m[a]} ${m[b]}",
+            "2 1\n",
+            0,
+        ),
+        (
+            "declare -A m; ((m[x]=5)); ((m[x]+=2)); echo $((m[x])) $((m[x]+1))",
+            "7 8\n",
+            0,
+        ),
+        (
+            "declare -A m; k=x; ((m[$k]=5)); echo $((m[$k]*2)) $((${m[$k]}+1)) ${m[x]}",
+            "10 6 5\n",
+            0,
+        ),
+        (
+            "declare -A m; k=\"a b\"; ((m[$k]++)); echo ${m[a b]}; echo $((m[$k]+1))",
+            "1\n2\n",
+            0,
+        ),
+        (
+            "declare -A m; ((m[a.b]++)); ((m[a-b]=3)); echo ${m[a.b]} ${m[a-b]}",
+            "1 3\n",
+            0,
+        ),
+        (
+            "declare -A m; k=a.b; ((m[$k]++)); ((m[$k]++)); echo ${m[a.b]}",
+            "2\n",
+            0,
+        ),
+        (
+            "declare -A m; ((m[1+1]=5)); echo ${m[1+1]} [${m[2]}]",
+            "5 []\n",
+            0,
+        ),
+        (
+            "declare -A m; let m[z]=4; echo ${m[z]}; let \"m[z]+=1\"; echo ${m[z]}",
+            "4\n5\n",
+            0,
+        ),
+        (
+            "declare -A m; i=3; ((m[i]=1)); echo \"[${m[i]}][${m[3]}]\"",
+            "[1][]\n",
+            0,
+        ),
+        ("declare -A m; m[k]=j; m[j]=7; echo $((m[k]))", "0\n", 0),
+        (
+            "declare -A m; m[k]=\"m[j]\"; m[j]=7; echo $((m[k]))",
+            "7\n",
+            0,
+        ),
+        ("declare -A m; ((m[q])); echo $? ${#m[@]}", "1 0\n", 0),
+        ("declare -A m; ((m[q]||1)); echo $? ${#m[@]}", "0 0\n", 0),
+        (
+            "declare -A m; n=0; while ((n<5)); do ((m[x]++, n++)); done; echo ${m[x]}",
+            "5\n",
+            0,
+        ),
+        (
+            "declare -A m; for i in 1 2 3 4 5 6 7 8 9; do k=$((i%3)); m[$k]=$((m[$k]+i)); done; echo ${m[0]} ${m[1]} ${m[2]}",
+            "18 12 15\n",
+            0,
+        ),
+        (
+            "declare -A m; for i in 1 2 3 4 5 6 7 8 9; do k=x$((i%3)); m[$k]=$((m[$k]+i)); done; echo ${m[x0]} ${m[x1]} ${m[x2]}",
+            "18 12 15\n",
+            0,
+        ),
+        (
+            "declare -A m; for w in a b a c a a b a; do ((m[$w]++)); ((m[$w]>2)) && echo $w; done; echo ${m[a]} ${m[b]}",
+            "a\na\na\n5 2\n",
+            0,
+        ),
+        (
+            "f() { local -A l; for w in x y x; do ((l[$w]++)); done; echo ${l[x]}; }; f; echo ${l[x]}",
+            "2\n\n",
+            0,
+        ),
+        (
+            "declare -A m=([a]=1 [b]=2); s=0; for k in a b; do ((s+=m[$k])); done; echo $s",
+            "3\n",
+            0,
+        ),
+        (
+            "declare -A m; k=\"a'b\"; ((m[\\$k]++)); echo ${#m[@]}",
+            "1\n",
+            0,
+        ),
+        (
+            "declare -A m; k=\"a b\"; [[ m[$k] -eq 0 ]] && echo zero; m[$k]=3; [[ m[$k] -eq 3 ]]; echo $?",
+            "zero\n0\n",
+            0,
+        ),
+        (
+            "declare -A m; x=\"m[a]\"; m[a]=4; echo $((x)) $((x+1))",
+            "4 5\n",
+            0,
+        ),
+        ("declare -Ai m; m[a]=1+2; m[a]+=3; echo ${m[a]}", "6\n", 0),
+        (
+            "declare -A m; ((m[a]=1,m[b]=2)); for k in a b c; do echo $((m[$k])); done",
+            "1\n2\n0\n",
+            0,
+        ),
+        (
+            "declare -A m; echo $((m[$(echo a)]=6)); echo ${m[a]}",
+            "6\n6\n",
+            0,
+        ),
+        (
+            "declare -A m; k=a; echo $((++m[$k])) $((m[$k]++)) $((--m[$k])) ${m[a]}",
+            "1 1 1 1\n",
+            0,
+        ),
+    ];
+    let home = TempDir::new()?;
+    let program = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let checks = checks.map(|(script, text, status)| {
+        let mut command = shell(&program, home.path());
+        async move {
+            let output = finish(command.args(["-c", script]).spawn()?, 20).await?;
+            let result = (
+                String::from_utf8_lossy(&output.stdout),
+                output.status.code(),
+            );
+            assert_eq!(result, (text.into(), Some(status)), "{script}");
+            io::Result::Ok(())
+        }
+    });
+    futures::future::try_join_all(checks).await?;
+    Ok(())
+}
+
+/// It counted bytes also where a character has several. Then `${x: -1}` was empty, too.
+#[tokio::test]
+async fn a_length_is_in_characters() -> io::Result<()> {
+    let code = "x=äöü; set -- a日b; a=(\"$x\" y); echo ${#x} ${#1} ${#a[0]} ${#a[@]} $((${#x}+1))
+        for i in 1 2 3 4 5 6 7 8 9; do n=${#x}; done; echo $n ${x: -1} ${x:1:-1} ${x:0:2} ${1: -2:1}
+        LC_ALL=C; echo ${#x}; LC_ALL=en_US.UTF-8; echo ${#x}; echo ${x:2:-2}; echo no";
+    let home = TempDir::new()?;
+    for (name, locale, counted) in [
+        ("LC_ALL", "en_US.UTF-8", "3 3 3 2 4\n3 ü ö äö 日\n"),
+        ("LANG", "de_DE.UTF-8", "3 3 3 2 4\n3 ü ö äö 日\n"),
+        ("LC_ALL", "C", "6 5 6 2 7\n6 ü ö äö 日\n"),
+    ] {
+        let mut command = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), home.path());
+        for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            command.env_remove(name);
+        }
+        let output = finish(command.args(["-c", code]).env(name, locale).spawn()?, 20).await?;
+        let result = (
+            String::from_utf8_lossy(&output.stdout),
+            output.status.code(),
+        );
+        assert_eq!(
+            result,
+            (format!("{counted}6\n3\n").into(), Some(1)),
+            "{locale}"
+        );
+    }
+    Ok(())
+}
+
+/// An archive ran the script packed in it, now that the lines before an error run.
+#[tokio::test]
+async fn a_binary_file_is_no_script() -> io::Result<()> {
+    let far = |zeros: usize| [&b"#"[..], &vec![b'0'; zeros], b"\0\necho ran\n"].concat();
+    let mut archive = b"a.sh\0\0\0ustar".to_vec();
+    archive.extend(b"\0\necho ran >proof\necho second\n\xff\xfe\0");
+    let refused = "cannot execute binary file";
+    let checks = [
+        (archive, "", refused, 126),
+        (b"x\0y\necho ran\n".to_vec(), "", refused, 126),
+        (b"\0".to_vec(), "", refused, 126),
+        (b"\x7fELF\necho ran\n".to_vec(), "", refused, 126),
+        (b"#!/bin/sh\nx\0y\necho ran\n".to_vec(), "", refused, 126),
+        (far(78), "", refused, 126),
+        (far(79), "ran\n", "", 0),
+        (b"echo a\n:\0\necho b\n".to_vec(), "a\nb\n", "", 0),
+        (b"#!/bin/sh\necho a\n:\0\n".to_vec(), "a\n", "", 0),
+        (b"".to_vec(), "", "", 0),
+    ];
+    let program = jbash(env!("CARGO_BIN_EXE_jbash"));
+    for (text, stdout, stderr, status) in checks {
+        let home = TempDir::new()?;
+        std::fs::write(home.path().join("s"), &text)?;
+        let mut command = shell(&program, home.path());
+        let output = finish(command.arg("s").spawn()?, 20).await?;
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            (
+                String::from_utf8_lossy(&output.stdout),
+                output.status.code()
+            ),
+            (stdout.into(), Some(status)),
+            "{text:?} {errors}"
+        );
+        assert!(errors.contains(stderr), "{text:?} {errors}");
+        assert!(!home.path().join("proof").exists());
+        // Bash reads such a file with `.`.
+        if text.starts_with(b"x\0") {
+            let mut command = shell(&program, home.path());
+            let output = finish(command.args(["-c", ". ./s 2>/dev/null"]).spawn()?, 20).await?;
+            assert_eq!(output.stdout, b"ran\n");
+        }
+    }
+    Ok(())
 }

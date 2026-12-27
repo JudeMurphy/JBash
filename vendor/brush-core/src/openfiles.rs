@@ -184,6 +184,11 @@ impl OpenFile {
         }
     }
 
+    /// JBash: checks if this is a regular file.
+    pub(crate) fn is_file(&self) -> bool {
+        matches!(self, Self::File(file) if file.metadata().is_ok_and(|m| m.is_file()))
+    }
+
     /// Checks if the open file is associated with a terminal.
     pub fn is_terminal(&self) -> bool {
         match self {

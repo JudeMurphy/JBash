@@ -434,8 +434,8 @@ fn deref_lvalue(
 
     let value_str: Cow<'_, str> = match lvalue {
         ast::ArithmeticTarget::Variable(name) => get_var_value(shell, name.as_str())?,
-        ast::ArithmeticTarget::ArrayElement(name, index_expr) => {
-            let index_str = eval_expr_impl(index_expr, shell, depth)?.to_string();
+        ast::ArithmeticTarget::ArrayElement(name, index) => {
+            let index_str = subscript(shell, name, index, depth)?;
 
             shell
                 .env()
@@ -465,6 +465,27 @@ fn deref_lvalue(
     }
 
     eval_expr_impl(&parsed_value, shell, new_depth)
+}
+
+/// The key of an array's element: the text itself for an associative array.
+fn subscript(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    text: &str,
+    depth: u32,
+) -> Result<String, EvalError> {
+    let is_key = shell.env().get(name).is_some_and(|(_, var)| {
+        matches!(
+            var.value(),
+            variables::ShellValue::AssociativeArray(_)
+                | variables::ShellValue::Unset(variables::ShellValueUnsetType::AssociativeArray)
+        )
+    });
+    if is_key {
+        return Ok(text.to_owned());
+    }
+    let index = parse(text).map_err(|_err| EvalError::ParseError(text.to_owned()))?;
+    Ok(eval_expr_impl(&index, shell, depth)?.to_string())
 }
 
 fn apply_unary_op(
@@ -615,8 +636,8 @@ fn assign(
                 )
                 .map_err(|_err| EvalError::FailedToUpdateEnvironment)?;
         }
-        ast::ArithmeticTarget::ArrayElement(name, index_expr) => {
-            let index_str = eval_expr_impl(index_expr, shell, depth)?.to_string();
+        ast::ArithmeticTarget::ArrayElement(name, index) => {
+            let index_str = subscript(shell, name, index, depth)?;
 
             shell
                 .env_mut()

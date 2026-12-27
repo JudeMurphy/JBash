@@ -194,6 +194,6 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 - Terminal output, `$(...)` in a word and unsupported pipelines can require external programs.
 - JBash is not a full replacement for Bash. `select` does not work, and a `RETURN` trap set inside a function does not run. Namerefs, `disown`, `SECONDS=` and `RANDOM=` behave differently. Some failures return another exit code than in Bash, and error messages have other words. The [compatibility page](docs/compatibility.md) has the details. Use Bash for scripts that need these.
 
-JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The [patched core](vendor/brush-core) retains its [MIT license](vendor/brush-core/LICENSE).
+JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The patched [core](vendor/brush-core) and [parser](vendor/brush-parser) retain their [MIT license](vendor/brush-core/LICENSE).
 
 [Shell guide](docs/guide.md) · [Earlier benchmarks](docs/benchmarks.md) · [Verification](docs/guide.md#verify)

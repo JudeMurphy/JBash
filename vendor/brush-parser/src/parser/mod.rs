@@ -186,13 +186,29 @@ impl<R: std::io::BufRead> Parser<R> {
         parse_result_to_error(parse_result, &tokens)
     }
 
+    /// JBash: parses the lines before the first one that can't be parsed. A shell runs a line
+    /// before it reads the next one, so it runs these.
+    pub fn parse_program_before_error(&mut self) -> ast::Program {
+        let mut tokens = vec![];
+        let _ = self.tokenize_into(&mut tokens);
+        peg::token_parser::commands_before_error(&Tokens { tokens: &tokens }, &self.options)
+            .unwrap_or_else(|_| ast::Program {
+                complete_commands: vec![],
+            })
+    }
+
     fn tokenize(&mut self) -> Result<Vec<Token>, crate::error::ParseError> {
+        let mut tokens = vec![];
+        self.tokenize_into(&mut tokens)?;
+        Ok(tokens)
+    }
+
+    fn tokenize_into(&mut self, tokens: &mut Vec<Token>) -> Result<(), crate::error::ParseError> {
         // First we tokenize the input, according to the policy implied by provided options.
         let mut tokenizer = Tokenizer::new(&mut self.reader, &self.options.tokenizer_options());
 
         tracing::debug!(target: "tokenize", "Tokenizing...");
 
-        let mut tokens = vec![];
         loop {
             let result = match tokenizer.next_token() {
                 Ok(result) => result,
@@ -217,7 +233,7 @@ impl<R: std::io::BufRead> Parser<R> {
 
         tracing::debug!(target: "tokenize", "  => {} token(s)", tokens.len());
 
-        Ok(tokens)
+        Ok(())
     }
 }
 

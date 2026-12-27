@@ -13,6 +13,12 @@ peg::parser! {
             linebreak() c:complete_commands() linebreak() { ast::Program { complete_commands: c } } /
             linebreak() { ast::Program { complete_commands: vec![] } }
 
+        /// JBash: the lines before the first wrong one.
+        pub(crate) rule commands_before_error() -> ast::Program =
+            linebreak() c:(c:complete_command() newline_list() { c })* [_]* {
+                ast::Program { complete_commands: c }
+            }
+
         rule complete_commands() -> Vec<ast::CompleteCommand> =
             c:complete_command() ++ newline_list()
 

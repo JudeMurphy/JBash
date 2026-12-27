@@ -430,11 +430,194 @@ async fn programs_get_no_files_of_other_jobs() -> io::Result<()> {
 #[tokio::test]
 async fn a_subshell_has_signals_of_its_own() -> io::Result<()> {
     let checks = [
-        ("x=$(\ntrap 'echo s' USR1\nkill -USR1 $BASHPID\necho in\n); echo $x $?", "s in 0\n", 0),
-        ("x=$(\nset -e\nfalse\necho $BASHPID\n); echo [$x] $?", "[] 1\n", 0),
-        ("x=$(\ntrap '' USR1\nsh -c 'kill -USR1 $$; echo alive'\nexit 3\n); echo $x $?", "alive 3\n", 0),
-        ("( { trap '' USR1; }; sh -c 'kill -USR1 $$; echo alive'); echo $?", "alive\n0\n", 0),
-        ("(if true; then trap '' USR1; fi; sh -c 'kill -USR1 $$; echo alive'); echo $?", "alive\n0\n", 0),
+        (
+            "(trap 'echo s' USR1; kill -USR1 $BASHPID; echo in) | cat; echo ${PIPESTATUS[*]}",
+            "s\nin\n0 0\n",
+            0,
+        ),
+        (
+            "(kill -USR1 $BASHPID; echo no) | cat; echo ${PIPESTATUS[*]}",
+            "158 0\n",
+            0,
+        ),
+        (
+            "{ trap 'echo s' USR1; kill -USR1 $BASHPID; echo in; } | cat; echo ${PIPESTATUS[*]}",
+            "s\nin\n0 0\n",
+            0,
+        ),
+        (
+            "f() { trap 'echo s' USR1; kill -USR1 $BASHPID; echo in; }; f | cat; echo ${PIPESTATUS[*]}",
+            "s\nin\n0 0\n",
+            0,
+        ),
+        (
+            "echo a | (trap 'echo s' USR1; kill -USR1 $BASHPID; cat); echo ${PIPESTATUS[*]}",
+            "s\na\n0 0\n",
+            0,
+        ),
+        (
+            "echo a | { read x; kill -USR1 $BASHPID; echo no; }; echo ${PIPESTATUS[*]} [$x]",
+            "0 158 []\n",
+            0,
+        ),
+        (
+            "echo $BASHPID | { read p; [ $p = $$ ] || echo other; }",
+            "other\n",
+            0,
+        ),
+        (
+            "f() { echo $BASHPID; }; f | { read p; [ $p = $$ ] || echo other; }",
+            "other\n",
+            0,
+        ),
+        (
+            "{ echo $BASHPID; echo $BASHPID; } | sort -u | wc -l | tr -d ' '",
+            "1\n",
+            0,
+        ),
+        (
+            "while :; do echo $BASHPID; done | head -1 | grep -c .",
+            "1\n",
+            0,
+        ),
+        (
+            "(while :; do echo $BASHPID; done) | (read x; echo ok); echo $?",
+            "ok\n0\n",
+            0,
+        ),
+        (
+            "seq 1 100000 | (trap : USR1; while read l; do n=$l; done; echo $n)",
+            "100000\n",
+            0,
+        ),
+        (
+            "(trap : USR1; seq 1 100000) | (trap : USR1; tail -1) | (trap : USR1; cat)",
+            "100000\n",
+            0,
+        ),
+        (
+            ": $BASHPID; echo a | { read x; echo $x; exit 3; } | cat; echo ${PIPESTATUS[*]}",
+            "a\n0 3 0\n",
+            0,
+        ),
+        (
+            ": $BASHPID; set -o pipefail; (exit 3) | cat; echo $?; { exit 4; } | (exit 5) | true; echo $?",
+            "3\n5\n",
+            0,
+        ),
+        (
+            ": $BASHPID; shopt -s lastpipe; echo a | read x; echo $x; (echo b) | read y; echo $y",
+            "a\nb\n",
+            0,
+        ),
+        (
+            ": $BASHPID; (echo e >&2; echo o) 2>&1 | sort; (echo e >&2) 2>f | cat; cat f",
+            "e\no\ne\n",
+            0,
+        ),
+        (
+            ": $BASHPID; echo in | (cat; cat <<<x) >g; cat g",
+            "in\nx\n",
+            0,
+        ),
+        (
+            ": $BASHPID; x=1; echo a | { x=2; cat; }; echo $x; (x=3) | :; echo $x",
+            "a\n1\n1\n",
+            0,
+        ),
+        (
+            ": $BASHPID; set -e; (false; echo no) | cat; echo on; true | (false; echo no); echo no",
+            "on\n",
+            1,
+        ),
+        (": $BASHPID; ! (exit 1) | (exit 1); echo $?", "0\n", 0),
+        (
+            ": $BASHPID; trap 'echo bye' EXIT; (echo a) | cat; echo b | { cat; }",
+            "a\nb\nbye\n",
+            0,
+        ),
+        (
+            ": $BASHPID; (trap 'echo x' EXIT; echo a) | cat",
+            "a\nx\n",
+            0,
+        ),
+        (
+            ": $BASHPID; { echo a; sleep 0 & wait; echo $?; } | cat",
+            "a\n0\n",
+            0,
+        ),
+        (": $BASHPID; cat <(echo a | { cat; }) | { cat; }", "a\n", 0),
+        (
+            ": $BASHPID; for i in 1 2 3; do echo $i; done | while read l; do echo $l; done | tail -1",
+            "3\n",
+            0,
+        ),
+        (
+            ": $BASHPID; echo $((1/0)) | cat; echo ${PIPESTATUS[*]}; (echo $((1/0))) | cat; echo ${PIPESTATUS[*]}",
+            "1 0\n1 0\n",
+            0,
+        ),
+        (
+            ": $BASHPID; type nope | cat; nope 2>/dev/null | cat; echo ${PIPESTATUS[*]}",
+            "127 0\n",
+            0,
+        ),
+        (
+            "(trap '' USR1; sh -c 'kill -USR1 $$; echo alive') | cat",
+            "alive\n",
+            0,
+        ),
+        (
+            "yes $BASHPID | { head -1 | grep -c .; }; echo $?",
+            "1\n0\n",
+            0,
+        ),
+        (
+            "x=$(echo a | { cat; echo $((BASHPID != $$)); }); echo $x",
+            "a 1\n",
+            0,
+        ),
+        (
+            "(echo a | (cat; echo $((BASHPID != $$)))) | cat",
+            "a\n1\n",
+            0,
+        ),
+        (
+            "{ echo a; exec sh -c 'echo b'; echo no; } | cat; : $BASHPID",
+            "a\nb\n",
+            0,
+        ),
+        (
+            "{ kill -TERM $BASHPID; echo no; } | cat; echo ${PIPESTATUS[*]}",
+            "143 0\n",
+            0,
+        ),
+        ("(ulimit -n 100; ulimit -n; : $BASHPID) | cat", "100\n", 0),
+        (
+            "x=$(\ntrap 'echo s' USR1\nkill -USR1 $BASHPID\necho in\n); echo $x $?",
+            "s in 0\n",
+            0,
+        ),
+        (
+            "x=$(\nset -e\nfalse\necho $BASHPID\n); echo [$x] $?",
+            "[] 1\n",
+            0,
+        ),
+        (
+            "x=$(\ntrap '' USR1\nsh -c 'kill -USR1 $$; echo alive'\nexit 3\n); echo $x $?",
+            "alive 3\n",
+            0,
+        ),
+        (
+            "( { trap '' USR1; }; sh -c 'kill -USR1 $$; echo alive'); echo $?",
+            "alive\n0\n",
+            0,
+        ),
+        (
+            "(if true; then trap '' USR1; fi; sh -c 'kill -USR1 $$; echo alive'); echo $?",
+            "alive\n0\n",
+            0,
+        ),
         (
             "(trap 'echo sub' USR1; kill -USR1 $BASHPID); echo after $?",
             "sub\nafter 0\n",
