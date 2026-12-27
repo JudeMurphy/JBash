@@ -275,6 +275,31 @@ async fn declared_integer_addition_keeps_up_with_arithmetic() -> io::Result<()> 
     Ok(())
 }
 
+/// Capturing a plain parameter should cost about as much as capturing a literal.
+#[tokio::test]
+async fn echo_parameter_does_not_clone_a_shell_per_round() -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    let home = TempDir::new()?;
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let mut best = [Duration::MAX; 2];
+    for _ in 0..3 {
+        for (time, word) in best.iter_mut().zip(["1499", "$i"]) {
+            let code = format!(
+                "i=0; while [ $i -lt 1500 ]; do x=$(echo {word}); i=$((i+1)); done; echo $x"
+            );
+            let mut cmd = shell(&own, home.path());
+            let start = Instant::now();
+            let output = finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
+            *time = start.elapsed().min(*time);
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"1499\n");
+            assert!(output.stderr.is_empty());
+        }
+    }
+    assert!(best[1] < best[0] * 3, "literal and parameter: {best:?}");
+    Ok(())
+}
+
 /// Round by round this takes half a minute in a build for tests.
 #[tokio::test]
 async fn a_million_rounds_take_no_time() -> io::Result<()> {

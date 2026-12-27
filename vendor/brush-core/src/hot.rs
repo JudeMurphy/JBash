@@ -430,7 +430,7 @@ fn is_array(var: &ShellVariable) -> bool {
 }
 
 /// Whether setting this variable does more than that, or its value changes by itself.
-fn special(name: &str) -> bool {
+pub(crate) fn special(name: &str) -> bool {
     ["BASH", "LC_", "HIST", "COMP", "EPOCH", "OPT", "PS", "MAIL"]
         .iter()
         .any(|start| name.starts_with(start))

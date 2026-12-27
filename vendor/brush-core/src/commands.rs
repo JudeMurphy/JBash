@@ -1279,17 +1279,27 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     parent_params: &ExecutionParameters,
     s: String,
 ) -> Result<String, error::Error> {
-    if let Some((name, word)) = s.split_once(' ')
+    // An unquoted parameter can use the literal writer only if it remains one
+    // plain word. In particular, let the interpreter handle echo options and globs.
+    let simple = s.strip_prefix("echo $").and_then(|name| {
+        if crate::hot::special(name) || !env::valid_variable_name(name) {
+            return None;
+        }
+        let value = crate::expansion::string_parameter(shell, name)?;
+        (shell.ifs() == " \t\n").then_some(("echo", value))
+    });
+    if let Some((name, word)) = simple.or_else(|| s.split_once(' '))
         && literal_writer(shell, name, word).is_some()
     {
         // Keep descriptor exhaustion observable, even when no reader task is needed.
         crate::quick::check_pipe()?;
-        shell.set_last_exit_status(0);
-        return Ok(if name == "echo" {
+        let output = if name == "echo" {
             format!("{word}\n")
         } else {
             word.to_owned()
-        });
+        };
+        shell.set_last_exit_status(0);
+        return Ok(output);
     }
 
     // Instantiate a subshell to run the command in.

@@ -1248,6 +1248,20 @@ async fn integer_declarations_store_each_value_before_the_next() -> io::Result<(
 }
 
 #[tokio::test]
+async fn parameter_capture_respects_splitting_and_echo_overrides() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    for code in [
+        "i=0; while [ $i -lt 100 ]; do x=$(echo $i); i=$((i+1)); done; echo $x $?",
+        r#"v=a:b; IFS=:; x=$(echo $v); echo "[$x]""#,
+        r#"for v in '' -n '-e' 'a   b' '*' '1+2'; do x=$(echo $v); echo "[$x]"; done"#,
+        r#"echo() { printf 'other %s' "$1"; }; v=42; x=$(echo $v); printf '%s' "$x""#,
+    ] {
+        compare(tmp.path(), code, true).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn integer_variables_evaluate_every_assignment() -> io::Result<()> {
     let tmp = TempDir::new()?;
     let home = tmp.path();
