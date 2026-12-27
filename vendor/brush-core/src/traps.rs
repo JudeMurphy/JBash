@@ -189,6 +189,9 @@ pub struct TrapHandlerConfig {
     /// JBash: handlers of the shell this one is a subshell of. They are listed, but don't run.
     #[cfg_attr(feature = "serde", serde(skip))]
     inherited: std::collections::HashSet<TrapSignal>,
+    /// JBash: set in the shell of a background job that is a process of its own.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) own_process: bool,
     /// JBash: set in shell code that runs in the background.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) background: Option<std::sync::Arc<crate::background::Background>>,
@@ -224,6 +227,8 @@ impl TrapHandlerConfig {
     pub(crate) fn for_subshell(&self) -> Self {
         let mut config = self.clone();
         config.background = None;
+        config.own_process = false;
+        config.exited = false;
         config.inherited = self
             .handlers
             .iter()
@@ -236,6 +241,13 @@ impl TrapHandlerConfig {
     /// JBash: returns whether the signal's handler belongs to the shell this one came from.
     pub(crate) fn is_inherited(&self, signal: TrapSignal) -> bool {
         self.inherited.contains(&signal)
+    }
+
+    /// JBash: returns the signal's handler, unless it belongs to the shell this one came from.
+    pub(crate) fn own_handler(&self, signal: TrapSignal) -> Option<&TrapHandler> {
+        self.handlers
+            .get(&signal)
+            .filter(|_| !self.is_inherited(signal))
     }
 
     /// JBash: returns whether a signal from outside runs a handler here.

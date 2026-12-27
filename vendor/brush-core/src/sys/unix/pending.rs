@@ -78,6 +78,28 @@ pub(crate) async fn ended() -> i32 {
     ENDING.swap(0, Ordering::Relaxed)
 }
 
+/// Forgets what the process that this one was forked from had noted.
+pub(crate) fn forget() {
+    PENDING.store(0, Ordering::Relaxed);
+    ENDING.store(0, Ordering::Relaxed);
+    WATCHED.store(false, Ordering::Relaxed);
+    WRITER.store(-1, Ordering::Relaxed);
+    *READER.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    ARMED.take();
+}
+
+/// Lets the signals of a new process do what its shell says. Whoever interrupts the shell doesn't
+/// mean its background jobs.
+pub(crate) fn take_over(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> {
+    update(traps)?;
+    let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
+    for sig in [Signal::SIGINT, Signal::SIGQUIT] {
+        // SAFETY: this only makes the kernel ignore the signal.
+        unsafe { sigaction(sig, &ignore) }?;
+    }
+    Ok(())
+}
+
 /// Arranges for [`ended`] to see the signals that end the shell.
 fn arm() -> Result<(), error::Error> {
     if WRITER.load(Ordering::Relaxed) < 0 && ENDING.load(Ordering::Relaxed) == 0 {
@@ -94,14 +116,14 @@ pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> 
     // Like Bash, clean up before a signal ends the shell.
     let cleans_up = WATCHED.load(Ordering::Relaxed)
         && traps
-            .get_handler(TrapSignal::Exit)
+            .own_handler(TrapSignal::Exit)
             .is_some_and(|handler| !handler.command.is_empty());
     if cleans_up {
         arm()?;
     }
     for sig in [SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM, SIGQUIT] {
         let ends = cleans_up && sig != SIGQUIT;
-        let handler = traps.get_handler(TrapSignal::Signal(sig));
+        let handler = traps.own_handler(TrapSignal::Signal(sig));
         let action = if let Some(handler) = handler {
             let disposition = if handler.command.is_empty() {
                 SigHandler::SigIgn

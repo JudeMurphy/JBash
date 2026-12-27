@@ -16,6 +16,8 @@ use crate::{error, tasks::TaskHandle};
 std::thread_local! {
     /// Whether this thread's runtime leaves files and signals to [`io_runtime`].
     static APART: Cell<bool> = const { Cell::new(false) };
+    /// Whether another thread drives this one's runtime.
+    static BLOCKING: Cell<bool> = const { Cell::new(false) };
     /// When this thread last let others run.
     static LAST_TURN: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -29,12 +31,13 @@ pub(crate) fn enter_io() -> std::io::Result<Option<tokio::runtime::EnterGuard<'s
     APART.get().then(|| Ok(io_runtime()?.enter())).transpose()
 }
 
+static IO: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+
 fn io_runtime() -> std::io::Result<&'static tokio::runtime::Handle> {
-    static HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
     static STARTING: Mutex<()> = Mutex::new(());
 
     let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(handle) = HANDLE.get() {
+    if let Some(handle) = IO.get() {
         return Ok(handle);
     }
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -42,11 +45,84 @@ fn io_runtime() -> std::io::Result<&'static tokio::runtime::Handle> {
         .build()?;
     let handle = runtime.handle().clone();
     std::thread::Builder::new().spawn(move || runtime.block_on(std::future::pending::<()>()))?;
-    Ok(HANDLE.get_or_init(|| handle))
+    Ok(IO.get_or_init(|| handle))
 }
 
 /// How many futures started with [`spawn`] haven't ended.
 static SPAWNED: AtomicUsize = AtomicUsize::new(0);
+
+/// How many threads run shell code beside the first one.
+static WORKING: AtomicUsize = AtomicUsize::new(0);
+/// How many threads only wait for one of those.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+struct Working;
+
+impl Working {
+    fn new() -> Self {
+        WORKING.fetch_add(1, Relaxed);
+        Self
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        WORKING.fetch_sub(1, Relaxed);
+    }
+}
+
+/// Says that this thread only waits for the one it starts next, until the guard is dropped.
+pub(crate) fn wait_for_next() -> impl Drop + Send {
+    struct Waiting;
+
+    impl Drop for Waiting {
+        fn drop(&mut self) {
+            WAITING.fetch_sub(1, Relaxed);
+        }
+    }
+
+    WAITING.fetch_add(1, Relaxed);
+    Waiting
+}
+
+/// Returns whether this is the only thread that works.
+#[cfg(target_os = "macos")]
+pub(crate) fn alone() -> bool {
+    WORKING.load(Relaxed) == WAITING.load(Relaxed) && !APART.get() && IO.get().is_none()
+}
+
+/// Keeps the thread that drives this one's runtime from doing anything until the guard is dropped,
+/// so that it holds no lock. Returns `None` if that thread is busy.
+#[cfg(target_os = "macos")]
+pub(crate) fn hold_runtime() -> Option<impl Drop> {
+    struct Held(Option<std::sync::mpsc::Sender<()>>);
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0.take();
+        }
+    }
+
+    if !BLOCKING.get() {
+        return Some(Held(None));
+    }
+    let (arrive, arrived) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    tokio::spawn(async move {
+        let _ = arrive.send(());
+        let _ = released.recv();
+    });
+    arrived.recv_timeout(Duration::from_secs(1)).ok()?;
+    Some(Held(Some(release)))
+}
+
+/// Forgets what the process that this one was forked from had started.
+#[cfg(target_os = "macos")]
+pub(crate) fn forget() {
+    WORKING.store(0, Relaxed);
+    WAITING.store(0, Relaxed);
+    SPAWNED.store(0, Relaxed);
+}
 
 struct Spawned;
 
@@ -109,7 +185,10 @@ where
     F::Output: Send + 'static,
 {
     let apart = APART.get();
+    let working = Working::new();
     let handle = tokio::task::spawn_blocking(move || {
+        let _working = working;
+        BLOCKING.set(true);
         APART.set(apart);
         tokio::runtime::Handle::current().block_on(future)
     });
@@ -131,10 +210,12 @@ where
     /// Room for deep functions, like the main thread's.
     const STACK: usize = 256 << 20;
 
+    let working = Working::new();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let thread = std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || {
+            let _working = working;
             APART.set(true);
             let output = tokio::runtime::Builder::new_current_thread()
                 .enable_time()

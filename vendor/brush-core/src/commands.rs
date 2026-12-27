@@ -577,14 +577,21 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         // To the subshell it's the end all the same.
         // So it is with background jobs that need this process.
         let exec = self.command_name == "exec" && self.args.len() > 1;
-        let as_child = exec
-            && !shell.is_subshell()
-            && !matches!(&self.args[1], CommandArg::String(arg) if arg.starts_with('-'))
-            && crate::background::needs_shell();
-        let replaces = exec && (as_child || shell.is_subshell());
-        if as_child {
-            shell.exec_as_child(true);
-        }
+        let has_options =
+            exec && matches!(&self.args[1], CommandArg::String(arg) if arg.starts_with('-'));
+        let as_child =
+            exec && shell.owns_process() && !has_options && crate::background::needs_shell();
+        // Without a terminal, a shell that can't run the program ends, too. The name of this
+        // option is misleading: it's on when the shell goes on.
+        let goes_on = shell.options().interactive || shell.options().exit_on_exec_fail;
+        let replaces = exec && (as_child || shell.is_subshell() || !goes_on);
+        // Only as a child it has said so itself.
+        let own_message = (exec && !as_child && shell.owns_process())
+            .then(|| (self.args[1].to_string(), self.params.stderr(&shell)));
+        let depth = exec.then(|| {
+            let real = usize::from(as_child || !shell.owns_process());
+            shell.replace_depth(real)
+        });
         if replaces && let Some(last) = shell.last_mut() {
             last.replaced();
         }
@@ -592,15 +599,28 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         let cmd_context = ExecutionContext::new(&mut shell, self.command_name, self.params);
 
         let result = execute_builtin_command(&builtin, cmd_context, self.args).await;
-        if as_child {
-            shell.exec_as_child(false);
+        if let Some(depth) = depth {
+            shell.replace_depth(depth);
         }
 
         // Update $_ after command execution.
         shell.update_last_arg_variable(last_arg);
 
-        let mut result = result.map_err(|err| if replaces { err.into_fatal() } else { err })?;
-        if replaces {
+        let mut result = match (result, own_message) {
+            (Ok(result), Some((program, mut stderr))) if u8::from(result.exit_code) == 127 => {
+                let line = format!("exec: {program}: not found\n");
+                let _ = std::io::Write::write_all(&mut stderr, line.as_bytes());
+                result
+            }
+            (Err(ref err), Some((program, mut stderr))) if let Some(cause) = err.as_io_error() => {
+                let line = format!("exec: {program}: {cause}\n");
+                let _ = std::io::Write::write_all(&mut stderr, line.as_bytes());
+                ExecutionExitCode::CannotExecute.into()
+            }
+            (Err(err), _) if replaces => return Err(err.into_fatal()),
+            (result, _) => result?,
+        };
+        if replaces && !(has_options && u8::from(result.exit_code) == 2) {
             // Only a shell that is still there runs its handler.
             if !matches!(u8::from(result.exit_code), 126 | 127) {
                 shell.traps_mut().remove_handlers(traps::TrapSignal::Exit);
@@ -805,6 +825,11 @@ pub(crate) fn execute_external_command(
         executable_path.display(),
         request.args.join(" ")
     );
+
+    if context.shell.can_be_replaced() {
+        let failed = context.shell.process_launcher().exec(request);
+        return Err(spawn_error(context, failed));
+    }
 
     match context.shell.process_launcher().spawn(request) {
         Ok(child) => {
@@ -1252,6 +1277,8 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     // The command may block writing to the pipe (e.g., a builtin writing more than the
     // pipe's buffer holds), so don't run it on a thread that drives the runtime's I/O:
     // that thread must stay free to deliver readiness to the reader below.
+    #[cfg(target_os = "macos")]
+    let _waiting = sys::tasks::wait_for_next();
     let cmd_join_handle = shell
         .task_spawner()
         .spawn_blocking(async move {

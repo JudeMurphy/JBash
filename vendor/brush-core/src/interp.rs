@@ -541,11 +541,125 @@ async fn run_background(
     list.execute(shell, params).await
 }
 
+/// JBash: takes the redirections that apply to all of a background job out of it.
+#[cfg(target_os = "macos")]
+fn take_redirects(list: &mut ast::AndOrList) -> Vec<ast::IoRedirect> {
+    let ([], [command]) = (list.additional.as_slice(), list.first.seq.as_mut_slice()) else {
+        return vec![];
+    };
+    match command {
+        ast::Command::Compound(_, redirects) => redirects.take().map_or(vec![], |all| all.0),
+        // Such as a function. What its arguments run still has the old files.
+        ast::Command::Simple(ast::SimpleCommand {
+            prefix: None,
+            suffix: Some(suffix),
+            ..
+        }) if suffix.0.iter().all(|item| match item {
+            CommandPrefixOrSuffixItem::IoRedirect(_) => true,
+            CommandPrefixOrSuffixItem::Word(word) => !word.value.contains(['$', '`']),
+            _ => false,
+        }) =>
+        {
+            let items = std::mem::take(&mut suffix.0).into_iter();
+            let (redirects, rest) = items.partition_map(|item| match item {
+                CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
+                    itertools::Either::Left(redirect)
+                }
+                item => itertools::Either::Right(item),
+            });
+            suffix.0 = rest;
+            redirects
+        }
+        _ => vec![],
+    }
+}
+
+/// JBash: makes the shell's standard files those of the process.
+#[cfg(target_os = "macos")]
+fn settle(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &mut ExecutionParameters,
+) -> Result<(), error::Error> {
+    let mut files = vec![];
+    for fd in 0..=2 {
+        let file = params.try_fd(shell, fd);
+        files.push(file.map(OpenFile::try_clone_to_owned).transpose()?);
+    }
+    for (fd, file) in (0..).zip(files) {
+        let Some(file) = file else {
+            sys::unix::fork::set_standard(&openfiles::null()?.try_clone_to_owned()?, fd)?;
+            params.open_files.remove_fd(fd);
+            shell.open_files_mut().remove_fd(fd);
+            continue;
+        };
+        sys::unix::fork::set_standard(&file, fd)?;
+        let file: OpenFile = match fd {
+            // Rust's own may have read ahead in the old process.
+            OpenFiles::STDIN_FD => std::fs::File::from(file).into(),
+            OpenFiles::STDERR_FD => std::io::stderr().into(),
+            _ if ExecutionParameters::inherited_stdout_writable() => std::io::stdout().into(),
+            _ => std::fs::File::from(file).into(),
+        };
+        params.set_fd(fd, file.clone());
+        shell.open_files_mut().set_fd(fd, file);
+    }
+    Ok(())
+}
+
+/// JBash: runs a list in a process of its own. Returns `None` if there can't be one.
+#[cfg(target_os = "macos")]
+fn start_process<SE: extensions::ShellExtensions>(
+    job: &mut Option<(ast::AndOrList, Shell<SE>, ExecutionParameters)>,
+) -> Option<crate::processes::ChildProcess> {
+    let started = sys::unix::fork::start(|| {
+        // Only the new process gets here.
+        let (mut list, mut shell, mut params) =
+            job.take().ok_or(error::ErrorKind::ChildCreationFailure)?;
+        shell.traps_mut().own_process = true;
+        let mut files = openfiles::Unshared::default();
+        files.unshare(shell.open_files_mut())?;
+        files.unshare(&mut params.open_files)?;
+        sys::unix::fork::close_other_pipes(&files.descriptors());
+        sys::unix::pending::take_over(shell.traps_mut())?;
+        let pid = std::process::id().to_string();
+        shell
+            .env_mut()
+            .set_global("BASHPID", ShellVariable::new(pid))?;
+        Ok(async move {
+            let ended = tokio::select! {
+                biased;
+                signal = crate::traps::ended_by_signal() => Err(signal),
+                result = async {
+                    // The job's own redirections are those of the process, so that it doesn't
+                    // keep open what it doesn't use.
+                    for redirect in take_redirects(&mut list) {
+                        setup_redirect(&mut shell, &mut params, &redirect).await?;
+                    }
+                    settle(&mut shell, &mut params)?;
+                    let depth = shell.call_stack().function_call_depth();
+                    *shell.last_mut() = Some(background::Last::new(None, &list, depth));
+                    run_background(&list, &mut shell, &mut params).await
+                } => Ok(result),
+            };
+            let result = match ended {
+                Ok(result) => shell.leave_subshell(result, &params).await,
+                Err(signal) => {
+                    let _ = shell.end_by_signal(signal).await;
+                    ExecutionResult::new(1)
+                }
+            };
+            background::finish().await;
+            result.exit_code.into()
+        })
+    });
+    started.ok()
+}
+
 fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     ao_list: ast::AndOrList,
     title: String,
     shell: &'a mut Shell<SE>,
-    mut params: ExecutionParameters,
+    params: ExecutionParameters,
 ) -> &'a jobs::Job {
     let mut cloned_shell = shell.clone();
 
@@ -556,6 +670,19 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
         cloned_shell.options_mut().fuse_pipelines = false;
     }
 
+    let mut job = Some((ao_list, cloned_shell, params));
+    #[cfg(target_os = "macos")]
+    if sys::unix::fork::is_possible()
+        && let Some(child) = start_process(&mut job)
+    {
+        let task = jobs::JobTask::External(child.reaped_by(shell.task_spawner()));
+        let job = jobs::Job::new([task], title, jobs::JobState::Running);
+        return shell.jobs_mut().add_as_current(job);
+    }
+
+    let Some((ao_list, mut cloned_shell, mut params)) = job else {
+        unreachable!("only a new process takes it");
+    };
     let running = background::start(title.clone());
     let pid = running.0.pid;
     // What this shell ignores, the job ignores from its first moment.
@@ -568,7 +695,7 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     // The job runs in a shell of its own, so only its status leaves it.
     let join_handle = shell.task_spawner().spawn_apart(async move {
         let depth = cloned_shell.call_stack().function_call_depth();
-        *cloned_shell.last_mut() = Some(background::Last::new(&running.0, &ao_list, depth));
+        *cloned_shell.last_mut() = Some(background::Last::new(Some(&running.0), &ao_list, depth));
         let ended = tokio::select! {
             biased;
             signal = running.0.ended() => Err(signal),
@@ -755,7 +882,7 @@ async fn finish_pipeline(
 
     // JBash: run trap commands between pipelines, outside signal context.
     #[cfg(target_os = "macos")]
-    if !shell.is_subshell() || shell.traps().background.is_some() {
+    if shell.owns_process() || shell.traps().background.is_some() {
         let signals = if let Some(background) = &shell.traps().background {
             background.take()
         } else {
@@ -2577,7 +2704,7 @@ fn setup_process_substitution(
     let running = background::start(format!("{kind}{subshell_cmd}"));
     shell.task_spawner().spawn_apart(async move {
         let depth = subshell.call_stack().function_call_depth();
-        *subshell.last_mut() = Some(background::Last::new(&running.0, &list, depth));
+        *subshell.last_mut() = Some(background::Last::new(Some(&running.0), &list, depth));
         // Intentionally ignore the result of the subshell command.
         let result = run_background(&list, &mut subshell, &mut child_params).await;
         let _ = subshell.leave_subshell(result, &child_params).await;

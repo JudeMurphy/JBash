@@ -11,6 +11,8 @@ use std::sync::{
 use brush_parser::ast;
 use futures::task::AtomicWaker;
 
+#[cfg(target_os = "macos")]
+pub use crate::sys::unix::fork::with_processes;
 use crate::{error, sys::process::ProcessId, traps::TrapSignal};
 
 /// Above every process ID: Darwin ends at 99,999 and Linux at 4,194,304.
@@ -48,24 +50,32 @@ impl Drop for Running {
 /// Finds the last program of shell code in the background. Once that has started, the shell
 /// can end without it, as with `cd dir && server &`.
 pub(crate) struct Last {
-    background: Arc<Background>,
+    /// `None` in a job that is a process of its own.
+    background: Option<Arc<Background>>,
     /// The pipelines after which nothing is left to do, by address, and how many functions deep
     /// they are.
     pipelines: Vec<usize>,
     depth: usize,
     /// Whether one of them runs now.
     now: bool,
+    /// Whether that is a single command, whose status is that of the job.
+    single: bool,
 }
 
 impl Last {
-    pub(crate) fn new(background: &Arc<Background>, list: &ast::AndOrList, depth: usize) -> Self {
+    pub(crate) fn new(
+        background: Option<&Arc<Background>>,
+        list: &ast::AndOrList,
+        depth: usize,
+    ) -> Self {
         let mut pipelines = vec![];
         last_pipelines(list, true, &mut pipelines);
         Self {
-            background: background.clone(),
+            background: background.cloned(),
             pipelines,
             depth,
             now: false,
+            single: false,
         }
     }
 
@@ -81,6 +91,7 @@ impl Last {
         function: Option<&crate::functions::Registration>,
     ) {
         self.now = self.is(pipeline, depth);
+        self.single = pipeline.seq.len() == 1 && !pipeline.bang;
         if self.now
             && let Some(function) = function
         {
@@ -98,10 +109,17 @@ impl Last {
 
     /// Notes that all programs of the pipeline have started.
     pub(crate) fn started(&self) {
-        if self.now {
-            self.background.done.store(true, Relaxed);
+        if let Some(background) = &self.background
+            && self.now
+        {
+            background.done.store(true, Relaxed);
             LEFT.wake();
         }
+    }
+
+    /// Returns whether the program that starts next can take the place of the job's process.
+    pub(crate) const fn can_be_replaced(&self) -> bool {
+        self.background.is_none() && self.now && self.single
     }
 }
 
@@ -199,6 +217,19 @@ pub(crate) fn number() -> ProcessId {
     };
     FIRST + shell as ProcessId * 10_000 + NEXT.fetch_add(1, Relaxed)
 }
+
+#[cfg(target_os = "macos")]
+/// Forgets the code that runs in the process this one was forked from.
+pub(crate) fn forget() {
+    running().clear();
+}
+
+/// The value of `$$`: the process ID of the shell, also in its background jobs.
+pub(crate) fn shell_id() -> u32 {
+    *SHELL.get_or_init(std::process::id)
+}
+
+static SHELL: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
 pub(crate) fn start(command: String) -> Running {
     let background = Arc::new(Background {

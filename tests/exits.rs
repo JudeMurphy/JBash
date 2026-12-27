@@ -111,11 +111,13 @@ async fn a_server_in_the_background_does_not_hold_the_script() -> io::Result<()>
     let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
     let checks = [
         "cd . && ./server & exit 4",
+        "cd . && ./server & kill -0 $! && exit 4",
         "{ cd .; ./server; } & exit 4",
         "(cd .; if :; then ./server; fi) & exit 4",
         "(cd .; exec ./server) & exit 4",
         "(cd .; command ./server) & exit 4",
-        "(cd .; ./server | cat) & exit 4",
+        "f() { ./server; }; f >/dev/null 2>&1 & exit 4",
+        "x=$( { cd .; ./server; } >/dev/null 2>&1 & echo 4); exit $x",
         "f() { cd .; ./server; }; g() { :; f; }; g & exit 4",
         "coproc { cd .; ./server; }; exit 4",
     ]
@@ -142,12 +144,113 @@ async fn a_server_in_the_background_does_not_hold_the_script() -> io::Result<()>
     Ok(())
 }
 
-/// Takes the 2 seconds after which the shell says what it waits for.
+/// The script waited for all shell code in the background, for a loop without end for ever. As
+/// in Bash such a job is a process: it goes on without the script, and others can find it.
+#[tokio::test]
+async fn a_job_goes_on_without_its_script() -> io::Result<()> {
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    // Ends by itself in case this test fails.
+    let beat = "for i in {1..200}; do echo $i >beat; sleep 0.05; done";
+    let checks = [
+        format!("({beat}) & echo $!"),
+        format!("{{ {beat}; }} >/dev/null 2>&1 & echo $!"),
+        format!("f() {{ {beat}; }}; f >/dev/null 2>&1 & echo $!"),
+        format!("x=$( ({beat}) >/dev/null 2>&1 & echo $!); echo $x"),
+        format!("(: | cat; {beat}) >/dev/null 2>&1 & echo $!"),
+        format!("( ({beat}) & echo $! )"),
+    ]
+    .map(async |code| {
+        let home = TempDir::new()?;
+        let mut child = shell(&exe, home.path()).args(["-c", &code]).spawn()?;
+        let status = timeout(Duration::from_secs(5), child.wait())
+            .await
+            .expect(&code)?;
+        assert_eq!(status.code(), Some(0), "{code}");
+        let mut line = String::new();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        timeout(Duration::from_secs(5), stdout.read_line(&mut line)).await??;
+        let job = Pid::from_raw(line.trim().parse().expect(&code));
+
+        let file = home.path().join("beat");
+        for _ in 0..2 {
+            let beats = async {
+                while fs::remove_file(&file).is_err() {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            };
+            timeout(Duration::from_secs(5), beats).await.expect(&code);
+        }
+        kill(job, Signal::SIGTERM).expect(&code);
+        let ends = async {
+            while kill(job, None).is_ok() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), ends).await.expect(&code);
+        io::Result::Ok(())
+    });
+    futures::future::try_join_all(checks).await?;
+    Ok(())
+}
+
+/// What a job sees and what others see of it.
+#[tokio::test]
+async fn a_job_is_a_process() -> io::Result<()> {
+    like_bash(&[
+        "(exec sh -c 'echo $$ >pid; exit 3') & wait $!; echo $?; [ $(cat pid) = $! ]; echo $?",
+        "(echo $$; sh -c 'echo $PPID' >pid; :) >job & wait; [ $(cat pid) = $! ]; echo $?; [ $(cat job) = $$ ]; echo $?",
+        "x=1; { x=2; cd /; umask 077; ulimit -n 99; trap 'echo no' EXIT; trap - EXIT; } & wait; echo $x; umask; pwd | grep -c '^/$'",
+        "trap 'echo bye' EXIT; trap 'echo no' USR1; (sleep 5; echo no) & kill -USR1 $!; wait $!; echo $?",
+        "(trap 'echo t; exit 5' TERM; >up; for i in {1..100}; do sleep 0.05; done) & until [ -e up ]; do sleep 0.01; done; kill $!; wait $!; echo $?",
+        "(sh -c 'kill -INT $PPID; kill -QUIT $PPID'; echo alive) & wait $!; echo $?",
+        "(sleep 0.2; kill $$ 2>/dev/null) >/dev/null 2>&1 & echo work",
+        "exec 3>f; (echo a >&3; exec 3>&-; echo b) & wait; cat f; echo c >&3; cat f",
+        "x=$( (sleep 5) >/dev/null 2>&1 & kill $!; wait $!; echo $?); echo $x",
+        "for i in {1..60}; do (exit $i) & p=\"$p $!\"; done; s=0; for q in $p; do wait $q; s=$((s+$?)); done; echo $s",
+        "for i in {1..40}; do x=$( { /bin/echo 1; } & { /bin/echo 1; } & wait); echo $x; done",
+        "f() { [ $1 = 0 ] || { f $(($1-1)) & wait; echo $1; }; }; f 6",
+    ])
+    .await
+}
+
+/// Darwin gave the signal to the wrong thread now and then, and the job went on.
+#[tokio::test]
+async fn a_new_job_can_be_killed() -> io::Result<()> {
+    let ends = "kill $!; wait $! 2>/dev/null; s=$?; [ $s = 143 ] || echo $s; done";
+    let jobs = ["{ :; sleep 1; }", "(sleep 1; :)", "cat <p"];
+    let codes = jobs.map(|job| {
+        format!("exec 2>/dev/null; mkfifo p; exec 5<>p; for i in {{1..100}}; do {job} >p & {ends}")
+    });
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// After `exec no-such-program` the script went on and could end with 0.
+#[tokio::test]
+async fn a_failed_exec_ends_the_script() -> io::Result<()> {
+    like_bash(&[
+        "exec no-such-program; echo no",
+        "exec no-such-program || echo no; echo no",
+        "exec /etc/hosts; echo no",
+        "exec -a x no-such-program; echo no",
+        "exec 2>/dev/null no-such-program; echo no",
+        "f() { exec no-such-program; }; f; echo no",
+        "if exec no-such-program; then echo no; fi; echo no",
+        "(exec no-such-program; echo no); echo $?; x=$(exec no-such-program; echo no); echo $? $x",
+        "{ exec no-such-program; echo no; } & wait $!; echo $?",
+        "echo a | exec no-such-program; echo $?",
+        "shopt -s execfail; exec no-such-program; echo $?",
+        "exec 3</nope; exec sh -c 'exit 3'; echo no",
+    ])
+    .await
+}
+
+/// Beside other threads a job stays part of the shell, which then waits for it. Takes the 2
+/// seconds after which the shell says so.
 #[tokio::test]
 async fn a_signal_ends_the_wait_for_background_code() -> io::Result<()> {
     let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
     let home = TempDir::new()?;
-    let code = "trap : TERM; trap 'echo bye' EXIT; (while :; do sleep 0.1; done) & exit 4";
+    let code = "trap : TERM; trap 'echo bye' EXIT; : | { (for i in {1..99}; do sleep 0.1; done) & :; }; exit 4";
     let mut child = shell(&exe, home.path()).args(["-c", code]).spawn()?;
     let mut line = String::new();
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
@@ -155,7 +258,7 @@ async fn a_signal_ends_the_wait_for_background_code() -> io::Result<()> {
     assert_eq!(
         line,
         "jbash: the script has ended, waiting for its background job: \
-         ( while :; do sleep 0.1; done )\n"
+         ( for i in {1..99}; do sleep 0.1; done )\n"
     );
     kill(Pid::from_raw(child.id().unwrap() as i32), Signal::SIGTERM)?;
     let result = finish(child, 10).await?;

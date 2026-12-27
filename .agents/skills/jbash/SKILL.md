@@ -15,6 +15,8 @@ Honor the project's trusted shell path and any explicit interpreter or shebang. 
 
 Use the runner's shell setting when available or `-c` under a fixed shell. Retain the working directory, environment, sandbox and command approvals. If JBash is unavailable, use the project's normal runner for routine work. Report the gap for a JBash-specific request. Leave the login shell, startup files and agent settings alone.
 
+A job started with `&` goes on after a `-c` command or script has ended, as in Bash, and `$!` is its process ID. Whoever reads the output waits for every process that still holds it, so give a job that is to stay `>FILE 2>&1`. Don't start it inside a pipeline: there the script waits for it.
+
 ## Keep state across requests
 
 Use [`--session`](https://github.com/JudeMurphy/JBash/blob/main/docs/session.md) only when a trusted host controls private pipes and approves each request. Start one shell per task, project and sandbox with `BASH_ENV` unset. Use `-c` for isolated commands. Close the worker when the task, permissions or trust change. Keep commands in the foreground. The host owns timeouts and cancellation.

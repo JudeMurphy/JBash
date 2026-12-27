@@ -7,8 +7,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// handler, if there can be one.
     pub fn watch_traps(&self) -> Option<crate::traps::Watch> {
         let background = self.traps.background.clone();
-        (self.traps.catches_signals() && (background.is_some() || !self.is_subshell()))
+        (self.traps.catches_signals() && (background.is_some() || self.owns_process()))
             .then_some(crate::traps::Watch(background))
+    }
+
+    /// JBash: returns whether signals to this process are meant for this shell.
+    pub(crate) const fn owns_process(&self) -> bool {
+        self.depth == 0 || self.traps.own_process
     }
 
     /// Runs any exit steps for the shell.
@@ -66,6 +71,21 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .is_some_and(|last| last.is(pipeline, self.call_stack.function_call_depth()))
     }
 
+    /// JBash: returns whether nothing is left to do here once the next program has started, and
+    /// this process is there for nothing else. So `kill $!` finds the server of
+    /// `cd dir && server &`.
+    pub(crate) fn can_be_replaced(&self) -> bool {
+        let handles = |signal| self.traps.own_handler(signal).is_some();
+        self.last
+            .as_ref()
+            .is_some_and(crate::background::Last::can_be_replaced)
+            && self.traps.own_process
+            && !handles(TrapSignal::Exit)
+            && !handles(TrapSignal::Err)
+            && !self.traps.catches_signals()
+            && !crate::background::needs_shell()
+    }
+
     /// JBash: notes that the programs of a pipeline have started.
     pub(crate) fn programs_started(&self) {
         if let Some(last) = &self.last
@@ -75,13 +95,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
-    /// JBash: runs `exec` as in a subshell, with the program as a child, or no longer so.
-    pub(crate) const fn exec_as_child(&mut self, on: bool) {
-        if on {
-            self.depth += 1;
-        } else {
-            self.depth -= 1;
-        }
+    /// JBash: says how deep `exec` is to think that this shell is, and returns how deep it was.
+    /// In a subshell it runs the program as a child.
+    pub(crate) const fn replace_depth(&mut self, depth: usize) -> usize {
+        std::mem::replace(&mut self.depth, depth)
     }
 
     /// JBash: runs the `EXIT` handler and ends the process with the signal, as Bash does.

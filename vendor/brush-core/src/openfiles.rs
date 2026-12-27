@@ -300,6 +300,51 @@ impl std::io::Write for OpenFile {
     }
 }
 
+/// JBash: gives a forked process files that it doesn't share with what is left of the old one, so
+/// that closing them closes them.
+#[cfg(unix)] // ast-grep-ignore: platform-cfg-outside-sys
+#[derive(Default)]
+pub(crate) struct Unshared(HashMap<std::os::fd::RawFd, OpenFile>);
+
+#[cfg(unix)] // ast-grep-ignore: platform-cfg-outside-sys
+impl Unshared {
+    pub(crate) fn unshare(&mut self, files: &mut OpenFiles) -> Result<(), error::Error> {
+        use std::os::fd::AsRawFd as _;
+
+        for file in files.files.values_mut().flatten() {
+            if !matches!(
+                file,
+                OpenFile::File(_) | OpenFile::PipeReader(_) | OpenFile::PipeWriter(_)
+            ) {
+                continue;
+            }
+            let fd = file.try_borrow_as_fd()?.as_raw_fd();
+            if let Some(own) = self.0.get(&fd) {
+                *file = own.clone();
+                continue;
+            }
+            let own = file.clone().try_clone_to_owned()?;
+            let own = match file {
+                OpenFile::PipeReader(_) => OpenFile::PipeReader(Arc::new(own.into())),
+                OpenFile::PipeWriter(_) => OpenFile::PipeWriter(Arc::new(own.into())),
+                _ => OpenFile::File(Arc::new(own.into())),
+            };
+            *file = own.clone();
+            self.0.insert(fd, own);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn descriptors(&self) -> Vec<std::os::fd::RawFd> {
+        use std::os::fd::AsRawFd as _;
+
+        let files = self.0.values();
+        files
+            .filter_map(|file| Some(file.try_borrow_as_fd().ok()?.as_raw_fd()))
+            .collect()
+    }
+}
+
 /// Tristate representing the an `OpenFile` entry in an `OpenFiles` structure.
 pub enum OpenFileEntry<'a> {
     /// File descriptor is present and has a valid associated `OpenFile`.
