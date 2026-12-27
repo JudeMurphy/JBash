@@ -188,6 +188,50 @@ async fn coprocesses_are_jobs() -> io::Result<()> {
     Ok(())
 }
 
+/// `readonly x=1; f() { x=2; }; f; rm …` went on after the function with 0.
+#[tokio::test]
+async fn an_error_leaves_all_functions() -> io::Result<()> {
+    like_bash(&[
+        "readonly x=1; f() { x=2; echo no; }; f; echo no",
+        "readonly x=1; f() { g; echo no; }; g() { x=2; }; trap 'echo bye $?' EXIT; f || echo no",
+        "readonly x=1; f() { x=2; }; (f; echo no); echo $?; y=$(f; echo no); echo $? \"$y\"",
+        "readonly x=1; f() { x=2; }; trap 'echo no' ERR; f; echo no",
+        "readonly x=1; f() { x=2; }\nf; echo no\necho $?\nif f; then echo no; fi; echo no\necho $?",
+        "readonly x=1; f() { local x=2; echo $? $x; }; f; set -e; f; echo no",
+        "readonly x=1; f() { local a=3 x b=4; echo $? $a $b; declare -i x=5; echo $? $x; }; f",
+        "readonly x=1; for x in 2 3; do echo no; done; echo $? $x",
+        "f() { local -r y=1; y=2; echo no; }; f; echo no",
+        "set -e\nreadonly x=1\nx=2\necho no",
+        "f() { x=$((1/0)); echo no; }; f; echo no",
+        "f() { local x=$((1/0)); echo no; }\nf; echo no\necho $? $x",
+        "echo a >$((1/0)); echo no\necho $?\nx=$((1/0)) true; echo no\necho $?",
+        "f() { echo ${1:?need}; echo no; }; f || echo no; echo no",
+        "f() { set -u; echo $x; echo no; }; trap 'echo bye $?' EXIT; f; echo no",
+        "echo 'echo ${x?bad}; echo no' >s; . ./s; echo no",
+        "set -u; ((x)); echo no",
+        "echo 'f() { x=$((1/0)); }; f; echo no\necho $?\necho ${y?bad}\necho no' >s; \"$BASH\" s; echo $?",
+    ])
+    .await
+}
+
+/// `((1/0)) || echo wrong` ended the script.
+#[tokio::test]
+async fn a_wrong_expression_fails_only_its_command() -> io::Result<()> {
+    like_bash(&[
+        "((1/0)); echo $?; ((1+)) || echo $?; ((08)) && echo no; echo $?",
+        "if ((1/0)); then echo no; else echo $?; fi; while ((1/0)); do echo no; done; echo $?",
+        "for ((i=1/0; i<2; i++)); do echo no; done; echo $?",
+        "for ((i=0; i<1/0; i++)); do echo no; done; echo $?",
+        "for ((i=0; i<2; i+=1/0)); do echo $i; done; echo $?",
+        "for ((i=0; i<2; i++)); do x=$((1/0)); echo no; done; echo no",
+        "[[ 1/0 -eq 1 ]]; echo $?; [[ a = a && 1/0 -gt 2 || a = a ]]; echo $?; [[ ! 1/0 -gt 2 ]]; echo $?",
+        "[[ $((1/0)) = a ]]; echo no",
+        "(( $((1/0)) )); echo no",
+        "f() { ((1/0)); echo $?; }; f; echo $?",
+    ])
+    .await
+}
+
 /// `echo ${x!}` printed `${x!}` and returned 0.
 #[tokio::test]
 async fn a_bad_substitution_is_an_error() -> io::Result<()> {

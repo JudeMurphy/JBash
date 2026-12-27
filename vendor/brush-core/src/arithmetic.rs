@@ -25,8 +25,8 @@ pub enum EvalError {
     FailedToTokenizeExpression,
 
     /// Failed to expand an arithmetic expression.
-    #[error("failed to expand expression: {0}")]
-    FailedToExpandExpression(String),
+    #[error("{0}")]
+    FailedToExpandExpression(#[source] Box<crate::Error>),
 
     /// Failed to access an element of an array.
     #[error("failed to access array")]
@@ -137,7 +137,7 @@ pub(crate) async fn expand_and_eval(
     };
     let expanded_self = expansion::basic_expand_word_with_options(shell, params, expr, &options)
         .await
-        .map_err(|_e| EvalError::FailedToExpandExpression(expr.to_owned()))?;
+        .map_err(|err| EvalError::FailedToExpandExpression(Box::new(err)))?;
 
     // Now parse.
     let expr = parse(&expanded_self).map_err(|_e| EvalError::ParseError(expanded_self))?;
@@ -151,6 +151,48 @@ pub(crate) async fn expand_and_eval(
 
     // Now evaluate.
     expr.eval(shell)
+}
+
+/// Evaluates an expression of `((`, `for ((` or `[[`. A wrong one fails only that command, so
+/// it is reported here and `None` returned. An expansion that fails in it is an error as ever.
+pub(crate) async fn eval_command(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    expr: &ast::UnexpandedArithmeticExpr,
+) -> Result<Option<i64>, crate::Error> {
+    let result = expand_and_eval(shell, params, &expr.value, true).await;
+    fail_alone(shell, params, result)
+}
+
+/// Evaluates an operand of a comparison of numbers in `[[`.
+pub(crate) async fn eval_operand(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    operand: &str,
+) -> Result<i64, crate::Error> {
+    let result = expand_and_eval(shell, params, operand, false).await;
+    fail_alone(shell, params, result)?.ok_or_else(|| crate::ErrorKind::FailedTest.into())
+}
+
+fn fail_alone(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    result: Result<i64, EvalError>,
+) -> Result<Option<i64>, crate::Error> {
+    let err = match result {
+        Ok(value) => return Ok(Some(value)),
+        Err(err) => err,
+    };
+    let expansion = matches!(
+        err,
+        EvalError::FailedToExpandExpression(_) | EvalError::ExpandingUnsetVariable(_)
+    );
+    let err = err.into();
+    if expansion {
+        return Err(err);
+    }
+    let _ = shell.display_error(&mut params.stderr(shell), &err);
+    Ok(None)
 }
 
 /// Evaluates an already expanded value for the variable `name` if that variable has the

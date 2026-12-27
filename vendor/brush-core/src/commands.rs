@@ -847,12 +847,17 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     let mark_errors_fatal = builtin.is_special() && context.shell.options().posix_mode;
     let broken_pipe = broken_pipe(context.shell);
 
+    let (args, refused) = refuse_readonly(&context, args)?;
+    if refused && args.len() == 1 + options(&args).count() {
+        return Ok(ExecutionResult::general_error());
+    }
     let result = if assigns_integer(context.shell, &context.command_name, &args) {
         Box::pin(declare_integers(builtin, context, args)).await
     } else {
         builtin.execute(context, args).await
     };
     match result {
+        Ok(result) if refused && result.is_success() => Ok(ExecutionResult::general_error()),
         Ok(result) => Ok(result),
         Err(e) => {
             // Broken pipe errors should silently return the appropriate exit code
@@ -895,6 +900,53 @@ fn declaration_lookup(
     } else {
         env::EnvironmentLookup::Anywhere
     }
+}
+
+/// JBash: refuses a new local variable with the name of a global read-only one, as Bash does.
+/// Returns the arguments without it, and whether there was one.
+fn refuse_readonly<SE: ShellExtensions>(
+    context: &ExecutionContext<'_, SE>,
+    mut args: Vec<CommandArg>,
+) -> Result<(Vec<CommandArg>, bool), error::Error> {
+    let shell = &*context.shell;
+    let name = context.command_name.as_str();
+    if !matches!(name, "local" | "declare" | "typeset")
+        || !shell.in_function()
+        || matches!(
+            declaration_lookup(shell, name, &args),
+            env::EnvironmentLookup::Anywhere
+        )
+        || options(&args).any(|s| s.contains(['p', 'f', 'F']))
+    {
+        return Ok((args, false));
+    }
+    let count = args.len();
+    let mut index = 0;
+    let first = 1 + options(&args).count();
+    let mut refused = vec![];
+    args.retain(|arg| {
+        index += 1;
+        let variable = match arg {
+            CommandArg::Assignment(assignment) => assigned_name(assignment),
+            CommandArg::String(word) => word,
+        };
+        let refuse = index > first
+            && is_readonly(shell, variable, env::EnvironmentLookup::OnlyInGlobal)
+            && shell
+                .env()
+                .get(variable)
+                .is_some_and(|(scope, _)| matches!(scope, env::EnvironmentScope::Global));
+        if refuse {
+            refused.push(variable.clone());
+        }
+        !refuse
+    });
+    for variable in refused {
+        use std::io::Write as _;
+        writeln!(context.stderr(), "{name}: {variable}: readonly variable")?;
+    }
+    let refused = args.len() < count;
+    Ok((args, refused))
 }
 
 /// The option words of a declaration builtin.
@@ -1072,7 +1124,18 @@ pub(crate) async fn invoke_shell_function(
     drop(shell);
 
     // Get the actual execution result from the body of the function.
-    Ok(end_function(result?)?.into())
+    let result = result.map_err(|err| leave_function(context.shell, &context.params, err))?;
+    Ok(end_function(result)?.into())
+}
+
+/// Reports an error that ends a function, where the function's own output goes.
+pub(crate) fn leave_function(
+    shell: &Shell<impl ShellExtensions>,
+    params: &ExecutionParameters,
+    err: error::Error,
+) -> error::Error {
+    let _ = shell.display_error(&mut params.stderr(shell), &err);
+    err.into_unwinding()
 }
 
 /// Turns the result of a function's body into the result of its call.

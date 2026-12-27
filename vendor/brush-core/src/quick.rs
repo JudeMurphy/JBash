@@ -332,10 +332,10 @@ pub(crate) async fn resume<SE: ShellExtensions>(
     shell: &mut Shell<SE>,
     params: &ExecutionParameters,
     call: Box<Call>,
-) -> ExecutionResult {
+) -> Result<ExecutionResult, error::Error> {
     let mut call = if call.entered.is_none() {
         match enter(shell, params, call) {
-            Ok(result) => return result,
+            Ok(result) => return Ok(result),
             Err(call) => call,
         }
     } else {
@@ -360,7 +360,8 @@ pub(crate) async fn resume<SE: ShellExtensions>(
             }
         }
     };
-    leave(shell, params, &call, last, result)
+    let result = result.map_err(|err| commands::leave_function(shell, params, err))?;
+    Ok(leave(shell, params, &call, last, Ok(result)))
 }
 
 fn params_for(params: &ExecutionParameters, suppress: bool) -> Cow<'_, ExecutionParameters> {

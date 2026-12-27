@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use crate::arithmetic::{self, ExpandAndEvaluate};
+use crate::arithmetic;
 use crate::commands::{self, CommandArg};
 use crate::env::{EnvironmentLookup, EnvironmentScope, valid_variable_name};
 use crate::extensions::TaskSpawner as _;
@@ -241,7 +241,14 @@ impl Execute for ast::Program {
                 Err(err) => {
                     // Display the error and convert to an execution result.
                     let _ = shell.display_error(&mut params.stderr(shell), &err);
+                    let (err_unset, err_readonly) = (err.is_unset(), err.is_readonly());
                     result = err.into_result(shell);
+                    if err_unset && shell.options().command_string_mode && !shell.is_subshell() {
+                        result.exit_code = ExecutionExitCode::NotFound;
+                    }
+                    if err_readonly && !shell.options().interactive {
+                        shell.apply_errexit_if_enabled(&mut result);
+                    }
                 }
             }
 
@@ -299,7 +306,7 @@ pub(crate) async fn finish_list(
             call,
         } = stop;
         if let Some(call) = call {
-            result = Box::pin(quick::resume(shell, params, call)).await;
+            result = Box::pin(quick::resume(shell, params, call)).await?;
         } else if matches!(separator, ast::SeparatorOperator::Async) {
             let job = start_background(and_or, shell, params).await?;
             let job_formatted = job.to_pid_style_string();
@@ -1134,13 +1141,9 @@ impl Execute for ast::CompoundCommand {
             Self::Arithmetic(a) => a.execute(shell, params).await,
             Self::Coprocess(c) => c.execute(shell, params).await,
             Self::ExtendedTest(e) => {
-                let result =
-                    if extendedtests::eval_extended_test_expr(&e.expr, shell, params).await? {
-                        0
-                    } else {
-                        1
-                    };
-                Ok(ExecutionResult::new(result))
+                let holds =
+                    extendedtests::eval_extended_test_expr(&e.expr, shell, params).await?;
+                Ok(ExecutionResult::new(u8::from(!holds)))
             }
             Self::ForClause(_)
             | Self::WhileClause(_)
@@ -1280,13 +1283,21 @@ impl Execute for ast::ForClauseCommand {
                 value,
             )
             .await?;
-            shell.env_mut().update_or_add(
+            let updated = shell.env_mut().update_or_add(
                 &self.variable_name,
                 ShellValueLiteral::Scalar(value),
                 |_| Ok(()),
                 EnvironmentLookup::Anywhere,
                 EnvironmentScope::Global,
-            )?;
+            );
+            if let Err(err) = updated {
+                if !err.is_readonly() {
+                    return Err(err);
+                }
+                let _ = shell.display_error(&mut params.stderr(shell), &err);
+                result = ExecutionResult::general_error();
+                break;
+            }
 
             result = run_list(&self.body.list, shell, params).await?;
             if result.is_return_or_exit() {
@@ -1530,8 +1541,8 @@ impl Execute for ast::ArithmeticCommand {
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let value = self.expr.eval(shell, params, true).await?;
-        let result = if value != 0 {
+        let value = arithmetic::eval_command(shell, params, &self.expr).await?;
+        let result = if value.is_some_and(|value| value != 0) {
             ExecutionResult::success()
         } else {
             ExecutionResult::general_error()
@@ -1551,15 +1562,26 @@ impl Execute for ast::ArithmeticForClauseCommand {
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let mut result = ExecutionResult::success();
-        if let Some(initializer) = &self.initializer {
-            initializer.eval(shell, params, true).await?;
+        if let Some(initializer) = &self.initializer
+            && arithmetic::eval_command(shell, params, initializer)
+                .await?
+                .is_none()
+        {
+            return Ok(ExecutionResult::general_error());
         }
 
         loop {
             if let Some(condition) = &self.condition {
                 // An empty condition (e.g., `for (( ; ; ))`) means "always true".
-                if !condition.value.is_empty() && condition.eval(shell, params, true).await? == 0 {
-                    break;
+                if !condition.value.is_empty() {
+                    match arithmetic::eval_command(shell, params, condition).await? {
+                        Some(0) => break,
+                        Some(_) => (),
+                        None => {
+                            result = ExecutionResult::general_error();
+                            break;
+                        }
+                    }
                 }
             }
 
@@ -1577,8 +1599,13 @@ impl Execute for ast::ArithmeticForClauseCommand {
             }
 
             crate::sys::tasks::let_others_run().await;
-            if let Some(updater) = &self.updater {
-                updater.eval(shell, params, true).await?;
+            if let Some(updater) = &self.updater
+                && arithmetic::eval_command(shell, params, updater)
+                    .await?
+                    .is_none()
+            {
+                result = ExecutionResult::general_error();
+                break;
             }
         }
 
@@ -1673,6 +1700,9 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     if let Err(e) = setup_redirect(&mut context.shell, &mut params, redirect).await
                     {
+                        if e.is_arithmetic() {
+                            return Err(e);
+                        }
                         writeln!(params.stderr(&context.shell), "error: {e}")?;
                         return Ok(ExecutionResult::general_error().into());
                     }
@@ -1780,6 +1810,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 Err(err) if in_owned_shell => {
                     Ok(parent_shell.end_subshell(Err(err), || Some(stderr)).into())
                 }
+                Err(err) if err.unwinds() => Err(err),
                 Err(err) => {
                     let _ = parent_shell.display_error(&mut stderr, &err);
 
@@ -1856,7 +1887,14 @@ async fn execute_command(
             Some(EnvironmentScope::Command),
             EnvironmentScope::Command,
         )
-        .await?;
+        .await
+        .map_err(|err| {
+            if err.is_arithmetic() {
+                commands::leave_function(&shell, &params, err)
+            } else {
+                err
+            }
+        })?;
     }
 
     if shell.options().print_commands_and_arguments {

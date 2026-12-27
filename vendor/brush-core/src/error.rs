@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::{Shell, ShellFd, extensions, results, sys};
+use crate::{Shell, ShellFd, arithmetic::EvalError, extensions, results, sys};
 
 /// Unified error type for this crate. Contains just a kind for now,
 /// but will be extended later with additional context.
@@ -16,6 +16,9 @@ pub struct Error {
     /// Whether or not the error should be considered a "fatal" error that would
     /// result in abnormal exit of a non-interactive shell.
     fatal: bool,
+
+    /// JBash: whether the error has left a function, which has reported it.
+    unwinds: bool,
 }
 
 /// Monolithic error type for the shell
@@ -57,6 +60,10 @@ pub enum ErrorKind {
     /// An attempt was made to assign a value to a special parameter.
     #[error("cannot assign in this way")]
     CannotAssignToSpecialParameter,
+
+    /// JBash: a wrong expression in `[[`, which has been reported.
+    #[error("failed test")]
+    FailedTest,
 
     /// Checked expansion error.
     #[error("expansion error: {0}")]
@@ -133,7 +140,7 @@ pub enum ErrorKind {
 
     /// An error occurred evaluating an arithmetic expression.
     #[error("arithmetic evaluation error: {0}")]
-    EvalError(#[from] crate::arithmetic::EvalError),
+    EvalError(#[from] EvalError),
 
     /// The given string could not be parsed as an integer.
     #[error("failed to parse '{s}' as a {int_type_name}, base-{radix} integer: {inner}")]
@@ -406,6 +413,7 @@ where
         Self {
             kind: Box::new(convertible_to_kind.into()),
             fatal: false,
+            unwinds: false,
         }
     }
 }
@@ -419,8 +427,46 @@ impl Error {
     }
 
     /// Returns whether or not this error is fatal.
-    pub const fn is_fatal(&self) -> bool {
+    pub fn is_fatal(&self) -> bool {
         self.fatal
+            || match &*self.kind {
+                ErrorKind::EvalError(EvalError::FailedToExpandExpression(inner)) => {
+                    inner.is_fatal()
+                }
+                ErrorKind::EvalError(EvalError::ExpandingUnsetVariable(_)) => true,
+                _ => false,
+            }
+    }
+
+    /// JBash: marks an error that leaves a function. As in Bash it leaves all functions, and
+    /// the rest of the line isn't run.
+    pub(crate) const fn into_unwinding(mut self) -> Self {
+        self.unwinds = true;
+        self
+    }
+
+    pub(crate) const fn unwinds(&self) -> bool {
+        self.unwinds
+    }
+
+    /// JBash: returns whether an assignment to a read-only variable failed.
+    pub(crate) fn is_readonly(&self) -> bool {
+        matches!(*self.kind, ErrorKind::ReadonlyVariable)
+    }
+
+    /// JBash: returns whether this is an error in `$(( ))`.
+    pub(crate) fn is_arithmetic(&self) -> bool {
+        matches!(*self.kind, ErrorKind::EvalError(_))
+    }
+
+    /// JBash: returns whether `${x?}` or an unset variable with `set -u` was the cause.
+    pub(crate) fn is_unset(&self) -> bool {
+        match &*self.kind {
+            ErrorKind::CheckedExpansionError(_) | ErrorKind::ExpandingUnsetVariable(_) => true,
+            ErrorKind::EvalError(EvalError::ExpandingUnsetVariable(_)) => true,
+            ErrorKind::EvalError(EvalError::FailedToExpandExpression(inner)) => inner.is_unset(),
+            _ => false,
+        }
     }
 
     /// Returns a reference to the error kind.
