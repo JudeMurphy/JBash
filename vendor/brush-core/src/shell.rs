@@ -45,6 +45,8 @@ mod readline;
 mod state;
 mod traps;
 
+pub(crate) use parsing::names_processes;
+
 pub use builder::{CreateOptions, ShellBuilder, ShellBuilderState};
 pub use initscripts::{ProfileLoadBehavior, RcLoadBehavior};
 pub use state::ShellState;

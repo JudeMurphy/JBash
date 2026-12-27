@@ -88,10 +88,8 @@ pub(crate) fn forget() {
     ARMED.take();
 }
 
-/// Lets the signals of a new process do what its shell says. Whoever interrupts the shell doesn't
-/// mean its background jobs.
-pub(crate) fn take_over(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> {
-    update(traps)?;
+/// Whoever interrupts the shell doesn't mean its background jobs.
+pub(crate) fn ignore_interrupts() -> Result<(), error::Error> {
     let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
     for sig in [Signal::SIGINT, Signal::SIGQUIT] {
         // SAFETY: this only makes the kernel ignore the signal.

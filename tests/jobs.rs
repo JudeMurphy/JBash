@@ -424,3 +424,176 @@ async fn programs_get_no_files_of_other_jobs() -> io::Result<()> {
     assert!(stdout.lines().all(|l| l.starts_with(" 400 ")), "{stdout}");
     Ok(())
 }
+
+/// They ran in the shell's own process, so a signal for one ended the whole script. What one
+/// ignored, its programs didn't. Bash 3.2 has no `BASHPID`, so these are the answers of 5.3.
+#[tokio::test]
+async fn a_subshell_has_signals_of_its_own() -> io::Result<()> {
+    let checks = [
+        ("x=$(\ntrap 'echo s' USR1\nkill -USR1 $BASHPID\necho in\n); echo $x $?", "s in 0\n", 0),
+        ("x=$(\nset -e\nfalse\necho $BASHPID\n); echo [$x] $?", "[] 1\n", 0),
+        ("x=$(\ntrap '' USR1\nsh -c 'kill -USR1 $$; echo alive'\nexit 3\n); echo $x $?", "alive 3\n", 0),
+        ("( { trap '' USR1; }; sh -c 'kill -USR1 $$; echo alive'); echo $?", "alive\n0\n", 0),
+        ("(if true; then trap '' USR1; fi; sh -c 'kill -USR1 $$; echo alive'); echo $?", "alive\n0\n", 0),
+        (
+            "(trap 'echo sub' USR1; kill -USR1 $BASHPID); echo after $?",
+            "sub\nafter 0\n",
+            0,
+        ),
+        (
+            "(trap 'echo sub' USR1; kill -USR1 $BASHPID; echo in; true); echo after $?",
+            "sub\nin\nafter 0\n",
+            0,
+        ),
+        (
+            "trap 'echo out' TERM; (trap 'echo sub' USR1; kill -USR1 $BASHPID; :); echo after",
+            "sub\nafter\n",
+            0,
+        ),
+        (
+            "trap 'echo bye' EXIT; (trap 'echo sub' USR1; kill -USR1 $BASHPID; :); echo after",
+            "sub\nafter\nbye\n",
+            0,
+        ),
+        (
+            "(kill -USR1 $BASHPID; echo no); echo after $?",
+            "after 158\n",
+            0,
+        ),
+        (
+            "trap 'echo out' USR1; (kill -USR1 $BASHPID; echo no); echo after $?",
+            "after 158\n",
+            0,
+        ),
+        (
+            "trap 'echo o' USR1; (trap 'echo sub' USR1; kill -USR1 $BASHPID; echo in); kill -USR1 $$; echo after",
+            "sub\nin\no\nafter\n",
+            0,
+        ),
+        (
+            "f() { kill -USR1 $BASHPID; echo no; }; (f); echo $?",
+            "158\n",
+            0,
+        ),
+        (
+            r#"(eval 'trap "echo s" USR1; kill -USR1 $BASHPID; :'); echo $?"#,
+            "s\n0\n",
+            0,
+        ),
+        (
+            r#"echo 'trap "echo s" USR1; kill -USR1 $BASHPID; :' >f; (. ./f); echo $?"#,
+            "s\n0\n",
+            0,
+        ),
+        (
+            "(trap 'echo s' USR1; sh -c 'kill -USR1 $PPID'; echo in); echo $?",
+            "s\nin\n0\n",
+            0,
+        ),
+        ("(sh -c 'kill -USR1 $PPID'; echo no); echo $?", "158\n", 0),
+        (
+            "x=$(trap 'echo s' USR1; kill -USR1 $BASHPID; echo in); echo $x $?",
+            "s in 0\n",
+            0,
+        ),
+        ("x=$(kill -USR1 $BASHPID; echo no); echo $x $?", "158\n", 0),
+        (
+            "(echo $BASHPID) >f; read p <f; [ $p = $$ ] && echo same; x=$(echo $BASHPID); [ $x = $$ ] && echo same; [ $BASHPID = $$ ] && echo $BASH_SUBSHELL; (echo $BASH_SUBSHELL $((BASHPID != $$))); (:; (echo $BASH_SUBSHELL)); echo $(:; echo $BASH_SUBSHELL)",
+            "0\n1 1\n2\n1\n",
+            0,
+        ),
+        (
+            "(trap '' USR1; sh -c 'kill -USR1 $$; echo alive'); echo $?",
+            "alive\n0\n",
+            0,
+        ),
+        (
+            "x=$(trap '' USR1; sh -c 'kill -USR1 $$; echo alive'); echo $x $?",
+            "alive 0\n",
+            0,
+        ),
+        (
+            "(trap '' USR1; (sh -c 'kill -USR1 $$; echo alive')); sh -c 'kill -USR1 $$; echo no'; echo $?",
+            "alive\n158\n",
+            0,
+        ),
+        ("(trap 'echo x' EXIT TERM; exit 3); echo $?", "x\n3\n", 0),
+        (
+            "(trap 'echo x' EXIT; kill -USR1 $BASHPID; :); echo $?",
+            "x\n158\n",
+            0,
+        ),
+        (
+            "x=1; (trap : USR1; x=2; echo $x; cd /; exit 4); echo $x $?; [ $PWD = / ] || echo here",
+            "2\n1 4\nhere\n",
+            0,
+        ),
+        ("set -e; (trap : USR1; false; echo no); echo no", "", 1),
+        (
+            "set -e; (trap : USR1; false; echo yes) || echo or; echo on",
+            "yes\non\n",
+            0,
+        ),
+        (
+            "(trap : USR1; echo a; echo b >&2; read z; echo $z) 2>&1 <<<in; echo $?",
+            "a\nb\nin\n0\n",
+            0,
+        ),
+        ("(trap : USR1; exec sh -c 'exit 5'); echo $?", "5\n", 0),
+        (
+            "(trap : USR1; sleep 0 & wait; echo w); echo $?",
+            "w\n0\n",
+            0,
+        ),
+        (
+            "for i in 1 2 3; do (trap : INT; [ $i = 2 ] && exit $i; echo $i); done; echo $?",
+            "1\n3\n0\n",
+            0,
+        ),
+        (
+            "(trap 'echo i' INT; kill -INT $BASHPID; echo in); echo $?",
+            "i\nin\n0\n",
+            0,
+        ),
+        ("(kill -INT $BASHPID; echo no); echo $?", "130\n", 0),
+        (
+            "seq 1 5 | while read l; do (trap : USR1; echo $l; cat); done",
+            "1\n2\n3\n4\n5\n",
+            0,
+        ),
+        ("(trap : USR1; printf %100000s x) | wc -c", "  100000\n", 0),
+        (
+            "x=$(trap : USR1; printf %100000s x); echo ${#x}",
+            "100000\n",
+            0,
+        ),
+        (
+            "set -o pipefail; (trap : USR1; exit 3) | cat; echo $?",
+            "3\n",
+            0,
+        ),
+        (
+            "(trap '' TERM; kill $BASHPID; echo in); echo $?",
+            "in\n0\n",
+            0,
+        ),
+        (
+            "(trap 'echo t; exit 6' TERM; kill $BASHPID; sleep 5; echo no); echo $?",
+            "t\n6\n",
+            0,
+        ),
+    ];
+    let checks = checks.map(|(script, text, status)| async move {
+        let home = TempDir::new()?;
+        let mut command = jbash(home.path());
+        let output = finish(command.args(["-c", script]).spawn()?, 20).await?;
+        let result = (
+            String::from_utf8_lossy(&output.stdout),
+            output.status.code(),
+        );
+        assert_eq!(result, (text.into(), Some(status)), "{script}");
+        io::Result::Ok(())
+    });
+    futures::future::try_join_all(checks).await?;
+    Ok(())
+}
