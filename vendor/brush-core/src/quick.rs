@@ -39,7 +39,7 @@ thread_local! {
 
 /// Whether no option, trap or debugger changes what a simple command does. Nothing that
 /// takes the shortcut can change that.
-fn ready(shell: &Shell<impl ShellExtensions>) -> bool {
+pub(crate) fn ready(shell: &Shell<impl ShellExtensions>) -> bool {
     let o = shell.options();
     !(o.interactive
         || o.posix_mode

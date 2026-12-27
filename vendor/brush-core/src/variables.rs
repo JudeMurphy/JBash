@@ -82,6 +82,10 @@ impl ShellVariable {
         &self.value
     }
 
+    pub(crate) const fn value_mut(&mut self) -> &mut ShellValue {
+        &mut self.value
+    }
+
     /// Borrow an ordinary string suitable for direct slicing by character offset.
     pub(crate) fn ascii_string(&self) -> Option<&str> {
         let ShellValue::String(s) = self.value() else {

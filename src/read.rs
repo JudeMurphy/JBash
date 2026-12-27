@@ -6,6 +6,7 @@ use brush_core::{
     env::{EnvironmentLookup, EnvironmentScope, valid_variable_name},
     expansion,
     extensions::DefaultShellExtensions,
+    fields::Words,
     openfiles::OpenFile,
     sys::poll::poll_for_input,
     variables::{ArrayLiteral, ShellValueLiteral},
@@ -16,7 +17,6 @@ use nix::{
 };
 use std::{
     io::{ErrorKind, Read as _, Write as _},
-    ops::Range,
     sync::OnceLock,
     time::{Duration, Instant},
 };
@@ -75,7 +75,7 @@ impl Builtin<DefaultShellExtensions> for Read {
             assign_array(ctx.shell, &options, &line, &ifs)?;
             return Ok(ExecutionResult::new(status));
         }
-        let mut words = Words::new(&line, &ifs);
+        let mut words = Words::new(&line.text, &line.protected, &ifs);
         for (at, name) in options.targets().enumerate() {
             if !assignable(name) {
                 return wrong(name);
@@ -131,7 +131,7 @@ fn fast(
             assign_array(ctx.shell, &options, &line, &ifs)?;
             return Ok(status);
         }
-        let mut words = Words::new(&line, &ifs);
+        let mut words = Words::new(&line.text, &line.protected, &ifs);
         let export = ctx.shell.options().export_variables_on_modification;
         for (at, name) in options.targets().enumerate() {
             let value = options.value(&line, &mut words, at).to_owned();
@@ -158,11 +158,11 @@ fn assign_array(
     line: &Line,
     ifs: &str,
 ) -> Result<(), Error> {
-    let mut words = Words::new(line, ifs);
+    let mut words = Words::new(&line.text, &line.protected, ifs);
     let words: Vec<_> = if options.exact {
         vec![(None, line.text.clone())]
     } else {
-        std::iter::from_fn(|| words.next().map(|word| (None, word.to_owned()))).collect()
+        std::iter::from_fn(|| words.next_word().map(|word| (None, word.to_owned()))).collect()
     };
     shell.env_mut().update_or_add(
         options.array.unwrap_or_default(),
@@ -275,7 +275,7 @@ impl<'a> Options<'a> {
         } else if self.exact {
             ""
         } else if at + 1 < self.names.len() {
-            words.next().unwrap_or_default()
+            words.next_word().unwrap_or_default()
         } else {
             words.rest()
         }
@@ -409,75 +409,5 @@ impl Line {
                 text
             }
         };
-    }
-}
-
-/// Splits a line at the characters of `IFS`, except at protected ones.
-struct Words<'a> {
-    line: &'a Line,
-    ifs: &'a str,
-    at: usize,
-}
-
-impl<'a> Words<'a> {
-    fn new(line: &'a Line, ifs: &'a str) -> Self {
-        let mut words = Self { line, ifs, at: 0 };
-        words.skip_blanks();
-        words
-    }
-
-    /// The character at a place that separates words, and whether it is a blank.
-    fn separator(&self, at: usize) -> Option<(char, bool)> {
-        let c = self.line.text[at..].chars().next()?;
-        (self.ifs.contains(c) && self.line.protected.binary_search(&at).is_err())
-            .then_some((c, matches!(c, ' ' | '\t' | '\n')))
-    }
-
-    fn skip_blanks(&mut self) {
-        while let Some((_, true)) = self.separator(self.at) {
-            self.at += 1;
-        }
-    }
-
-    fn range(&mut self) -> Option<Range<usize>> {
-        let text = &self.line.text;
-        if self.at == text.len() {
-            return None;
-        }
-        let start = self.at;
-        let mut end = text.len();
-        for (at, _) in text[start..].char_indices() {
-            if let Some((c, blank)) = self.separator(start + at) {
-                end = start + at;
-                self.at = end + c.len_utf8();
-                self.skip_blanks();
-                // Blanks around another separator belong to it.
-                if blank && let Some((c, false)) = self.separator(self.at) {
-                    self.at += c.len_utf8();
-                    self.skip_blanks();
-                }
-                return Some(start..end);
-            }
-        }
-        self.at = end;
-        Some(start..end)
-    }
-
-    fn next(&mut self) -> Option<&'a str> {
-        self.range().map(|range| &self.line.text[range])
-    }
-
-    /// The last variable gets all that is left, without the separator after a last word.
-    fn rest(&mut self) -> &'a str {
-        let start = self.at;
-        let Some(word) = self.range() else {
-            return "";
-        };
-        if self.at == self.line.text.len() {
-            return &self.line.text[word];
-        }
-        // Here a backslash protects no blank.
-        let blank = |c| matches!(c, ' ' | '\t' | '\n') && self.ifs.contains(c);
-        self.line.text[start..].trim_end_matches(blank)
     }
 }

@@ -8,6 +8,7 @@ use crate::arithmetic;
 use crate::commands::{self, CommandArg};
 use crate::env::{EnvironmentLookup, EnvironmentScope, valid_variable_name};
 use crate::extensions::TaskSpawner as _;
+use crate::hot;
 use crate::openfiles::{OpenFile, OpenFiles};
 use crate::quick;
 use crate::results::{
@@ -18,8 +19,8 @@ use crate::variables::{
     ArrayLiteral, ShellValue, ShellValueLiteral, ShellValueUnsetType, ShellVariable,
 };
 use crate::{
-    ShellFd, background, builtins, error, expansion, extendedtests, extensions, ioutils, jobs, openfiles, sys,
-    tasks, timing,
+    ShellFd, background, builtins, error, expansion, extendedtests, extensions, ioutils, jobs,
+    openfiles, sys, tasks, timing,
 };
 
 /// Encapsulates the context of execution in a command pipeline.
@@ -535,7 +536,9 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
         Err(err) => ended_task(sub.end_subshell(Err(err), || child_params.try_stderr(&sub))),
     };
     let job = jobs::Job::new([task], list.to_string(), jobs::JobState::Running);
-    Ok(shell.jobs_mut().add_as_current(job.or_pid(background::number)))
+    Ok(shell
+        .jobs_mut()
+        .add_as_current(job.or_pid(background::number)))
 }
 
 fn ended_task(result: ExecutionResult) -> jobs::JobTask {
@@ -897,7 +900,9 @@ impl Execute for ast::Pipeline {
         let fused = if shell.options().fuse_pipelines {
             let mut original = None;
             let result = crate::fuse::run(self, shell, &params, &mut original);
-            if result.is_none() && let Some(mut file) = original {
+            if result.is_none()
+                && let Some(mut file) = original
+            {
                 // Finish reading the original inode, even after rename or unlink.
                 use std::io::Seek as _;
                 file.rewind()?;
@@ -915,7 +920,10 @@ impl Execute for ast::Pipeline {
             if self.seq.len() == 1 {
                 (Some(completed(&codes[0])), Vec::new())
             } else {
-                (None, codes[..self.seq.len()].iter().map(completed).collect())
+                (
+                    None,
+                    codes[..self.seq.len()].iter().map(completed).collect(),
+                )
             }
         } else if let [command] = self.seq.as_slice() {
             let context = PipelineExecutionContext {
@@ -1353,8 +1361,7 @@ impl Execute for ast::CompoundCommand {
             Self::Arithmetic(a) => a.execute(shell, params).await,
             Self::Coprocess(c) => c.execute(shell, params).await,
             Self::ExtendedTest(e) => {
-                let holds =
-                    extendedtests::eval_extended_test_expr(&e.expr, shell, params).await?;
+                let holds = extendedtests::eval_extended_test_expr(&e.expr, shell, params).await?;
                 Ok(ExecutionResult::new(u8::from(!holds)))
             }
             Self::ForClause(_)
@@ -1422,7 +1429,8 @@ impl Execute for ast::CoprocessCommand {
             additional: vec![],
         };
         let title = format!("coproc {name}");
-        let pid = spawn_async_ao_list_in_task(list, title, shell, child_params).representative_pid();
+        let pid =
+            spawn_async_ao_list_in_task(list, title, shell, child_params).representative_pid();
         shell.jobs_mut().last_background_pid = pid;
 
         // Allocate new fds in the (parent) shell for the read end of the coprocess's stdout
@@ -1466,7 +1474,16 @@ impl Execute for ast::ForClauseCommand {
             shell.current_shell_args().to_vec()
         };
 
-        for value in expanded_values {
+        let code = hot::Loop {
+            until: false,
+            test: hot::Test::Next(&self.variable_name),
+            body: &self.body.list,
+        };
+        let mut attempt = hot::Attempt::default();
+        let mut round = 0;
+        while let Some(value) = expanded_values.get(round) {
+            let value = value.clone();
+            round += 1;
             if shell.options().print_commands_and_arguments {
                 if let Some(unexpanded_values) = &self.values {
                     shell
@@ -1522,6 +1539,18 @@ impl Execute for ast::ForClauseCommand {
 
             if is_break || result.is_continue() {
                 break;
+            }
+            let rest = &expanded_values[round..];
+            match attempt.run(shell, params, &code, rest) {
+                Ok(0) => {}
+                Ok(done) => {
+                    round += done;
+                    crate::sys::tasks::let_others_run().await;
+                }
+                Err(ended) => {
+                    result = ended;
+                    break;
+                }
             }
         }
 
@@ -1702,7 +1731,12 @@ impl Execute for (WhileOrUntil, &ast::WhileOrUntilClauseCommand) {
         let mut condition_params = params.clone();
         condition_params.suppress_errexit = true;
 
-        let mut try_batch = is_while;
+        let code = hot::Loop {
+            until: !is_while,
+            test: hot::Test::List(test_condition),
+            body: &body.list,
+        };
+        let mut attempt = hot::Attempt::default();
         loop {
             let condition_result = run_list(test_condition, shell, &condition_params).await?;
 
@@ -1734,11 +1768,11 @@ impl Execute for (WhileOrUntil, &ast::WhileOrUntilClauseCommand) {
             if is_break || result.is_continue() {
                 break;
             }
-            crate::sys::tasks::let_others_run().await;
-            if try_batch {
-                try_batch = false;
-                let _ = crate::numeric_loop::batch(shell, params, test_condition, &body.list);
+            if let Err(ended) = attempt.run(shell, params, &code, &[]) {
+                result = ended;
+                break;
             }
+            crate::sys::tasks::let_others_run().await;
         }
 
         shell.set_last_exit_status(result.exit_code.into());
@@ -1782,6 +1816,15 @@ impl Execute for ast::ArithmeticForClauseCommand {
             return Ok(ExecutionResult::general_error());
         }
 
+        let code = hot::Loop {
+            until: false,
+            test: hot::Test::Arithmetic(
+                self.updater.as_ref().map(|part| part.value.as_str()),
+                self.condition.as_ref().map(|part| part.value.as_str()),
+            ),
+            body: &self.body.list,
+        };
+        let mut attempt = hot::Attempt::default();
         loop {
             if let Some(condition) = &self.condition {
                 // An empty condition (e.g., `for (( ; ; ))`) means "always true".
@@ -1810,6 +1853,10 @@ impl Execute for ast::ArithmeticForClauseCommand {
                 break;
             }
 
+            if let Err(ended) = attempt.run(shell, params, &code, &[]) {
+                result = ended;
+                break;
+            }
             crate::sys::tasks::let_others_run().await;
             if let Some(updater) = &self.updater
                 && arithmetic::eval_command(shell, params, updater)
@@ -1896,12 +1943,10 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     && (word.value == "[" || crate::literal::literal(word.value.as_bytes())) =>
             {
                 args.push(CommandArg::String(word.value.clone()));
-                command_takes_assignments = context.shell.builtins().get(&word.value).is_some_and(
-                    |r| {
-                        r.is_enabled()
-                            && r.declaration_role() == builtins::DeclarationRole::Utility
-                    },
-                );
+                command_takes_assignments =
+                    context.shell.builtins().get(&word.value).is_some_and(|r| {
+                        r.is_enabled() && r.declaration_role() == builtins::DeclarationRole::Utility
+                    });
                 None
             }
             other => other.cloned().map(CommandPrefixOrSuffixItem::Word),
@@ -1978,8 +2023,11 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
 
                         // The alias may have changed or removed the command name.
                         if let Some(CommandArg::String(name)) = args.first() {
-                            command_takes_assignments =
-                                context.shell.builtins().get(name.as_str()).is_some_and(|r| {
+                            command_takes_assignments = context
+                                .shell
+                                .builtins()
+                                .get(name.as_str())
+                                .is_some_and(|r| {
                                     r.is_enabled()
                                         && r.declaration_role()
                                             == builtins::DeclarationRole::Utility
