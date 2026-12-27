@@ -5,6 +5,7 @@ mod like;
 #[allow(dead_code, reason = "other tests need the rest")]
 mod support;
 
+use futures::{StreamExt as _, TryStreamExt as _, stream};
 use like::like_bash;
 use std::{fs::File, io, path::Path, process::Output};
 use support::{TempDir, finish, jbash, shell};
@@ -237,6 +238,14 @@ async fn read_leaves_the_rest_to_others() -> io::Result<()> {
 async fn a_script_on_standard_input_shares_it() -> io::Result<()> {
     let own = jbash(env!("CARGO_BIN_EXE_jbash"));
     let scripts: &[&str] = &[
+        // The tag of a here-document, without its quotes.
+        "cat <<$'E'\n$E one\n$E\necho DATA\nE\nread z; echo \"z=$z\"\nL1\n",
+        "cat <<$\"E\"\n$E one\n$E\necho DATA\nE\nread z; echo \"z=$z\"\nL1\n",
+        "cat <<a$'E'\n$E one\n$E\necho DATA\naE\nread z; echo \"z=$z\"\nL1\n",
+        "cat <<$'a b'\n$E one\n$E\necho DATA\na b\nread z; echo \"z=$z\"\nL1\n",
+        "cat <<$'E\\tF'\n$E one\n$E\necho DATA\nE\tF\nread z; echo \"z=$z\"\nL1\n",
+        "cat <<$'it\\'s'\n$E one\n$E\necho DATA\nit's\nread z; echo \"z=$z\"\nL1\n",
+        "cat <<\\$\"E x\"\n$E one\n$E\necho DATA\n$E x\nread z; echo \"z=$z\"\nL1\n",
         // Commands that end late, then one that reads a line which is not a command.
         "true && \\\necho hi\nread z; echo \"z=$z\"\nL1\necho next\n",
         "true || \\\necho hi\nread z; echo \"z=$z\"\nL1\necho next\n",
@@ -380,7 +389,8 @@ async fn a_script_on_standard_input_shares_it() -> io::Result<()> {
             io::Result::Ok(())
         }
     });
-    futures::future::try_join_all(checks).await?;
+    let mut checks = stream::iter(checks).buffer_unordered(8);
+    while checks.try_next().await?.is_some() {}
     Ok(())
 }
 

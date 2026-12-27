@@ -70,7 +70,8 @@ impl Open {
                 TokenizerError::UnterminatedDoubleQuote(_) => Self::Text("\""),
                 TokenizerError::UnterminatedBackquote(_) => Self::Text("`"),
                 TokenizerError::UnterminatedCommandSubstitution => Self::Text(")"),
-                TokenizerError::UnterminatedHereDocuments(tags, _) => {
+                // An escape in such quotes may be any character.
+                TokenizerError::UnterminatedHereDocuments(tags, _) if !tags.contains("$'") => {
                     Self::HereDocument(unquoted(&tags))
                 }
                 _ => Self::Unknown,
@@ -124,7 +125,7 @@ impl Open {
 }
 
 fn unquoted(text: &str) -> String {
-    text.replace(['\'', '"', '\\'], "")
+    text.replace(['\'', '"', '\\', '$'], "")
 }
 
 /// The lines of standard input. What was read too far from a file goes back.

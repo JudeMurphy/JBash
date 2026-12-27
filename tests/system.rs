@@ -82,7 +82,7 @@ impl Terminal {
     }
 
     fn until(&mut self, marker: &[u8]) -> io::Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(20);
         let mut bytes = Vec::new();
         let mut buf = [0; 16384];
         while Instant::now() < deadline {

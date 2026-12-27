@@ -1791,7 +1791,24 @@ pub fn unquote_str(s: &str) -> String {
                 }
                 result.extend(chars.next());
             }
-            (_, Some(q)) if c == q => quote = None,
+            // JBash: `$` stands for the quotes `$'...'`, where a backslash starts an escape.
+            ('\\', Some('$')) => result.extend(chars.next().map(|c| match c {
+                'a' => '\x07',
+                'b' => '\x08',
+                'e' | 'E' => '\x1b',
+                'f' => '\x0c',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'v' => '\x0b',
+                c => c,
+            })),
+            ('\'', Some('$')) => quote = None,
+            (_, Some(q)) if c == q && q != '$' => quote = None,
+            // JBash: in `$'...'` and `$"..."` the dollar sign belongs to the quotes. With it a
+            // here-document would end at the wrong line, and the text after that would run.
+            ('$', None) if chars.peek() == Some(&'"') => {}
+            ('$', None) if chars.next_if_eq(&'\'').is_some() => quote = Some('$'),
             ('\'' | '"', None) => quote = Some(c),
             _ => result.push(c),
         }
@@ -2725,5 +2742,10 @@ HERE2
         assert_eq!(unquote_str(r#""a b"#), "a b");
         assert_eq!(unquote_str(r#"$HOME'~'"$x""#), "$HOME~$x");
         assert_eq!(unquote_str(""), "");
+
+        // JBash: the dollar sign belongs to the quotes, but not after a backslash.
+        assert_eq!(unquote_str(r#"$'a'$"b"$c"#), "ab$c");
+        assert_eq!(unquote_str(r"\$'a'"), "$a");
+        assert_eq!(unquote_str(r"$'it\'s\ta$'b"), "it's\ta$b");
     }
 }
