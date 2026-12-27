@@ -164,10 +164,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         parse_result: Result<P, brush_parser::ParseError>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let mut result = self
-            .enter_script(call_type, source_info, args.map(Into::into))
-            .run_parsed_result(parse_result, source_info, params)
-            .await?;
+        let mut shell = self.enter_script(call_type, source_info, args.map(Into::into));
+        let mut result = match parse_result {
+            Err(err) if matches!(call_type, callstack::ScriptCallType::Source) => {
+                shell.failed_to_parse(err, source_info, params)
+            }
+            parsed => shell.run_parsed_result(parsed, source_info, params).await?,
+        };
+        drop(shell);
 
         // A `return` that ended the script has been used up at the script's boundary. All
         // other control flow is preserved.
@@ -194,9 +198,27 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         source_info: &crate::SourceInfo,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        let parse_result = self.parse_string(command);
-        self.run_parsed_result(parse_result, source_info, params)
-            .await
+        match self.parse_string(command) {
+            Err(err) if !self.options().posix_mode => {
+                Ok(self.failed_to_parse(err, source_info, params))
+            }
+            parsed => self.run_parsed_result(parsed, source_info, params).await,
+        }
+    }
+
+    /// JBash: reports a parse error in `eval`, a trap or a sourced file. As in Bash it's an
+    /// error of that command, and the script goes on.
+    fn failed_to_parse(
+        &mut self,
+        err: brush_parser::ParseError,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> ExecutionResult {
+        let err = error::Error::from(error::ErrorKind::ParseError(err, source_info.clone()));
+        let _ = self.display_error(&mut params.stderr(self), &err);
+        let result = err.into_result(self);
+        self.set_last_exit_status(result.exit_code.into());
+        result
     }
 
     /// Executes the given command, provided to a shell executable on the command
@@ -269,7 +291,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         Ok(result)
     }
 
-    pub(crate) async fn run_parsed_result<P: std::borrow::Borrow<brush_parser::ast::Program>>(
+    /// Runs what was parsed, and reports a parse error.
+    pub async fn run_parsed_result<P: std::borrow::Borrow<brush_parser::ast::Program>>(
         &mut self,
         parse_result: Result<P, brush_parser::ParseError>,
         source_info: &crate::SourceInfo,

@@ -510,3 +510,44 @@ async fn a_bad_substitution_is_an_error() -> io::Result<()> {
     ])
     .await
 }
+
+/// `eval ")"` ended the whole script, also before `||`. So did a trap and a sourced file that
+/// can't be parsed. The number is 1 in Bash 3.2 and 2 in 5.3.
+#[tokio::test]
+async fn a_syntax_error_in_eval_fails_only_its_command() -> io::Result<()> {
+    like_bash(&[
+        "eval \")\"; echo b $(($? > 0))",
+        "printf 'fi\\necho no\\n' >bad; . ./bad; echo b $(($? > 0))",
+        "eval \"if\"; echo b $(($? > 0))",
+        "set -e; eval \")\"; echo no",
+        "printf 'fi\\necho no\\n' >bad; set -e; . ./bad; echo no",
+        "set -e; eval \")\" || echo or; echo b",
+        "trap \")\" EXIT; echo a",
+        "trap \"echo x; )\" EXIT; exit 3",
+        "trap \")\" USR1; kill -USR1 $$; echo $?; kill -USR1 $$; echo n",
+        "f() { eval \")\"; echo f $(($? > 0)); }; f; echo b $(($? > 0))",
+        "f() { eval \"if\"; }; f; echo b $(($? > 0))",
+        "printf 'fi\\necho no\\n' >bad; . ./bad || echo or; echo b",
+        "x=$(eval \")\"; echo i); echo $x $(($? > 0))",
+        "(eval \")\"; echo i); echo $(($? > 0))",
+        "for i in 1 2; do eval \")\"; echo $i; done",
+        "if eval \")\"; then echo t; else echo e $(($? > 0)); fi",
+        "printf 'fi\\necho no\\n' >bad; x=$(. ./bad; echo $(($? > 0))); echo $x",
+        "eval \"\\\"abc\"; echo $(($? > 0))",
+        "eval \"f() {\"; echo $(($? > 0)); f; echo $(($? > 0))",
+        "trap \")\" ERR; false; echo b $(($? > 0))",
+        "eval \")\" >f; echo $(($? > 0)); command eval \")\"; echo $(($? > 0)); builtin eval \")\"; echo $(($? > 0))",
+        "eval \")\" & wait $!; echo $(($? > 0))",
+        "eval \")\" | cat; echo $((PIPESTATUS[0] > 0))",
+        "while eval \")\"; do echo no; done; echo $(($? > 0))",
+        "eval \")\"; eval \"echo ok\"; echo $(($? > 0))",
+        "eval \")\"; exit",
+        "eval \"echo a; exit 4; )\"; echo $(($? > 0))",
+        "f() { . ./bad; return 7; }; printf 'fi\\necho no\\n' >bad; f; echo $?",
+        "trap \"echo bye\" EXIT; eval \")\"; echo b",
+        "fi; echo no",
+        "echo a; x=$(echo a; )); echo no",
+        "set -o posix; eval \")\"; echo no",
+    ])
+    .await
+}

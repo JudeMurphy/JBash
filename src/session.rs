@@ -244,8 +244,9 @@ async fn script(shell: &mut Shell, code: Option<String>) -> crate::Result<(Value
     shell.open_files_mut().set_fd(2, stderr.open_file());
     let exiting = if let Some(code) = code {
         let params = shell.default_exec_params();
+        let parsed = shell.parse_string(code);
         let result = shell
-            .run_string(code, &SourceInfo::from("session"), &params)
+            .run_parsed_result(parsed, &SourceInfo::from("session"), &params)
             .await?;
         // Brush updates $? per executed command and parse failure. Its default
         // success result for an empty program must leave that status alone.
