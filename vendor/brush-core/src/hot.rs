@@ -2636,6 +2636,28 @@ impl State {
         index.map(Place::Index).map_err(|_| Leave::Undo)
     }
 
+    /// Leaves out a part of an expression. What `$x` puts in has to be a number there, too: with
+    /// an empty text the whole expression is a wrong one.
+    fn skip(&mut self, expr: &Expr) -> Result<(), Leave> {
+        match expr {
+            Expr::Number(_) | Expr::Variable(_) | Expr::Step(..) => Ok(()),
+            Expr::Text(..) | Expr::Element(_, _, Some(_)) => self.number(expr).map(drop),
+            Expr::Unary(_, a)
+            | Expr::Element(_, a, None)
+            | Expr::Set(_, _, a)
+            | Expr::StepElement(_, a, ..) => self.skip(a),
+            Expr::Binary(_, a, b) | Expr::SetElement(_, a, _, b) => {
+                self.skip(a)?;
+                self.skip(b)
+            }
+            Expr::Choose(a, b, c) => {
+                self.skip(a)?;
+                self.skip(b)?;
+                self.skip(c)
+            }
+        }
+    }
+
     fn number(&mut self, expr: &Expr) -> Result<i64, Leave> {
         Ok(match expr {
             Expr::Number(number) => *number,
@@ -2691,10 +2713,20 @@ impl State {
                 }
             }
             Expr::Binary(Op::LogicalAnd, left, right) => {
-                i64::from(self.number(left)? != 0 && self.number(right)? != 0)
+                if self.number(left)? != 0 {
+                    i64::from(self.number(right)? != 0)
+                } else {
+                    self.skip(right)?;
+                    0
+                }
             }
             Expr::Binary(Op::LogicalOr, left, right) => {
-                i64::from(self.number(left)? != 0 || self.number(right)? != 0)
+                if self.number(left)? == 0 {
+                    i64::from(self.number(right)? != 0)
+                } else {
+                    self.skip(right)?;
+                    1
+                }
             }
             Expr::Binary(op, left, right) => {
                 let left = self.number(left)?;
@@ -2703,8 +2735,10 @@ impl State {
             }
             Expr::Choose(test, yes, no) => {
                 if self.number(test)? != 0 {
+                    self.skip(no)?;
                     self.number(yes)?
                 } else {
+                    self.skip(yes)?;
                     self.number(no)?
                 }
             }

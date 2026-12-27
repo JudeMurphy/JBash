@@ -164,6 +164,8 @@ async fn loops_with_rounds_for_the_interpreter() -> io::Result<()> {
         "a=(1 2); set -- a; for i in {1..9}; do x=5; s=$((s + ${x}+$i)); y=$((${a[0]}[1])); done; echo $s $y",
         "read() { echo \"<$IFS>\"; }; for i in 1 2 3 4 5 6 7 8; do IFS=, read a; done",
         "set -e; for i in {1..9}; do [ $i = 1 ] && x=$i; done; echo $x yes; for i in {1..9}; do if [ $i -gt 0 ]; then { false && :; }; fi; done; echo yes; for i in {1..9}; do { false; }; done; echo no",
+        "for i in {1..9}; do ((7 ? 1 : $n)) || a=$a$?; ((1 || $n)) || b=$b$?; ((0 && $n)) || c=$c$?; e=; ((i > 0 ? 3 : 1 $e)) && d=$d$i; done; echo $a $b $c $d",
+        "a=(1 ''); for i in {1..9}; do ((1 || ${a[1]})) || b=$b$?; ((1 || $e+1)) && c=$c$i; ((5 + $e)) || d=$d$?; x=$(($e)); y=$((7$e)); done; echo $b $c $d $x $y",
         "trap 'n=$((n+1))' ERR; for i in {1..9}; do { [ $i = 3 ]; }; done; echo $n",
         "for i in {1..40}; do n=$((n+i)); m+=1; k=$k$q$i; done; echo $n $m $k",
         "set -u; for i in {1..40}; do x=1; [ $i = 30 ] && x=$q; done 2>/dev/null; echo no",
