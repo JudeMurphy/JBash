@@ -29,7 +29,7 @@ Send one JSON object at a time, up to 64 KiB including the final newline. Supply
 
 - Use `{"id":1,"script":"pwd"}` for complete trusted shell programs. Directory, functions, variables, options and status persist. Never interpolate untrusted data into scripts.
 - Use `{"id":2,"plan":[{"argv":["/bin/test","-f","README.md"]},{"argv":["/usr/bin/head","-n","2","README.md"],"after":[0]}]}` for approved absolute argv jobs. Omit dependencies only for independent work. Check each result and `blocked_by`. Limit concurrency with `--jobs 1` on a busy host.
-- Use `{"id":3,"reads":[["understand","src","run"]]}` for advisory source context only when the host already configured a trusted absolute `--jcore` library at launch. Return to the original directory first. Check source locations and individual statuses.
+- Use `{"id":3,"reads":[["understand","src","run"]]}` for advisory source context only when the host already configured a trusted absolute `--jcore` library at launch. Return to the original directory first. JCore skips private paths and rejects direct reads inside them. Check source locations and individual statuses.
 
 Inspect `status`, `pipeline`, raw stderr and diagnostic hints. Each script or job retains up to 128 KiB per stream. Decode base64 when present and check truncation flags. Plans and reads preserve the previous script's `$?`. End on `exit:true`. After a disconnect verify effects before retrying. Use standalone execution for stdin, full output, background jobs and `exec`.
 

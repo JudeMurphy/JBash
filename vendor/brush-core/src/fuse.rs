@@ -285,6 +285,9 @@ async fn place(
 }
 
 fn regular(path: &Path) -> Option<fs::File> {
+    if jutils_reads::private_path(path.as_os_str().as_bytes()) {
+        return None;
+    }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
@@ -912,6 +915,9 @@ impl Walk<'_> {
 
     // Use descriptor-relative opens so a directory replaced by a symlink is never followed.
     fn directory(&mut self, parent: i32, entry: &CStr, depth: usize) -> Option<()> {
+        if jutils_reads::private_path(entry.to_bytes()) {
+            return None;
+        }
         let flags = libc::O_RDONLY
             | libc::O_DIRECTORY
             | libc::O_CLOEXEC

@@ -387,12 +387,15 @@ async fn jcore_native_reads_follow_edits_and_enforce_root() {
         "#[test] fn smoke() { example(); }\n",
     )
     .unwrap();
+    fs::create_dir(home.path().join("src/KeYs")).unwrap();
+    fs::write(home.path().join("src/KeYs/a"), "hidden").unwrap();
     let input = r#"{"id":0,"reads":[["head","-n","1","file"]]}
 {"id":1,"script":"echo changed >file; cd src"}
 {"id":2,"reads":[["head","-n","1","file"]]}
 {"id":3,"script":"cd .."}
 {"id":4,"reads":[["head","-n","1","file"]]}
 {"id":5,"reads":[["understand","src","example"]]}
+{"id":6,"reads":[["index","lines","src","hidden"],["cat","src/KeYs/a"]]}
 "#;
     let data = rows(
         run(
@@ -408,6 +411,8 @@ async fn jcore_native_reads_follow_edits_and_enforce_root() {
     assert_eq!(data[0]["results"][0]["out"], "first\n");
     assert_eq!(data[2]["status"], 2);
     assert_eq!(data[4]["results"][0]["out"], "changed\n");
+    assert_eq!(data[6]["results"][0]["status"], 1);
+    assert_eq!(data[6]["results"][1]["status"], 2);
     let context = &data[5]["results"][0]["context"];
     assert_eq!(context["definitions"][0]["path"], "src/lib.rs");
     assert_eq!(context["advisory"], true);

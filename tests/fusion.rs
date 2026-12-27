@@ -388,6 +388,23 @@ async fn locale_fallback_keeps_native_stages() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn private_inputs_use_the_requested_programs() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::create_dir_all(home.join("src/KeYs"))?;
+    fs::write(home.join("src/KeYs/a.rs"), b"fn a\n")?;
+    for command in [
+        "find src -name '*.rs' | wc -l",
+        "cat src/KeYs/a.rs | wc -l",
+        "cat < src/KeYs/a.rs | wc -l",
+    ] {
+        assert!(forked(home, command, true).await?, "{command}");
+        compare(home, command, true).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn bounded_fusion_avoids_children() -> io::Result<()> {
     let tmp = TempDir::new()?;
     let home = tmp.path();

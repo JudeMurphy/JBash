@@ -135,7 +135,7 @@ The [JBash skill](../.agents/skills/jbash/SKILL.md) helps agents choose a runner
 | Run an approved script or pipeline | Use `jbash -c` for one command or [a private session](#keep-an-agent-shell-open) to retain state and schedule dependent jobs. |
 | Stream background jobs or show a terminal | Use [JTerm](https://github.com/JudeMurphy/JTerm/blob/main/docs/guide.md#agent-skill). |
 
-JUtils MCP is read-only. Shell execution needs separate approval. A host already running JBash can opt into [in-process reads](session.md#in-process-jutils-reads) with a trusted `--jcore` library. [Map suggested tests to approved commands](session.md#choose-a-focused-test-with-a-trusted-runner) before running full verification.
+JUtils MCP is read-only. Shell execution needs separate approval. A host already running JBash can opt into [in-process reads](session.md#in-process-jutils-reads) with a trusted `--jcore` library. JCore skips private path components during project searches and rejects direct reads inside them. This applies to `reads` requests. Shell scripts retain their normal permissions. [Map suggested tests to approved commands](session.md#choose-a-focused-test-with-a-trusted-runner) before running full verification.
 
 Codex and [Claude Code](https://code.claude.com/docs/en/skills) share the same instructions in this checkout. Both can select the skill automatically. To request it explicitly, use `$jbash` in Codex or type the following in Claude Code.
 
