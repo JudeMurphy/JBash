@@ -24,7 +24,7 @@ Six cases check direct string expansion, nested quoting, missing variables, arra
 
 The expansion follow-up adds 18 fixed cases. They cover overlapping delimiters, empty and multiline fields, quoted stars, anchors, arrays, case-insensitive replacement, CRLF, nested file names and large file and pipe reads. A missing file in `v=$(<missing)` now sets status 1 and clears the value. Both continuation and `set -e` are tested with diagnostics redirected. Diagnostic text still differs. Every generated input now also exercises all four colon trims and a two-character replacement.
 
-Two separate probes confirmed existing differences from GNU Bash 5.3. With `v=abc`, `"${v//b/[&]}"` yields `a[&]c` in JBash and `a[b]c` in Bash. The `patsub_replacement` option has no effect here. Reading a directory with `v=$(<.)` aborts the JBash command with an error on this Mac. GNU Bash returned an empty value and status zero.
+In `${v//b/[&]}` an unquoted `&` is the text that was found, as in GNU Bash 5.3, unless `patsub_replacement` is off. Two rare forms differ: `${v/?*(/)}`, where Bash ends the pattern at the `/` in the brackets, and `${#/}`, an error in Bash. Reading a directory with `v=$(<.)` aborts the JBash command with an error on this Mac. GNU Bash returned an empty value and status zero.
 
 The string tests cover repeated references to the same variable, inherited and automatically exported variables, local scope, command-local assignments, arrays, integers, case conversion, unset defaults, escapes and command substitution. The generated tests also append a copy of the same input and use a quoted substring in `[[ ]]`. Fixed cases check empty values, overlapping prefix and suffix patterns and the difference between quoted and unquoted patterns.
 

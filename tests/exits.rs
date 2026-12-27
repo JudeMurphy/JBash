@@ -1051,3 +1051,20 @@ async fn a_binary_file_is_no_script() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// `${x////_}` put the text between all letters, without an error, so a file name made from a
+/// path was wrong. `&` in the text stood for itself. The answers are those of Bash 5.3.
+#[tokio::test]
+async fn replaces_as_bash_does() -> io::Result<()> {
+    let home = TempDir::new()?;
+    let script = include_str!("support/replace.sh");
+    let mut command = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), home.path());
+    let output = finish(command.args(["-c", script]).spawn()?, 20).await?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let expected = include_str!("support/replace.out");
+    for (ours, bash) in text.lines().zip(expected.lines()) {
+        assert_eq!(ours, bash);
+    }
+    assert_eq!(text, expected);
+    Ok(())
+}

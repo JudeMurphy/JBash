@@ -132,6 +132,14 @@ impl Pattern {
         }
     }
 
+    /// JBash: takes off a `#` or `%` that an unquoted expansion put at the start.
+    pub(crate) fn take_anchor(&mut self) -> Option<char> {
+        match self.pieces.iter_mut().find(|p| !p.as_str().is_empty())? {
+            PatternPiece::Pattern(s) if s.starts_with(['#', '%']) => Some(s.remove(0)),
+            _ => None,
+        }
+    }
+
     // A single unquoted star next to plain text reduces to one delimiter search.
     fn star_delimiter(&self, leading_star: bool) -> Option<&str> {
         if self.case_insensitive || !self.multiline {
