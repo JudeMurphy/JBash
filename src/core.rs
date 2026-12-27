@@ -77,6 +77,31 @@ fn installed_path(home: &Path, uid: libc::uid_t) -> Option<PathBuf> {
     Some(file)
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn preflight(mut check: impl FnMut() -> bool) -> bool {
+    // Concurrent first loads can transiently fail on macOS. Keep the same pinned descriptor.
+    (0..3).any(|attempt| {
+        if attempt != 0 {
+            std::thread::yield_now();
+        }
+        check()
+    })
+}
+
+#[test]
+fn concurrent_cold_start_requires_a_successful_preflight() {
+    for (checks, allowed, calls) in [
+        ([true, false, false], true, 1),
+        ([false, true, false], true, 2),
+        ([false, false, true], true, 3),
+        ([false, false, false], false, 3),
+    ] {
+        let mut attempts = checks.into_iter();
+        assert_eq!(preflight(|| attempts.next().unwrap()), allowed);
+        assert_eq!(attempts.len(), 3 - calls);
+    }
+}
+
 impl Core {
     /// Loading a library executes native code. Only the host names one at startup.
     pub fn discover(chosen: Option<&Path>) -> io::Result<Option<Self>> {
@@ -149,7 +174,7 @@ impl Core {
             let fd = CString::new(format!("/dev/fd/{}", file.as_raw_fd()))?;
             // SAFETY: the descriptor stays open through dlopen. Preflight
             // checks the platform and dependencies without calling initializers.
-            if !unsafe { dlopen_preflight(fd.as_ptr()) } {
+            if !preflight(|| unsafe { dlopen_preflight(fd.as_ptr()) }) {
                 return Err(io::Error::other("expected a loadable native JCore library"));
             }
             (file, fd, libc::RTLD_FIRST)
