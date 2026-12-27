@@ -1202,13 +1202,18 @@ pub(crate) async fn invoke_shell_function(
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
+    let replaced = context.params.give_files(&mut shell);
+    shell.count_lent_files(&replaced, true);
     let result = body.execute(&mut shell, &context.params).await;
 
     // Leave the function: pop its frame and its local variables.
     drop(shell);
 
     // Get the actual execution result from the body of the function.
-    let result = result.map_err(|err| leave_function(context.shell, &context.params, err))?;
+    let result = result.map_err(|err| leave_function(context.shell, &context.params, err));
+    context.shell.count_lent_files(&replaced, false);
+    context.shell.open_files_mut().give_back(replaced);
+    let result = result?;
     Ok(end_function(result)?.into())
 }
 
@@ -1338,6 +1343,7 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     // that thread must stay free to deliver readiness to the reader below.
     #[cfg(target_os = "macos")]
     let _waiting = sys::tasks::wait_for_next();
+    params.give_files(&mut subshell);
     let cmd_join_handle = shell
         .task_spawner()
         .spawn_blocking(async move {

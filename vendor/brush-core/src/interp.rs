@@ -170,6 +170,16 @@ impl ExecutionParameters {
         self.open_files.set_fd(fd, file);
     }
 
+    /// JBash: makes the files of a command those of the shell that runs it, so that `exec` in it
+    /// changes them. Returns what they replace, for when the shell goes on after the command.
+    pub(crate) fn give_files(
+        &mut self,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+    ) -> openfiles::Replaced {
+        let files = std::mem::take(&mut self.open_files);
+        shell.open_files_mut().take_over(files)
+    }
+
     /// Iterates over all open file descriptors in this context.
     ///
     /// # Arguments
@@ -382,8 +392,9 @@ async fn run_pipeline(
 fn spawn_compound_in_subshell<SE: extensions::ShellExtensions>(
     mut shell: Shell<SE>,
     compound: ast::CompoundCommand,
-    params: ExecutionParameters,
+    mut params: ExecutionParameters,
 ) -> impl Future<Output = tasks::TaskHandle<Result<ExecutionResult, error::Error>>> + use<SE> {
+    params.give_files(&mut shell);
     let spawner = shell.task_spawner().clone();
     spawner.spawn_blocking(async move {
         let result = compound.execute(&mut shell, &params).await;
@@ -549,8 +560,10 @@ async fn run_background(
         for redirect in redirects.iter().flat_map(|redirects| &redirects.0) {
             setup_redirect(shell, params, redirect).await?;
         }
+        params.give_files(shell);
         return sub.list.execute(shell, params).await;
     }
+    params.give_files(shell);
     list.execute(shell, params).await
 }
 
@@ -587,38 +600,6 @@ fn take_redirects(list: &mut ast::AndOrList) -> Vec<ast::IoRedirect> {
     }
 }
 
-/// JBash: makes the shell's standard files those of the process.
-#[cfg(target_os = "macos")]
-fn settle(
-    shell: &mut Shell<impl extensions::ShellExtensions>,
-    params: &mut ExecutionParameters,
-) -> Result<(), error::Error> {
-    let mut files = vec![];
-    for fd in 0..=2 {
-        let file = params.try_fd(shell, fd);
-        files.push(file.map(OpenFile::try_clone_to_owned).transpose()?);
-    }
-    for (fd, file) in (0..).zip(files) {
-        let Some(file) = file else {
-            sys::unix::fork::set_standard(&openfiles::null()?.try_clone_to_owned()?, fd)?;
-            params.open_files.remove_fd(fd);
-            shell.open_files_mut().remove_fd(fd);
-            continue;
-        };
-        sys::unix::fork::set_standard(&file, fd)?;
-        let file: OpenFile = match fd {
-            // Rust's own may have read ahead in the old process.
-            OpenFiles::STDIN_FD => std::fs::File::from(file).into(),
-            OpenFiles::STDERR_FD => std::io::stderr().into(),
-            _ if ExecutionParameters::inherited_stdout_writable() => std::io::stdout().into(),
-            _ => std::fs::File::from(file).into(),
-        };
-        params.set_fd(fd, file.clone());
-        shell.open_files_mut().set_fd(fd, file);
-    }
-    Ok(())
-}
-
 /// JBash: runs a list in a process of its own. Returns `None` if there can't be one.
 #[cfg(target_os = "macos")]
 fn start_process<SE: extensions::ShellExtensions>(
@@ -648,7 +629,8 @@ fn start_process<SE: extensions::ShellExtensions>(
                     for redirect in take_redirects(&mut list) {
                         setup_redirect(&mut shell, &mut params, &redirect).await?;
                     }
-                    settle(&mut shell, &mut params)?;
+                    params.give_files(&mut shell);
+                    shell.open_files_mut().settle()?;
                     let depth = shell.call_stack().function_call_depth();
                     *shell.last_mut() = Some(background::Last::new(None, &list, depth));
                     run_background(&list, &mut shell, &mut params).await
@@ -1203,7 +1185,12 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                         Ok(ExecutionSpawnResult::StartedTask(task.await))
                     }
                     commands::ShellForCommand::ParentShell(shell) => {
-                        Ok(compound.execute(shell, &params).await?.into())
+                        let replaced = params.give_files(shell);
+                        shell.count_lent_files(&replaced, true);
+                        let result = compound.execute(shell, &params).await;
+                        shell.count_lent_files(&replaced, false);
+                        shell.open_files_mut().give_back(replaced);
+                        Ok(result?.into())
                     }
                 }
             }
@@ -1270,11 +1257,13 @@ impl Execute for ast::CompoundCommand {
                 // Clone off a new subshell, and run the body of the subshell there.
                 // TODO(source-info): Do we need to reset the line number?
                 let mut subshell = shell.clone();
+                let mut params = params.clone();
+                params.give_files(&mut subshell);
 
                 // Handle errors within the subshell context to prevent fatal errors
                 // from propagating to the parent shell.
-                let result = list.execute(&mut subshell, params).await;
-                Ok(subshell.leave_subshell(result, params).await)
+                let result = list.execute(&mut subshell, &params).await;
+                Ok(subshell.leave_subshell(result, &params).await)
             }
             Self::CaseClause(c) => c.execute(shell, params).await,
             Self::IfClause(i) => i.execute(shell, params).await,
@@ -2753,6 +2742,7 @@ fn setup_process_substitution(
         },
         additional: vec![],
     };
+    child_params.give_files(&mut subshell);
     let running = background::start(format!("{kind}{subshell_cmd}"));
     shell.task_spawner().spawn_apart(async move {
         let depth = subshell.call_stack().function_call_depth();
