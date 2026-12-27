@@ -2698,7 +2698,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         let index_to_use = if for_set_associative_array {
             self.expand_own_word_to_str(index, context).await?
         } else {
-            arithmetic::expand_and_eval(self.shell, self.params, index, false)
+            arithmetic::eval_subscript(self.shell, self.params, index)
                 .await?
                 .to_string()
         };

@@ -187,8 +187,8 @@ fn fail_alone(
         err,
         EvalError::FailedToExpandExpression(_) | EvalError::ExpandingUnsetVariable(_)
     );
-    let err = err.into();
-    if expansion {
+    let err = crate::Error::from(err);
+    if expansion || err.is_readonly() && shell.options().exit_on_nonzero_command_exit {
         return Err(err);
     }
     let _ = shell.display_error(&mut params.stderr(shell), &err);
@@ -213,6 +213,24 @@ pub(crate) async fn integer_value(
     } else {
         Ok(value)
     }
+}
+
+/// Evaluates a subscript. An invalid one ends a whole `-c` string, but only the current command
+/// elsewhere.
+pub(crate) async fn eval_subscript(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    subscript: &str,
+) -> Result<i64, crate::Error> {
+    let result = expand_and_eval(shell, params, subscript, false).await;
+    result.map_err(|err| {
+        let err = crate::Error::from(err);
+        if shell.options().command_string_mode {
+            err.into_fatal()
+        } else {
+            err
+        }
+    })
 }
 
 /// Evaluates an already expanded value assigned with the integer attribute. As in bash, an

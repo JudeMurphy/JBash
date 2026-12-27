@@ -872,6 +872,17 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     let mark_errors_fatal = builtin.is_special() && context.shell.options().posix_mode;
     let broken_pipe = broken_pipe(context.shell);
 
+    // `export` reports this itself. As in `to_control_flow`, it ends a shell with `set -e`.
+    let ends = context.command_name == "export"
+        && context.shell.options().exit_on_nonzero_command_exit
+        && !context.shell.options().interactive
+        && args.iter().any(|arg| {
+            matches!(arg, CommandArg::Assignment(assignment) if is_readonly(
+                context.shell,
+                assigned_name(assignment),
+                env::EnvironmentLookup::Anywhere,
+            ))
+        });
     let (args, refused) = refuse_readonly(&context, args)?;
     if refused && args.len() == 1 + options(&args).count() {
         return Ok(ExecutionResult::general_error());
@@ -883,7 +894,12 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     };
     match result {
         Ok(result) if refused && result.is_success() => Ok(ExecutionResult::general_error()),
-        Ok(result) => Ok(result),
+        Ok(mut result) => {
+            if ends && !result.is_success() {
+                result.next_control_flow = crate::ExecutionControlFlow::ExitShell;
+            }
+            Ok(result)
+        }
         Err(e) => {
             // Broken pipe errors should silently return the appropriate exit code
             if let Some(io_err) = e.as_io_error() {

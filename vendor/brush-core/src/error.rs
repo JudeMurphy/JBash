@@ -348,11 +348,20 @@ pub trait BuiltinError: std::error::Error + ConvertibleToExitCode + Send + Sync 
     fn as_io_error(&self) -> Option<&std::io::Error> {
         None
     }
+
+    /// JBash: returns whether an assignment to a read-only variable failed.
+    fn is_readonly(&self) -> bool {
+        false
+    }
 }
 
 impl BuiltinError for Error {
     fn as_io_error(&self) -> Option<&std::io::Error> {
         self.as_io_error()
+    }
+
+    fn is_readonly(&self) -> bool {
+        self.is_readonly()
     }
 }
 
@@ -451,7 +460,26 @@ impl Error {
 
     /// JBash: returns whether an assignment to a read-only variable failed.
     pub(crate) fn is_readonly(&self) -> bool {
-        matches!(*self.kind, ErrorKind::ReadonlyVariable)
+        match &*self.kind {
+            ErrorKind::ReadonlyVariable
+            | ErrorKind::EvalError(EvalError::FailedToUpdateEnvironment) => true,
+            // To these it's an error like any other.
+            ErrorKind::BuiltinError(_, name)
+                if matches!(
+                    name.as_str(),
+                    "declare" | "typeset" | "local" | "readonly" | "unset"
+                ) =>
+            {
+                false
+            }
+            ErrorKind::BuiltinError(inner, _) => inner.is_readonly(),
+            _ => false,
+        }
+    }
+
+    /// JBash: returns whether an expansion such as `${x!}` was refused.
+    pub(crate) fn is_bad_substitution(&self) -> bool {
+        matches!(*self.kind, ErrorKind::BadSubstitution(_))
     }
 
     /// JBash: returns whether this is an error in `$(( ))`.
@@ -493,7 +521,10 @@ impl Error {
         &self,
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> results::ExecutionControlFlow {
-        if self.is_fatal() && !shell.options().interactive {
+        let options = shell.options();
+        // With `set -e` a refused assignment ends the shell wherever it is, also before `||`.
+        let ends = self.is_readonly() && options.exit_on_nonzero_command_exit;
+        if (self.is_fatal() || ends) && !options.interactive {
             results::ExecutionControlFlow::ExitShell
         } else {
             results::ExecutionControlFlow::Normal

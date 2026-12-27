@@ -317,6 +317,61 @@ async fn an_error_leaves_all_functions() -> io::Result<()> {
     .await
 }
 
+/// After `echo ${x!}` or a refused `r=2 true` a script with `set -e` went on and ended with 0.
+#[tokio::test]
+async fn errors_end_a_script_with_errexit() -> io::Result<()> {
+    let codes = [
+        "echo ${x!}",
+        "echo ${x!} || echo or",
+        "f() { echo ${x!}; }; f",
+        "(echo ${x!}); echo no",
+        "echo ${x?gone}",
+        "set -u; echo $x",
+        "f() { echo ${x?gone}; }; f",
+        "r=2 || echo or",
+        "r=2 true",
+        "r=2 true || echo or",
+        "r=2 /usr/bin/true",
+        "until export r=4; do echo u; break; done",
+        "export r=4 || echo or",
+        "read r <<<z || echo or",
+        "printf -v r z || echo or",
+        "getopts a r -a || echo or",
+        "let r=4 || echo or",
+        "((r=4)) || echo or",
+        "! for r in 1; do echo in; done",
+        "for r in 1; do echo in; done || echo or",
+        // These go on.
+        "until eval 'r=9'; do echo u; break; done",
+        "declare r=4 || echo or",
+        "unset r || echo or",
+        "f() { local r=4 || echo or; }; f",
+        "set -u; for ((i=0; i<2; i+=1/0)); do echo in; done",
+        "for ((i=1/0; i<2; i++)); do echo in; done",
+        "if ((1/0)); then echo t; else echo f; fi",
+        "eval 'echo $((1/0))' || echo or",
+    ];
+    let codes = codes.map(|code| format!("set -e; readonly r=1; {code}\necho last $?"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// `echo ${a[1/0]}` in a `-c` string let the next line run, which ended with 0.
+#[tokio::test]
+async fn an_invalid_subscript_ends_a_command_string() -> io::Result<()> {
+    let codes = [
+        "echo ${a[1/0]}",
+        "echo ${a[1/0]} || echo or",
+        "a[1/0]=2; echo no",
+        "f() { a[1/0]=2; }; f",
+        "(a[1/0]=2; echo no); echo $?",
+        "x=$(echo ${a[1/0]}; echo no); echo $? $x",
+        "trap 'echo bye $?' EXIT; echo ${a[1/0]}",
+        "echo 'a[1/0]=2; echo no\necho next' >s; \"$BASH\" s",
+    ];
+    let codes = codes.map(|code| format!("{code}\necho last $?"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
 /// `((1/0)) || echo wrong` ended the script.
 #[tokio::test]
 async fn a_wrong_expression_fails_only_its_command() -> io::Result<()> {

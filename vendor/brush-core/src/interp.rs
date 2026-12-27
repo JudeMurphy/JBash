@@ -242,11 +242,21 @@ impl Execute for ast::Program {
                     // Display the error and convert to an execution result.
                     let _ = shell.display_error(&mut params.stderr(shell), &err);
                     let (err_unset, err_readonly) = (err.is_unset(), err.is_readonly());
+                    let ends = err_readonly || err.is_bad_substitution();
+                    let fatal = err.is_fatal();
+                    let options = shell.options();
                     result = err.into_result(shell);
-                    if err_unset && shell.options().command_string_mode && !shell.is_subshell() {
+                    if err_unset
+                        && options.command_string_mode
+                        && !options.exit_on_nonzero_command_exit
+                        && !shell.is_subshell()
+                    {
                         result.exit_code = ExecutionExitCode::NotFound;
                     }
-                    if err_readonly && !shell.options().interactive {
+                    if params.suppress_errexit && !fatal {
+                        // As in `eval … || …`, whose status this is.
+                        result.next_control_flow = crate::ExecutionControlFlow::Normal;
+                    } else if ends && !options.interactive {
                         shell.apply_errexit_if_enabled(&mut result);
                     }
                 }
@@ -352,7 +362,10 @@ async fn run_pipeline(
         shell.set_current_cmd(command);
         let result = compound.execute(shell, params).await?;
         if quick::settles(shell, &result) {
-            return Ok(quick::settle(shell, params.suppress_errexit, result));
+            // What failed in the body has ended the shell by now, and a wrong expression doesn't.
+            let suppress = params.suppress_errexit
+                || matches!(compound, ast::CompoundCommand::ArithmeticForClause(_));
+            return Ok(quick::settle(shell, suppress, result));
         }
         let results = std::iter::once(ExecutionSpawnResult::Completed(result));
         return Box::pin(finish_pipeline(pipeline, results, None, shell, params)).await;
@@ -1422,7 +1435,7 @@ impl Execute for ast::ForClauseCommand {
                     return Err(err);
                 }
                 let _ = shell.display_error(&mut params.stderr(shell), &err);
-                result = ExecutionResult::general_error();
+                result = err.into_result(shell);
                 break;
             }
 
@@ -2256,7 +2269,7 @@ async fn apply_assignment(
 
         if will_be_indexed_array {
             array_index = Some(
-                arithmetic::expand_and_eval(shell, params, idx.as_str(), false)
+                arithmetic::eval_subscript(shell, params, idx.as_str())
                     .await?
                     .to_string(),
             );
@@ -2275,6 +2288,9 @@ async fn apply_assignment(
             .is_some_and(|(_, var)| var.is_readonly())
     {
         let err = error::Error::from(error::ErrorKind::ReadonlyVariable);
+        if shell.options().exit_on_nonzero_command_exit {
+            return Err(err);
+        }
         let _ = shell.display_error(&mut params.stderr(shell), &err);
         return Ok(());
     }
