@@ -696,6 +696,62 @@ pub(crate) fn needs_process(list: &ast::CompoundList) -> bool {
         })
 }
 
+/// JBash: the same for a part of a pipeline.
+#[cfg(target_os = "macos")]
+fn stage_needs_process(
+    command: &ast::Command,
+    shell: &Shell<impl extensions::ShellExtensions>,
+) -> bool {
+    match command {
+        // A program is a process anyway.
+        ast::Command::Simple(command) => {
+            crate::shell::names_processes()
+                && command.word_or_name.as_ref().is_some_and(|name| {
+                    shell.builtins().get(&name.value).is_some()
+                        || shell.funcs().get(&name.value).is_some()
+                })
+        }
+        ast::Command::Compound(ast::CompoundCommand::Subshell(command), _) => {
+            needs_process(&command.list)
+        }
+        ast::Command::Compound(ast::CompoundCommand::BraceGroup(command), _) => {
+            needs_process(&command.list)
+        }
+        ast::Command::Compound(..) => crate::shell::names_processes(),
+        ast::Command::Function(_) => false,
+    }
+}
+
+/// JBash: starts a process for a command in a subshell. Returns the subshell if there can't be one.
+#[cfg(target_os = "macos")]
+fn start_subshell<SE: extensions::ShellExtensions>(
+    command: ast::Command,
+    mut subshell: Shell<SE>,
+    params: ExecutionParameters,
+) -> Result<crate::processes::ChildProcess, Box<(Shell<SE>, ExecutionParameters)>> {
+    if subshell.options().interactive || !sys::unix::fork::is_possible() {
+        return Err(Box::new((subshell, params)));
+    }
+    let list = ast::AndOrList {
+        first: ast::Pipeline {
+            timed: None,
+            bang: false,
+            seq: vec![command],
+        },
+        additional: vec![],
+    };
+    let fuses = std::mem::replace(&mut subshell.options_mut().fuse_pipelines, false);
+    let mut job = Some((list, subshell, params));
+    if let Some(child) = start_process(&mut job, false) {
+        return Ok(child);
+    }
+    let Some((_, mut subshell, params)) = job else {
+        unreachable!("only a new process takes it");
+    };
+    subshell.options_mut().fuse_pipelines = fuses;
+    Err(Box::new((subshell, params)))
+}
+
 /// JBash: runs the commands of a subshell and ends it. It gets a process of its own if it needs
 /// one and there can be one.
 pub(crate) async fn run_subshell<SE: extensions::ShellExtensions>(
@@ -704,35 +760,22 @@ pub(crate) async fn run_subshell<SE: extensions::ShellExtensions>(
     mut params: ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
     #[cfg(target_os = "macos")]
-    if !subshell.options().interactive && needs_process(list) && sys::unix::fork::is_possible() {
+    if needs_process(list) {
         let command = ast::CompoundCommand::Subshell(ast::SubshellCommand {
             list: list.clone(),
             loc: brush_parser::SourceSpan::default(),
         });
-        let list = ast::AndOrList {
-            first: ast::Pipeline {
-                timed: None,
-                bang: false,
-                seq: vec![ast::Command::Compound(command, None)],
-            },
-            additional: vec![],
-        };
-        let fuses = std::mem::replace(&mut subshell.options_mut().fuse_pipelines, false);
-        let mut job = Some((list, subshell, params));
-        if let Some(mut child) = start_process(&mut job, false) {
-            loop {
+        let command = ast::Command::Compound(command, None);
+        match start_subshell(command, subshell, params) {
+            Ok(mut child) => loop {
                 if let crate::processes::ProcessWaitResult::Completed(result) =
                     child.wait().await?
                 {
                     return Ok(result);
                 }
-            }
+            },
+            Err(back) => (subshell, params) = *back,
         }
-        let Some(job) = job else {
-            unreachable!("only a new process takes it");
-        };
-        (_, subshell, params) = job;
-        subshell.options_mut().fuse_pipelines = fuses;
     }
     // Handle errors within the subshell context to prevent fatal errors
     // from propagating to the parent shell.
@@ -1261,6 +1304,26 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
 
         // Updates the shell with information about the currently executing command.
         pipeline_context.shell.set_current_cmd(self);
+
+        #[cfg(target_os = "macos")]
+        {
+            pipeline_context.shell = match pipeline_context.shell {
+                commands::ShellForCommand::OwnedShell { target, parent }
+                    if stage_needs_process(self, &target) =>
+                {
+                    match start_subshell(self.clone(), *target, params) {
+                        Ok(child) => return Ok(ExecutionSpawnResult::StartedProcess(child)),
+                        Err(back) => {
+                            let target;
+                            (target, params) = *back;
+                            let target = Box::new(target);
+                            commands::ShellForCommand::OwnedShell { target, parent }
+                        }
+                    }
+                }
+                shell => shell,
+            };
+        }
 
         match self {
             Self::Simple(simple) => simple.execute_in_pipeline(pipeline_context, params).await,
