@@ -28,15 +28,15 @@ impl InputBackend for Script {
 fn next_command(shell: &ShellRef<impl ShellExtensions>) -> io::Result<ReadResult> {
     let mut lines = Lines::new()?;
     let mut text = String::new();
-    let mut open = Open::Any;
-    let mut parsed = 0;
+    let mut open = Open::Unknown;
+    let mut joined = false;
     while let Some(line) = lines.next()? {
         text.push_str(&line);
         // To parse all of it again after every line takes minutes for a long command.
-        if !open.may_end(&line) && text.len() < 2 * parsed {
+        let join = std::mem::replace(&mut joined, line.ends_with("\\\n"));
+        if !join && !joined && !open.may_end(&line) {
             continue;
         }
-        parsed = text.len();
         // Nobody else has the shell between two commands.
         let Some(next) = shell.try_lock().ok().and_then(|s| Open::of(&s, &text)) else {
             break;
@@ -51,10 +51,12 @@ fn next_command(shell: &ShellRef<impl ShellExtensions>) -> io::Result<ReadResult
     })
 }
 
-/// What a line must have so that a command that is not complete can end with it.
+/// What a command that is not complete surely still needs. A command that ends unnoticed
+/// would swallow the next lines, which may be data and not commands.
 enum Open {
-    Any,
-    One(&'static [&'static str]),
+    Unknown,
+    Text(&'static str),
+    Word(&'static str),
     /// One of the tags in the text, each between backquotes.
     HereDocument(String),
 }
@@ -64,65 +66,61 @@ impl Open {
         Some(match shell.parse_string(text) {
             Err(ParseError::Tokenizing { inner, .. }) if inner.is_incomplete() => match inner {
                 TokenizerError::UnterminatedSingleQuote(_)
-                | TokenizerError::UnterminatedAnsiCQuote(_) => Self::One(&["'"]),
-                TokenizerError::UnterminatedDoubleQuote(_) => Self::One(&["\""]),
-                TokenizerError::UnterminatedBackquote(_) => Self::One(&["`"]),
-                TokenizerError::UnterminatedVariable => Self::One(&["}"]),
-                TokenizerError::UnterminatedCommandSubstitution
-                | TokenizerError::UnterminatedExtendedGlob(_) => Self::One(&[")"]),
+                | TokenizerError::UnterminatedAnsiCQuote(_) => Self::Text("'"),
+                TokenizerError::UnterminatedDoubleQuote(_) => Self::Text("\""),
+                TokenizerError::UnterminatedBackquote(_) => Self::Text("`"),
+                TokenizerError::UnterminatedCommandSubstitution => Self::Text(")"),
                 TokenizerError::UnterminatedHereDocuments(tags, _) => {
                     Self::HereDocument(unquoted(&tags))
                 }
-                _ => Self::Any,
+                _ => Self::Unknown,
             },
-            Err(ParseError::ParsingAtEndOfInput) => {
-                let last = text
-                    .lines()
-                    .map(str::trim)
-                    .rfind(|line| !line.is_empty() && !line.starts_with('#'));
-                if last.is_some_and(|line| line.ends_with(['|', '&']) || line.contains('#')) {
-                    Self::Any
-                } else if opens_group(text) {
-                    Self::One(&["}"])
-                } else {
-                    Self::One(&["}", ")", "fi", "done", "esac", "]]"])
-                }
-            }
+            Err(ParseError::ParsingAtEndOfInput) => Self::compound(shell, text),
             // The parser drops a backslash and a newline at the end.
             Ok(_) if text.ends_with("\\\n") => {
                 let error = shell.parse_string(&text[..text.len() - 1]).err()?;
                 let ParseError::Tokenizing { inner, .. } = error else {
                     return None;
                 };
-                inner.is_incomplete().then_some(Self::Any)?
+                inner.is_incomplete().then_some(Self::Unknown)?
             }
             _ => return None,
         })
     }
 
+    /// If one more command and the last word of a compound command complete the text, then it
+    /// is at a command inside of that, and nothing but this word can lead out.
+    fn compound(shell: &Shell<impl ShellExtensions>, text: &str) -> Self {
+        let first = text.trim_start().split([' ', '\t', '\n', ';']).next();
+        let end = match first.unwrap_or_default() {
+            "if" => "fi",
+            "for" | "while" | "until" => "done",
+            "case" => "esac",
+            _ => "}",
+        };
+        if text.ends_with('\n')
+            && !text.ends_with("\\\n")
+            && shell.parse(format!("{text}:\n{end}\n").as_bytes()).is_ok()
+        {
+            Self::Word(end)
+        } else {
+            Self::Unknown
+        }
+    }
+
     fn may_end(&self, line: &str) -> bool {
         match self {
-            Self::Any => true,
-            Self::One(ends) => ends.iter().any(|end| line.contains(end)),
+            Self::Unknown => true,
+            Self::Text(end) => line.contains(end),
+            Self::Word(end) => line
+                .split(|c: char| c.is_whitespace() || ";&|()<>".contains(c))
+                .any(|word| word == *end),
             Self::HereDocument(tags) => {
                 let line = unquoted(line.trim_start_matches('\t').trim_end_matches('\n'));
-                // A backslash joins the next line.
-                line.is_empty() || tags.contains(&format!("`{line}`"))
+                tags.contains(&format!("`{line}`"))
             }
         }
     }
-}
-
-/// Whether the text begins with `{` or `name() {`.
-fn opens_group(text: &str) -> bool {
-    let first = text.lines().next().unwrap_or_default().trim();
-    first.strip_suffix('{').is_some_and(|start| {
-        let start = start.trim_end();
-        start.is_empty()
-            || start
-                .strip_suffix("()")
-                .is_some_and(|name| !name.trim_end().contains([' ', '\t', '(', ';', '&', '|']))
-    })
 }
 
 fn unquoted(text: &str) -> String {

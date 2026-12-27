@@ -82,6 +82,11 @@ impl Builtin<DefaultShellExtensions> for Read {
             }
             let value = options.value(&line, &mut words, at).to_owned();
             expansion::assign_to_named_parameter(ctx.shell, &ctx.params, name, value).await?;
+            if ctx.shell.options().export_variables_on_modification
+                && let Some((_, var)) = ctx.shell.env_mut().get_mut(name)
+            {
+                var.export();
+            }
         }
         Ok(ExecutionResult::new(status))
     }

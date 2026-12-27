@@ -132,6 +132,7 @@ async fn read_splits_a_line_as_bash_does() -> io::Result<()> {
 #[tokio::test]
 async fn read_may_have_its_own_separators() -> io::Result<()> {
     like_bash(&[
+        "set -a; read 'x[2]' y <<<'1 2'; env | grep ^y=",
         r#"n="a b"; IFS=: read $n <<<1:2; echo $a $b"#,
         r#"readonly IFS; IFS=: read a b <<<1:2; echo $? $a"#,
         r#"IFS= read -r a <<<"  x "; echo "[$a]""#,
@@ -235,7 +236,45 @@ async fn read_leaves_the_rest_to_others() -> io::Result<()> {
 #[tokio::test]
 async fn a_script_on_standard_input_shares_it() -> io::Result<()> {
     let own = jbash(env!("CARGO_BIN_EXE_jbash"));
-    let checks = [
+    let scripts: &[&str] = &[
+        // Commands that end late, then one that reads a line which is not a command.
+        "true && \\\necho hi\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "true || \\\necho hi\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo hi | \\\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | \\\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa &&\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E |\nbody body body body body\nE\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E &&\nbody body body body body\nE\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E | \\\nbody body body body body\nE\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "! \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaa &&\n\\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "if true; then echo aaaaaaaaaaaaa; fi &&\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ echo aaaaaaaaaaaaaaa; } |\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E && cat <<F &&\nxxxxxxxxxxxxxxxxxxx\nE\nyyyyyyyyyyyy\nF\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "function fffffffffffffffffffffff\n\n{ :; }\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo 'aaaaaaaaaaaaaaa' && # c\\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "time \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaa |\n#c\n#d\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaa &&\\\n\\\n\\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaaa | tr a b |\r\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "f() {\n echo aaaaaaaaaaaaaaaaaaaaaaaa; }\nf\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ if true; then echo aaaaaaaaaaaaaaaaaa; fi\n}\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ echo aaaaaaaaaaaaaaaaaaaa; } && \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "(echo aaaaaaaaaaaaaaaaaaa) && \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "case a in a) echo aaaaaaaaaaaaaaaaa;; esac && \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E | cat\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nE\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n} &&\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "f() {\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n} &&\\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "if echo aaaaaaaaaaaaaaaaaaaaaaaaa\nthen echo }\nfi ||\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{\necho aaaaaaaaaaaaaaaaaaaaaa {\n}\n\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "for i in 1 2 # }\ndo echo aaaaaaaaaaaaaaaaaaaaaa\ndone |\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "case x in\n(x) echo aaaaaaaaaaaaaaaaaaaaaaaaaaa\nesac |\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{\ncat <<E\naaaaaaaaaaaaaaaaaaaaaaaaaaaa\nE\n} | \\\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \\\n}\n}\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' |\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<EOF\naaaaaaaaaaaaaaaaaaaaaaaa\nEO\\\nF\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ \\\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n}&& \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
         "cat\necho a\necho b\n",
         "echo 1; read x\nhallo\necho \"<$x>\"\n",
         "while read l; do echo \"[$l]\"; done\n1\n2\n",
@@ -325,8 +364,8 @@ async fn a_script_on_standard_input_shares_it() -> io::Result<()> {
         "f() {\necho '}'\nread x\n}\nf\nv\necho $x\n",
         "{ {\necho a\n} }\necho e\n",
         "f() { g() {\necho a\n}\n}\nf; g\necho e\n",
-    ]
-    .map(|script| {
+    ];
+    let checks = scripts.iter().map(|script| {
         let own = &own;
         async move {
             let ours = from_input(own, script).await?;
