@@ -472,3 +472,46 @@ async fn lines_before_a_syntax_error_run() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// After the tag of a here document the number of the next word touched the `>` behind it:
+/// `head -n 5 > file` wrote file 5, and the output was lost.
+#[tokio::test]
+async fn a_number_after_a_tag_is_a_word() -> io::Result<()> {
+    like_bash(&[
+        "echo 5 > o; cat o",
+        "cat <<E | echo 5 > o\nx\nE\ncat o",
+        "cat <<E | head -n 1 > o\nx\ny\nE\ncat o",
+        "cat <<E | head -n 1 | cat > o\nx\ny\nE\ncat o",
+        "cat <<E; echo 5 > o\nx\nE\ncat o",
+        "cat <<E && echo 7 >> o\nx\nE\ncat o",
+        "cat <<E | head -n 1 < /dev/null\nx\nE\n",
+        "cat <<'E' | head -n 1 >o\nx\nE\ncat o",
+        "cat <<E | sleep 0 2>/dev/null\nx\nE\n",
+        "cat <<E | echo a5 > o\nx\nE\ncat o",
+        "cat <<E | echo 5 6 > o\nx\nE\ncat o",
+        "cat <<E | echo '5' > o\nx\nE\ncat o",
+        "x=$(cat <<E | head -n 1 > o\nx\nE\n); cat o",
+        "cat <<E 2>&1 | echo 2 >&1\nx\nE\n",
+        "cat <<< x | head -n 1 > o; cat o",
+        "cat <<A <<B | echo 3 > o\nA\nb\nB\ncat o",
+        "cat <<E | echo 5 \\\n > o\nx\nE\ncat o",
+        "cat <<-E | (echo 1 > o)\n\tx\n\tE\ncat o",
+        "if true; then cat <<E | echo 9 > o\nx\nE\nfi; cat o",
+        "cat <<E 2>/dev/null 3>&1 | tr x 5 1>o\nx\nE\ncat o",
+        "cat <<E \t 7 2> o\nx\nE\ncat o",
+        "cat <<A - <<B 5>o\na\nA\nb\nB\ncat o",
+        "echo 5 <<E 6 > o\nx\nE\ncat o",
+        "{ cat <<E; echo 1 2 > o; } 2> p\nx\nE\ncat o p",
+        "cat <<E 2>o\nx\nE\ncat o",
+        "cat << E 2>o | head -n 1 >p\nx\nE\ncat o p",
+        "cat <<E | head -n 1>o\nx\ny\nE\necho $?; cat o",
+        "cat <<E | head -n 1 >o\nx\ny\nE\ncat o",
+        "cat <<E | tail -n 2 | head -n 1 >o\nx\ny\nz\nE\ncat o",
+        "cat <<E | echo 5 2>o\nx\nE\ncat o",
+        "echo q >i; cat <<E | cat 5 5<i\nx\nE\necho $?",
+        "echo q >i; cat <<E | cat - 5<i <&5\nx\nE\n",
+        "cat <<E 5>o 6>p >&5\nx\nE\ncat o",
+        "cat <<E| head -n 1 >>o\nx\nE\ncat <<E | head -n 1 >>o\ny\nE\ncat o",
+    ])
+    .await
+}
