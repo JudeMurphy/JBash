@@ -1553,6 +1553,13 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                 }
 
                 self.consume_char()?;
+
+                // JBash: after a here tag no token is returned, and this state goes on. The next
+                // token begins here, not at the blank: in `cat <<E | head -n 5 > file` the 5
+                // is no file number.
+                if !include_space && result.is_none() && !state.started_token() {
+                    state.start_position = self.cross_state.cursor.clone();
+                }
             }
             //
             // N.B. Inside a parameter expansion, everything left belongs to the word, even
