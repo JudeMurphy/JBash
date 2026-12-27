@@ -130,6 +130,35 @@ async fn read_splits_a_line_as_bash_does() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn read_may_have_its_own_separators() -> io::Result<()> {
+    like_bash(&[
+        r#"n="a b"; IFS=: read $n <<<1:2; echo $a $b"#,
+        r#"readonly IFS; IFS=: read a b <<<1:2; echo $? $a"#,
+        r#"IFS= read -r a <<<"  x "; echo "[$a]""#,
+        r#"v=:; IFS=$v read a b <<<1:2; echo $a $b"#,
+        r#"v=:; IFS="$v," read a b c <<<1:2,3; echo $a $b $c"#,
+        r#"IFS=$'\t' read a b <<<$'1\t2 3'; echo "$a|$b""#,
+        r#"IFS=: IFS=, read a b <<<1:2,3; echo $a $b"#,
+        r#"IFS=: read 1a <<<x; echo $? "[$IFS]""#,
+        r#"IFS=: read -z <<<x; echo $? "[$IFS]""#,
+        r#"IFS+=: read a b <<<"1:2 3"; echo $a $b"#,
+        r#"x=1 read a <<<1; echo "$a$x""#,
+        r#"IFS=: read a b </dev/null || echo no "[$IFS]""#,
+        r#"set -e; IFS=: read a </dev/null; echo not"#,
+        r#"while IFS=, read -r a b; do echo "$b-$a"; done <<<$'1,2\n3,4,5'; echo "[$IFS]""#,
+        r#"set -x; IFS=: read a <<<1"#,
+        r#"read() { echo "f[$IFS]"; }; IFS=: read a"#,
+        r#"enable -n read; IFS=: read a <<<1; echo $?"#,
+        r#"export IFS; IFS=: read a <<<1; env | grep -c ^IFS"#,
+        r#"i=1; IFS=$((i+1)) read a b <<<1213; echo $a $b"#,
+        r#"IFS=~ read a b <<<x; echo $a"#,
+        r#"IFS=:a read x y <<<1a2; echo $x $y"#,
+        r#"IFS=: read x y <nofile; echo $? "[$IFS]""#,
+    ])
+    .await
+}
+
+#[tokio::test]
 async fn read_does_what_only_newer_versions_do() -> io::Result<()> {
     let dir = TempDir::new()?;
     // The output of Bash 5.3.
