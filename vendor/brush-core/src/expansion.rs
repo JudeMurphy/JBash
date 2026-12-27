@@ -2329,6 +2329,10 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             } => {
                 let expanded_parameter =
                     self.expand_parameter(&parameter, indirect, context).await?;
+                // JBash: nothing is put in front of what isn't there, unlike an empty text.
+                if expanded_parameter.undefined {
+                    return Ok(expanded_parameter);
+                }
 
                 // The pattern is a word of its own, but after an anchor (`${x/#~/y}`) it
                 // doesn't start where the word as written does, so a tilde there stands
@@ -2342,27 +2346,52 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     | brush_parser::word::SubstringMatchKind::Anywhere => context.own_word(),
                 };
 
-                let expanded_pattern = self
+                let mut expanded_pattern = self
                     .basic_expand_pattern(pattern.as_str(), pattern_context)
                     .await?
                     .set_extended_globbing(self.parser_options.enable_extended_globbing)
                     .set_case_insensitive(self.shell.options().case_insensitive_conditionals);
 
+                // JBash: an anchor may come from a variable, too.
+                let match_kind = match match_kind {
+                    SubstringMatchKind::FirstOccurrence => match expanded_pattern.take_anchor() {
+                        Some('#') => SubstringMatchKind::Prefix,
+                        Some(_) => SubstringMatchKind::Suffix,
+                        None => match_kind,
+                    },
+                    _ => match_kind,
+                };
+
                 // If no replacement was provided, then we replace with an empty string.
                 let replacement = replacement.unwrap_or(String::new());
-                let expanded_replacement =
-                    self.expand_own_word_to_str(&replacement, context).await?;
+                let replacement = self.expand_own_word(&replacement, context).await?;
+                let replacement = self.replacement(replacement);
+                let filled = |hit: &str| -> String {
+                    let parts = replacement.iter();
+                    parts.map(|part| part.as_deref().unwrap_or(hit)).collect()
+                };
+
+                // JBash: without an anchor nothing is found, not every place.
+                if expanded_pattern.is_empty()
+                    && matches!(
+                        match_kind,
+                        SubstringMatchKind::Anywhere | SubstringMatchKind::FirstOccurrence
+                    )
+                {
+                    return Ok(expanded_parameter);
+                }
 
                 if matches!(
                     match_kind,
                     SubstringMatchKind::Anywhere | SubstringMatchKind::FirstOccurrence
                 ) && let Some(needle) = expanded_pattern.literal_text()
                 {
+                    let replacement = filled(needle);
                     return transform_expansion(expanded_parameter, async |s| {
                         Ok(if matches!(match_kind, SubstringMatchKind::Anywhere) {
-                            s.replace(needle, &expanded_replacement)
+                            s.replace(needle, &replacement)
                         } else {
-                            s.replacen(needle, &expanded_replacement, 1)
+                            s.replacen(needle, &replacement, 1)
                         })
                     })
                     .await;
@@ -2377,7 +2406,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     Ok(Self::replace_substring(
                         s.as_str(),
                         &regex,
-                        expanded_replacement.as_str(),
+                        &filled,
                         &match_kind,
                     ))
                 })
@@ -2823,16 +2852,59 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         }
     }
 
+    /// JBash: the parts of an expanded replacement. `None` stands for the text that was found:
+    /// an unquoted `&`, also one from a variable. There a backslash quotes `&` and itself.
+    fn replacement(&self, expansion: Expansion) -> Vec<Option<String>> {
+        if !self.shell.options().patsub_replacement {
+            return vec![Some(self.fields_to_string(expansion))];
+        }
+        let joiner = if expansion.concatenate {
+            self.shell.ifs_joiner()
+        } else {
+            String::from(' ')
+        };
+        let mut parts = Vec::new();
+        let mut text = String::new();
+        for (index, field) in expansion.fields.into_iter().enumerate() {
+            if index > 0 {
+                text.push_str(&joiner);
+            }
+            for piece in field.0 {
+                if matches!(piece, ExpansionPiece::Unsplittable(_))
+                    || !piece.as_str().contains(['&', '\\'])
+                {
+                    text.push_str(piece.as_str());
+                    continue;
+                }
+                let mut chars = piece.as_str().chars().peekable();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '&' => {
+                            parts.push(Some(std::mem::take(&mut text)));
+                            parts.push(None);
+                        }
+                        '\\' => text.push(
+                            chars
+                                .next_if(|next| matches!(next, '&' | '\\'))
+                                .unwrap_or(c),
+                        ),
+                        _ => text.push(c),
+                    }
+                }
+            }
+        }
+        parts.push(Some(text));
+        parts
+    }
+
     fn replace_substring(
         s: &str,
         regex: &fancy_regex::Regex,
-        replacement: &str,
+        filled: &impl Fn(&str) -> String,
         match_kind: &SubstringMatchKind,
     ) -> String {
-        // The replacement is already fully expanded; it must be inserted verbatim. A bare
-        // `&str` replacer would instead read `$1`, `$0` and `${name}` as references to the
-        // regex's capture groups.
-        let replacement = fancy_regex::NoExpand(replacement);
+        // The replacement is inserted verbatim: a `$1` in it is no capture group.
+        let replacement = |hits: &fancy_regex::Captures<'_, str>| filled(&hits[0]);
 
         match match_kind {
             brush_parser::word::SubstringMatchKind::Prefix
@@ -3101,7 +3173,10 @@ mod tests {
         let regex = fancy_regex::Regex::new("(b)")?;
         let replace = |r: &str, kind: SubstringMatchKind| {
             WordExpander::<crate::extensions::DefaultShellExtensions>::replace_substring(
-                "abcb", &regex, r, &kind,
+                "abcb",
+                &regex,
+                &|_| r.to_owned(),
+                &kind,
             )
         };
 

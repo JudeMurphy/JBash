@@ -1015,6 +1015,15 @@ async fn a_binary_file_is_no_script() -> io::Result<()> {
         (b"echo a\n:\0\necho b\n".to_vec(), "a\nb\n", "", 0),
         (b"#!/bin/sh\necho a\n:\0\n".to_vec(), "a\n", "", 0),
         (b"".to_vec(), "", "", 0),
+        // Packed data after the end of an installer.
+        (
+            b"echo a\nexit 4\n\xff\xfe\0\0if )(\n".to_vec(),
+            "a\n",
+            "",
+            4,
+        ),
+        (b"echo a\necho b \xff\nexit 4\n".to_vec(), "a\n", "UTF-8", 2),
+        (b"if :; then\necho a\n\xff\nfi\n".to_vec(), "", "UTF-8", 2),
     ];
     let program = jbash(env!("CARGO_BIN_EXE_jbash"));
     for (text, stdout, stderr, status) in checks {
@@ -1040,5 +1049,22 @@ async fn a_binary_file_is_no_script() -> io::Result<()> {
             assert_eq!(output.stdout, b"ran\n");
         }
     }
+    Ok(())
+}
+
+/// `${x////_}` put the text between all letters, without an error, so a file name made from a
+/// path was wrong. `&` in the text stood for itself. The answers are those of Bash 5.3.
+#[tokio::test]
+async fn replaces_as_bash_does() -> io::Result<()> {
+    let home = TempDir::new()?;
+    let script = include_str!("support/replace.sh");
+    let mut command = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), home.path());
+    let output = finish(command.args(["-c", script]).spawn()?, 20).await?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let expected = include_str!("support/replace.out");
+    for (ours, bash) in text.lines().zip(expected.lines()) {
+        assert_eq!(ours, bash);
+    }
+    assert_eq!(text, expected);
     Ok(())
 }
