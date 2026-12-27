@@ -6,7 +6,20 @@ mod like;
 mod support;
 
 use like::like_bash;
-use std::io;
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
+use std::{
+    fs, io,
+    os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    time::Duration,
+};
+use support::{TempDir, finish, jbash, shell};
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    time::{sleep, timeout},
+};
 
 /// `! exit 3` ended a script with 0.
 #[tokio::test]
@@ -66,4 +79,88 @@ async fn break_ends_loops_only() -> io::Result<()> {
         "trap 'break' USR1; for i in 1 2 3; do kill -USR1 $$; :; done; echo $i",
     ])
     .await
+}
+
+/// Shell code in the background ended with the script, so its last commands never ran.
+#[tokio::test]
+async fn background_code_outlives_the_script() -> io::Result<()> {
+    like_bash(&[
+        "(sleep 0.1; echo late) & exit 4",
+        "sleep 0.1 && echo late & echo first",
+        "f() { sleep 0.1; echo late; }; f & (exit 7)",
+        "f() { sleep 0.1; }; (f; f; echo late) & exit 2",
+        "(trap 'echo late' EXIT; sleep 0.1) & exit 2",
+        "(false || sleep 0.1; echo late) & set -e; false",
+        "( (sleep 0.1; echo late) & ); echo first",
+        "(sleep 0.1; (sleep 0.1; echo late) &) & trap 'echo bye' EXIT",
+        "trap '' TERM; trap 'echo no' USR1; (sleep 0.1; echo late) & exit 2",
+        "(sleep 0.1; echo late) & exec sh -c 'echo first; exit 5'",
+        "(sleep 0.1; echo late) & exec no-such-program; echo no",
+        "echo '(sleep 0.1; echo late) & exit 3' | \"$BASH\"",
+        "echo a > >(sleep 0.1; cat)",
+        "echo a | tee >(while read -r l; do sleep 0.1; echo \"[$l]\"; done) >/dev/null; exit 2",
+        "exec 3>&1 > >(while read -r l; do echo \"[$l]\" >&3; done); echo a; echo b; exit 2",
+        "exec 5< <(while :; do echo y; done); read -r -u 5 x; echo $x; exit 3",
+    ])
+    .await
+}
+
+/// Only shell code needs the shell: `cd dir && server &` must not hold up the script.
+#[tokio::test]
+async fn a_server_in_the_background_does_not_hold_the_script() -> io::Result<()> {
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let checks = [
+        "cd . && ./server & exit 4",
+        "{ cd .; ./server; } & exit 4",
+        "(cd .; if :; then ./server; fi) & exit 4",
+        "(cd .; exec ./server) & exit 4",
+        "(cd .; command ./server) & exit 4",
+        "(cd .; ./server | cat) & exit 4",
+        "f() { cd .; ./server; }; g() { :; f; }; g & exit 4",
+    ]
+    .map(async |code| {
+        let home = TempDir::new()?;
+        let server = home.path().join("server");
+        fs::write(
+            &server,
+            "#!/bin/sh\nexec >&- 2>&-\n>up\nwhile [ -e up ]; do sleep 0.05; done\n",
+        )?;
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o755))?;
+        let result = finish(shell(&exe, home.path()).args(["-c", code]).spawn()?, 10).await;
+        assert_eq!(result.expect(code).status.code(), Some(4), "{code}");
+        // The server is there still, or comes up now.
+        let up = async {
+            while fs::remove_file(home.path().join("up")).is_err() {
+                sleep(Duration::from_millis(5)).await;
+            }
+        };
+        timeout(Duration::from_secs(5), up).await.expect(code);
+        io::Result::Ok(())
+    });
+    futures::future::try_join_all(checks).await?;
+    Ok(())
+}
+
+/// Takes the 2 seconds after which the shell says what it waits for.
+#[tokio::test]
+async fn a_signal_ends_the_wait_for_background_code() -> io::Result<()> {
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let home = TempDir::new()?;
+    let code = "trap : TERM; trap 'echo bye' EXIT; (while :; do sleep 0.1; done) & exit 4";
+    let mut child = shell(&exe, home.path()).args(["-c", code]).spawn()?;
+    let mut line = String::new();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    timeout(Duration::from_secs(10), stderr.read_line(&mut line)).await??;
+    assert_eq!(
+        line,
+        "jbash: the script has ended, waiting for its background job: \
+         ( while :; do sleep 0.1; done )\n"
+    );
+    kill(Pid::from_raw(child.id().unwrap() as i32), Signal::SIGTERM)?;
+    let result = finish(child, 10).await?;
+    assert_eq!(
+        (result.status.signal(), result.stdout.as_slice()),
+        (Some(15), b"bye\n".as_slice())
+    );
+    Ok(())
 }

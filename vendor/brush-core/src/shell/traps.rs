@@ -20,6 +20,70 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         Ok(())
     }
 
+    /// JBash: lets the background jobs that are shell code finish, as they end with this
+    /// process. Call it when the shell has nothing else to do.
+    pub async fn finish_jobs(&mut self) -> Result<(), error::Error> {
+        if !crate::background::needs_shell() {
+            return Ok(());
+        }
+        // From here on signals end the process, and who reads from this shell sees its end.
+        let handlers = self.traps.iter_handlers();
+        let handled = handlers.filter(|(_, handler)| !handler.command.is_empty());
+        for signal in handled.map(|(signal, _)| signal).collect::<Vec<_>>() {
+            self.traps.remove_handlers(signal);
+        }
+        #[cfg(target_os = "macos")]
+        crate::sys::unix::pending::update(&mut self.traps)?;
+        self.open_files = crate::openfiles::OpenFiles::new();
+        crate::background::finish().await;
+        Ok(())
+    }
+
+    pub(crate) const fn last_mut(&mut self) -> &mut Option<crate::background::Last> {
+        &mut self.last
+    }
+
+    /// JBash: notes a pipeline that starts, in the shell of a background job.
+    pub(crate) fn enter_pipeline(&mut self, pipeline: &brush_parser::ast::Pipeline) {
+        use brush_parser::ast::Command;
+        let Some(last) = &mut self.last else {
+            return;
+        };
+        let function = match pipeline.seq.as_slice() {
+            [Command::Simple(command)] => command
+                .word_or_name
+                .as_ref()
+                .and_then(|name| self.funcs.get(&name.value)),
+            _ => None,
+        };
+        last.enter(pipeline, self.call_stack.function_call_depth(), function);
+    }
+
+    /// JBash: returns whether nothing follows the pipeline in this background job.
+    pub(crate) fn is_last(&self, pipeline: &brush_parser::ast::Pipeline) -> bool {
+        self.last
+            .as_ref()
+            .is_some_and(|last| last.is(pipeline, self.call_stack.function_call_depth()))
+    }
+
+    /// JBash: notes that the programs of a pipeline have started.
+    pub(crate) fn programs_started(&self) {
+        if let Some(last) = &self.last
+            && (!self.traps.handles(TrapSignal::Exit) || self.traps.is_inherited(TrapSignal::Exit))
+        {
+            last.started();
+        }
+    }
+
+    /// JBash: runs `exec` as in a subshell, with the program as a child, or no longer so.
+    pub(crate) const fn exec_as_child(&mut self, on: bool) {
+        if on {
+            self.depth += 1;
+        } else {
+            self.depth -= 1;
+        }
+    }
+
     /// JBash: runs the `EXIT` handler and ends the process with the signal, as Bash does.
     ///
     /// # Arguments

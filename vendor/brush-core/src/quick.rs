@@ -173,7 +173,7 @@ fn one<SE: ShellExtensions>(
             let mut fast = None;
             let mut flow = ExecutionControlFlow::Normal;
             if function.is_some() {
-                if pipeline.bang {
+                if pipeline.bang || shell.is_last(pipeline) {
                     return None;
                 }
             } else {

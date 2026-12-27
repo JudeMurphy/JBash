@@ -575,11 +575,26 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         let last_arg = Self::take_last_arg(&self.args);
         // JBash: `exec` runs the program as a child here, since the shell itself has to go on.
         // To the subshell it's the end all the same.
-        let replaces = self.command_name == "exec" && self.args.len() > 1 && shell.is_subshell();
+        // So it is with background jobs that need this process.
+        let exec = self.command_name == "exec" && self.args.len() > 1;
+        let as_child = exec
+            && !shell.is_subshell()
+            && !matches!(&self.args[1], CommandArg::String(arg) if arg.starts_with('-'))
+            && crate::background::needs_shell();
+        let replaces = exec && (as_child || shell.is_subshell());
+        if as_child {
+            shell.exec_as_child(true);
+        }
+        if replaces && let Some(last) = shell.last_mut() {
+            last.replaced();
+        }
 
         let cmd_context = ExecutionContext::new(&mut shell, self.command_name, self.params);
 
         let result = execute_builtin_command(&builtin, cmd_context, self.args).await;
+        if as_child {
+            shell.exec_as_child(false);
+        }
 
         // Update $_ after command execution.
         shell.update_last_arg_variable(last_arg);
@@ -792,7 +807,11 @@ pub(crate) fn execute_external_command(
     );
 
     match context.shell.process_launcher().spawn(request) {
-        Ok(child) => Ok(ExecutionSpawnResult::StartedProcess(child)),
+        Ok(child) => {
+            // Pipelines report this themselves, but not what `exec` and `command` start.
+            context.shell.programs_started();
+            Ok(ExecutionSpawnResult::StartedProcess(child))
+        }
         Err(spawn_err) => {
             if context.shell.options().interactive {
                 sys::terminal::move_self_to_foreground()?;

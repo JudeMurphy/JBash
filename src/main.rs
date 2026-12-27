@@ -252,7 +252,10 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
             }
         };
         return Ok(match unless_ended(run).await {
-            Ok(result) => result?.exit_code.into(),
+            Ok(result) => {
+                shell.finish_jobs().await?;
+                result?.exit_code.into()
+            }
             Err(signal) => {
                 shell.end_by_signal(signal).await?;
                 128 + u8::try_from(signal)?
@@ -275,7 +278,10 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
             run.await?;
         } else {
             match unless_ended(run).await {
-                Ok(result) => result?,
+                Ok(result) => {
+                    shell.lock().await.finish_jobs().await?;
+                    result?;
+                }
                 Err(signal) => shell.lock().await.end_by_signal(signal).await?,
             }
         }

@@ -479,7 +479,17 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
     let mut sub = shell.clone();
     sub.options_mut().interactive = false;
     let Some(pipeline) = background_program(list, &mut sub, params).await else {
-        return Ok(spawn_async_ao_list_in_task(list, shell, params));
+        // Redirect stdin to null, per spec.
+        let mut params = params.clone();
+        if let Ok(null) = openfiles::null() {
+            params.set_fd(OpenFiles::STDIN_FD, null);
+        }
+        return Ok(spawn_async_ao_list_in_task(
+            list.clone(),
+            list.to_string(),
+            shell,
+            params,
+        ));
     };
     let mut child_params = params.clone();
     child_params.set_fd(OpenFiles::STDIN_FD, openfiles::null()?);
@@ -525,14 +535,12 @@ async fn run_background(
 }
 
 fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
-    ao_list: &ast::AndOrList,
+    ao_list: ast::AndOrList,
+    title: String,
     shell: &'a mut Shell<SE>,
-    params: &ExecutionParameters,
+    mut params: ExecutionParameters,
 ) -> &'a jobs::Job {
-    // Clone the inputs.
     let mut cloned_shell = shell.clone();
-    let mut cloned_params = params.clone();
-    let cloned_ao_list = ao_list.clone();
 
     // Mark the child shell as not interactive; we don't want it messing with the terminal too much.
     cloned_shell.options_mut().interactive = false;
@@ -541,12 +549,7 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
         cloned_shell.options_mut().fuse_pipelines = false;
     }
 
-    // Redirect stdin to null, per spec.
-    if let Ok(null) = openfiles::null() {
-        cloned_params.set_fd(openfiles::OpenFiles::STDIN_FD, null);
-    }
-
-    let running = background::start();
+    let running = background::start(title.clone());
     let pid = running.0.pid;
     // What this shell ignores, the job ignores from its first moment.
     running.0.set_handled(cloned_shell.traps());
@@ -557,21 +560,23 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
 
     // The job runs in a shell of its own, so only its status leaves it.
     let join_handle = shell.task_spawner().spawn_apart(async move {
+        let depth = cloned_shell.call_stack().function_call_depth();
+        *cloned_shell.last_mut() = Some(background::Last::new(&running.0, &ao_list, depth));
         let ended = tokio::select! {
             biased;
             signal = running.0.ended() => Err(signal),
-            result = run_background(&cloned_ao_list, &mut cloned_shell, &mut cloned_params) => {
+            result = run_background(&ao_list, &mut cloned_shell, &mut params) => {
                 Ok(result)
             }
         };
         Ok(match ended {
-            Ok(result) => cloned_shell.leave_subshell(result, &cloned_params).await,
+            Ok(result) => cloned_shell.leave_subshell(result, &params).await,
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             Err(signal) => {
                 let result = ExecutionResult::new(128 + signal as u8);
                 if signal != 9 {
                     let _ = cloned_shell
-                        .leave_subshell(Ok(ExecutionResult::new(128 + signal as u8)), &cloned_params)
+                        .leave_subshell(Ok(ExecutionResult::new(128 + signal as u8)), &params)
                         .await;
                 }
                 result
@@ -581,7 +586,7 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
 
     let job = jobs::Job::new(
         [jobs::JobTask::Internal(join_handle)],
-        ao_list.to_string(),
+        title,
         jobs::JobState::Running,
     );
     shell.jobs_mut().add_as_current(job.or_pid(|| pid))
@@ -652,6 +657,7 @@ impl Execute for ast::Pipeline {
     ) -> Result<ExecutionResult, error::Error> {
         // Loops such as `while [ $(jobs -r | wc -l) -ge 4 ]` depend on the jobs' state.
         shell.jobs_mut().refresh();
+        shell.enter_pipeline(self);
 
         // Capture current timing if so requested.
         let stopwatch = self
@@ -707,6 +713,13 @@ impl Execute for ast::Pipeline {
         } else {
             (None, spawn_pipeline_processes(self, shell, &params).await?)
         };
+        if single
+            .iter()
+            .chain(&stages)
+            .all(|stage| matches!(stage, ExecutionSpawnResult::StartedProcess(_)))
+        {
+            shell.programs_started();
+        }
         let spawn_results = single.into_iter().chain(stages);
         finish_pipeline(self, spawn_results, stopwatch, shell, &params).await
     }
@@ -2529,13 +2542,23 @@ fn setup_process_substitution(
 
     // Asynchronously spawn off the subshell; we intentionally don't block on its
     // completion.
-    let subshell_cmd = subshell_cmd.to_owned();
+    let list = ast::AndOrList {
+        first: ast::Pipeline {
+            timed: None,
+            bang: false,
+            seq: vec![ast::Command::Compound(
+                ast::CompoundCommand::Subshell(subshell_cmd.to_owned()),
+                None,
+            )],
+        },
+        additional: vec![],
+    };
+    let running = background::start(format!("{kind}{subshell_cmd}"));
     shell.task_spawner().spawn_apart(async move {
+        let depth = subshell.call_stack().function_call_depth();
+        *subshell.last_mut() = Some(background::Last::new(&running.0, &list, depth));
         // Intentionally ignore the result of the subshell command.
-        let result = subshell_cmd
-            .list
-            .execute(&mut subshell, &child_params)
-            .await;
+        let result = run_background(&list, &mut subshell, &mut child_params).await;
         let _ = subshell.leave_subshell(result, &child_params).await;
     });
 

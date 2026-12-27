@@ -2,11 +2,13 @@
 //! so it has no process ID. It gets a number that no process can have instead, under which
 //! `wait` and `kill` find it.
 
+use std::io::Write as _;
 use std::sync::{
     Arc, Mutex, PoisonError,
-    atomic::{AtomicI32, AtomicU32, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed},
 };
 
+use brush_parser::ast;
 use futures::task::AtomicWaker;
 
 use crate::{error, sys::process::ProcessId, traps::TrapSignal};
@@ -15,6 +17,8 @@ use crate::{error, sys::process::ProcessId, traps::TrapSignal};
 const FIRST: ProcessId = 5_000_000;
 
 static RUNNING: Mutex<Vec<Arc<Background>>> = Mutex::new(Vec::new());
+/// Woken when code ends, or needs the shell no longer.
+static LEFT: AtomicWaker = AtomicWaker::new();
 
 /// Shell code that runs in the background.
 pub(crate) struct Background {
@@ -25,6 +29,10 @@ pub(crate) struct Background {
     ignored: AtomicU32,
     pending: AtomicU32,
     waker: AtomicWaker,
+    /// What it runs, for a message.
+    command: String,
+    /// Whether it only waits for a program and does nothing after that.
+    done: AtomicBool,
 }
 
 /// Forgets the number when the code ends.
@@ -33,7 +41,146 @@ pub(crate) struct Running(pub(crate) Arc<Background>);
 impl Drop for Running {
     fn drop(&mut self) {
         running().retain(|other| !Arc::ptr_eq(other, &self.0));
+        LEFT.wake();
     }
+}
+
+/// Finds the last program of shell code in the background. Once that has started, the shell
+/// can end without it, as with `cd dir && server &`.
+pub(crate) struct Last {
+    background: Arc<Background>,
+    /// The pipelines after which nothing is left to do, by address, and how many functions deep
+    /// they are.
+    pipelines: Vec<usize>,
+    depth: usize,
+    /// Whether one of them runs now.
+    now: bool,
+}
+
+impl Last {
+    pub(crate) fn new(background: &Arc<Background>, list: &ast::AndOrList, depth: usize) -> Self {
+        let mut pipelines = vec![];
+        last_pipelines(list, true, &mut pipelines);
+        Self {
+            background: background.clone(),
+            pipelines,
+            depth,
+            now: false,
+        }
+    }
+
+    pub(crate) fn is(&self, pipeline: &ast::Pipeline, depth: usize) -> bool {
+        self.depth == depth && self.pipelines.contains(&address(pipeline))
+    }
+
+    /// Notes that a pipeline starts, with the function that it calls.
+    pub(crate) fn enter(
+        &mut self,
+        pipeline: &ast::Pipeline,
+        depth: usize,
+        function: Option<&crate::functions::Registration>,
+    ) {
+        self.now = self.is(pipeline, depth);
+        if self.now
+            && let Some(function) = function
+        {
+            self.now = false;
+            self.depth += 1;
+            self.pipelines.clear();
+            last_of_compound(&function.definition().body.0, true, &mut self.pipelines);
+        }
+    }
+
+    /// Notes that the program that starts next takes the place of the shell.
+    pub(crate) const fn replaced(&mut self) {
+        self.now = true;
+    }
+
+    /// Notes that all programs of the pipeline have started.
+    pub(crate) fn started(&self) {
+        if self.now {
+            self.background.done.store(true, Relaxed);
+            LEFT.wake();
+        }
+    }
+}
+
+fn address(pipeline: &ast::Pipeline) -> usize {
+    std::ptr::from_ref(pipeline).addr()
+}
+
+/// `own` is whether subshells run in the shell of the code itself.
+fn last_pipelines(list: &ast::AndOrList, own: bool, found: &mut Vec<usize>) {
+    let last = match list.additional.last() {
+        Some(ast::AndOr::And(pipeline) | ast::AndOr::Or(pipeline)) => pipeline,
+        None => &list.first,
+    };
+    if last.timed.is_some() {
+        return;
+    }
+    found.push(address(last));
+    if let [ast::Command::Compound(compound, _)] = last.seq.as_slice() {
+        last_of_compound(compound, own && list.additional.is_empty(), found);
+    }
+}
+
+fn last_of_compound(compound: &ast::CompoundCommand, own: bool, found: &mut Vec<usize>) {
+    let mut add = |list: &ast::CompoundList| {
+        if let Some(ast::CompoundListItem(list, ast::SeparatorOperator::Sequence)) = list.0.last() {
+            last_pipelines(list, false, found);
+        }
+    };
+    match compound {
+        ast::CompoundCommand::BraceGroup(group) => add(&group.list),
+        ast::CompoundCommand::Subshell(sub) if own => add(&sub.list),
+        ast::CompoundCommand::IfClause(clause) => {
+            add(&clause.then);
+            for other in clause.elses.iter().flatten() {
+                add(&other.body);
+            }
+        }
+        _ => (),
+    }
+}
+
+fn next_to_wait_for() -> Option<Arc<Background>> {
+    let running = running();
+    running.iter().find(|one| !one.done.load(Relaxed)).cloned()
+}
+
+/// Returns whether shell code in the background still needs this process.
+pub(crate) fn needs_shell() -> bool {
+    next_to_wait_for().is_some()
+}
+
+/// Waits until no shell code in the background needs this process. In Bash it is a process of
+/// its own and lives on when the script ends; here it would end with the script.
+pub(crate) async fn finish() {
+    let wait = std::future::poll_fn(|cx| {
+        LEFT.register(cx.waker());
+        if needs_shell() {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    });
+    let mut wait = std::pin::pin!(wait);
+    #[cfg(not(target_family = "wasm"))]
+    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut wait)
+        .await
+        .is_ok()
+    {
+        return;
+    } else if let Some(background) = next_to_wait_for() {
+        // Otherwise it looks like a script that hangs.
+        let words: Vec<_> = background.command.split_whitespace().collect();
+        let line: String = words.join(" ").chars().take(100).collect();
+        let _ = writeln!(
+            std::io::stderr(),
+            "jbash: the script has ended, waiting for its background job: {line}"
+        );
+    }
+    wait.await;
 }
 
 fn running() -> std::sync::MutexGuard<'static, Vec<Arc<Background>>> {
@@ -53,7 +200,7 @@ pub(crate) fn number() -> ProcessId {
     FIRST + shell as ProcessId * 10_000 + NEXT.fetch_add(1, Relaxed)
 }
 
-pub(crate) fn start() -> Running {
+pub(crate) fn start(command: String) -> Running {
     let background = Arc::new(Background {
         pid: number(),
         end: AtomicI32::new(0),
@@ -61,6 +208,8 @@ pub(crate) fn start() -> Running {
         ignored: AtomicU32::new(ignored_by_jobs()),
         pending: AtomicU32::new(0),
         waker: AtomicWaker::new(),
+        command,
+        done: AtomicBool::new(false),
     });
     running().push(background.clone());
     Running(background)

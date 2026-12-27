@@ -117,6 +117,9 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// JBash: how many loops run around the current command, in callers too.
     loops: usize,
 
+    /// JBash: finds the last program, in the shell of a background job.
+    last: Option<crate::background::Last>,
+
     /// The number the `\#` prompt escape shows: 1, plus one for each command the
     /// interactive loop has run.
     command_number: usize,
@@ -216,6 +219,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             history: self.history.clone(),
             depth: self.depth + 1,
             loops: self.loops,
+            last: None,
             command_number: self.command_number,
             #[cfg(unix)]
             limits: self.limits.for_subshell(),
