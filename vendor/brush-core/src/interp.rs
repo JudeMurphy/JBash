@@ -359,6 +359,49 @@ pub(crate) async fn finish_list(
     Ok(stop.result)
 }
 
+/// JBash: whether the status of a compound command is one of its own. That of the others is the
+/// one of a command in it, and as in Bash only that counts for `set -e` and the ERR trap.
+pub(crate) const fn fails_itself(command: &ast::CompoundCommand) -> bool {
+    use ast::CompoundCommand as C;
+    matches!(
+        command,
+        C::Arithmetic(_) | C::ExtendedTest(_) | C::Subshell(_) | C::Coprocess(_)
+    )
+}
+
+/// Runs the ERR trap and ends the shell with `set -e` if a command failed.
+async fn count_failure(
+    mut result: ExecutionResult,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Result<ExecutionResult, error::Error> {
+    // We reuse `suppress_errexit` here because bash suppresses the ERR trap in
+    // exactly the same contexts it suppresses errexit (conditionals, `!`-prefixed
+    // pipelines, etc.). A pipeline that leaves this shell through `exit` or `return`
+    // hasn't failed; its status is the one it leaves with. Only a stage run in this
+    // shell can leave it: a stage in a shell of its own ended as a subshell, so
+    // `: | exit 3` comes back here as a plain failed status.
+    if params.suppress_errexit || result.is_success() || !result.is_normal_flow() {
+        return Ok(result);
+    }
+    if shell.traps().handles(crate::traps::TrapSignal::Err) {
+        let trap_result = shell
+            .invoke_trap_handler(crate::traps::TrapSignal::Err, params)
+            .await?;
+
+        // An `exit` or `return` in the handler takes effect here, with its own status.
+        //
+        // TODO(traps): so should a `break` or `continue`, keeping the failed pipeline's
+        // status. Tracked by the compat case "trap ERR - break in the handler ends the loop".
+        if trap_result.is_return_or_exit() {
+            result = trap_result;
+            shell.set_last_exit_status(result.exit_code.into());
+        }
+    }
+    shell.apply_errexit_if_enabled(&mut result);
+    Ok(result)
+}
+
 /// Executes a pipeline. A lone compound command needs none of its machinery.
 async fn run_pipeline(
     pipeline: &ast::Pipeline,
@@ -373,9 +416,7 @@ async fn run_pipeline(
         shell.set_current_cmd(command);
         let result = compound.execute(shell, params).await?;
         if quick::settles(shell, &result) {
-            // What failed in the body has ended the shell by now, and a wrong expression doesn't.
-            let suppress = params.suppress_errexit
-                || matches!(compound, ast::CompoundCommand::ArithmeticForClause(_));
+            let suppress = params.suppress_errexit || !fails_itself(compound);
             return Ok(quick::settle(shell, suppress, result));
         }
         let results = std::iter::once(ExecutionSpawnResult::Completed(result));
@@ -768,8 +809,7 @@ pub(crate) async fn run_subshell<SE: extensions::ShellExtensions>(
         let command = ast::Command::Compound(command, None);
         match start_subshell(command, subshell, params) {
             Ok(mut child) => loop {
-                if let crate::processes::ProcessWaitResult::Completed(result) =
-                    child.wait().await?
+                if let crate::processes::ProcessWaitResult::Completed(result) = child.wait().await?
                 {
                     return Ok(result);
                 }
@@ -1033,36 +1073,9 @@ async fn finish_pipeline(
         }
     }
 
-    // Fire the ERR trap if the pipeline failed in a non-conditional context.
-    // We reuse `suppress_errexit` here because bash suppresses the ERR trap in
-    // exactly the same contexts it suppresses errexit (conditionals, `!`-prefixed
-    // pipelines, etc.). A pipeline that leaves this shell through `exit` or `return`
-    // hasn't failed; its status is the one it leaves with. Only a stage run in this
-    // shell can leave it: a stage in a shell of its own ended as a subshell, so
-    // `: | exit 3` comes back here as a plain failed status.
-    if !result.is_success() && result.is_normal_flow() && !params.suppress_errexit && !pipeline.bang
-    {
-        if shell.traps().handles(crate::traps::TrapSignal::Err) {
-            let trap_result = shell
-                .invoke_trap_handler(crate::traps::TrapSignal::Err, params)
-                .await?;
-
-            // An `exit` or `return` in the handler takes effect here, with its own status.
-            //
-            // TODO(traps): so should a `break` or `continue`, keeping the failed pipeline's
-            // status, but the ERR trap also fires for the compound command around the
-            // pipeline, where it would break again. Tracked by the compat case "trap ERR -
-            // break in the handler ends the loop".
-            if trap_result.is_return_or_exit() {
-                result = trap_result;
-                shell.set_last_exit_status(result.exit_code.into());
-            }
-        }
-    }
-
-    // Apply errexit if not suppressed (and not negated)
-    if !params.suppress_errexit && !pipeline.bang {
-        shell.apply_errexit_if_enabled(&mut result);
+    let counted = matches!(pipeline.seq.as_slice(), [ast::Command::Compound(command, _)] if !fails_itself(command));
+    if !counted && !pipeline.bang {
+        result = count_failure(result, shell, params).await?;
     }
 
     // If requested, report timing.
@@ -1331,7 +1344,28 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                 // Set up any additional redirects.
                 if let Some(redirects) = redirects {
                     for redirect in &redirects.0 {
-                        setup_redirect(&mut pipeline_context.shell, &mut params, redirect).await?;
+                        let shell = &mut pipeline_context.shell;
+                        let Err(err) = setup_redirect(shell, &mut params, redirect).await else {
+                            continue;
+                        };
+                        // As in Bash the command fails, and the script goes on.
+                        let commands::ShellForCommand::ParentShell(shell) = shell else {
+                            return Err(err);
+                        };
+                        if err.is_fatal()
+                            || err.is_unset()
+                            || err.is_arithmetic()
+                            || err.is_bad_substitution()
+                        {
+                            return Err(err);
+                        }
+                        let _ = shell.display_error(&mut params.stderr(shell), &err);
+                        let mut result = ExecutionResult::general_error();
+                        if !fails_itself(compound) {
+                            shell.set_last_exit_status(result.exit_code.into());
+                            result = count_failure(result, shell, &params).await?;
+                        }
+                        return Ok(result.into());
                     }
                 }
 

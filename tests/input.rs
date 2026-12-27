@@ -245,6 +245,7 @@ async fn a_script_on_standard_input_shares_it() -> io::Result<()> {
         "cat <<$'a b'\n$E one\n$E\necho DATA\na b\nread z; echo \"z=$z\"\nL1\n",
         "cat <<$'E\\tF'\n$E one\n$E\necho DATA\nE\tF\nread z; echo \"z=$z\"\nL1\n",
         "cat <<$'it\\'s'\n$E one\n$E\necho DATA\nit's\nread z; echo \"z=$z\"\nL1\n",
+        "cat <<$$'E'\none\n$$E\necho $((1+1))\nread z; echo \"z=$z\"\nL1\n",
         "cat <<\\$\"E x\"\n$E one\n$E\necho DATA\n$E x\nread z; echo \"z=$z\"\nL1\n",
         "cat <<$'\\x45\\1051'\n$E one\n$E\necho DATA\nEE1\nread z; echo \"z=$z\"\nL1\n",
         // Commands that end late, then one that reads a line which is not a command.

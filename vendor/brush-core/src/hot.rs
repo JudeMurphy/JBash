@@ -727,6 +727,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         }
         let known = (self.names.len(), self.known.clone());
         let suppress = suppress || pipeline.bang;
+        let counted = matches!(pipeline.seq.as_slice(), [ast::Command::Compound(command, _)] if !crate::interp::fails_itself(command));
         let step = match pipeline.seq.as_slice() {
             _ if pipeline.timed.is_some() => None,
             [ast::Command::Simple(command)] => self.simple(command, start, at, suppress),
@@ -747,7 +748,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         Some(Stage {
             after,
             bang: pipeline.bang,
-            strict: self.strict && !suppress,
+            strict: self.strict && !suppress && !counted,
             step,
         })
     }
@@ -771,7 +772,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         };
         let name = name.value.as_str();
         let args = command.suffix.as_ref().map_or(&[][..], |s| s.0.as_slice());
-        if command.prefix.is_some() && name != "read" {
+        if command.prefix.is_some() && (name != "read" || self.shell.funcs().get(name).is_some()) {
             return None;
         }
         if self.shell.funcs().get(name).is_none() && !self.shell.builtins().get(name)?.is_enabled()
@@ -1441,7 +1442,8 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                 None if inside.starts_with(|c: char| c.is_ascii_digit()) => inside.split_at(1),
                 None => inside.split_at(name_length(inside)),
             };
-            if joins(after.bytes().next()) {
+            // `$x[1]` is a text in front of `[1]`, not a place in an array.
+            if joins(after.bytes().next()) || after.trim_start().starts_with('[') {
                 return None;
             }
             if matches!(name.as_bytes(), [b'1'..=b'9']) && self.frames.is_empty() {
@@ -1487,7 +1489,8 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         ) {
             return None;
         }
-        let key = self.expression(key, mark).filter(Expr::pure)?;
+        let key = brush_parser::arithmetic::parse(key).ok()?;
+        let key = self.expression(&key, mark).filter(Expr::pure)?;
         Some((array, Box::new(key), text))
     }
 
@@ -1612,27 +1615,90 @@ fn pattern_of(text: &str) -> Option<Pattern> {
     Some(pieces)
 }
 
-fn matches(pattern: &[Piece], text: &str) -> bool {
-    let Some((first, rest)) = pattern.split_first() else {
-        return text.is_empty();
-    };
-    match first {
-        Piece::Text(plain) => text
-            .strip_prefix(plain.as_str())
-            .is_some_and(|text| matches(rest, text)),
-        Piece::One => text.get(1..).is_some_and(|text| matches(rest, text)),
-        Piece::Any => match rest {
-            [] => true,
-            [Piece::Text(plain)] => text.ends_with(plain.as_str()),
+/// With `?` the text has to be ASCII.
+fn matches(mut pattern: &[Piece], mut text: &str) -> bool {
+    // What follows the last `*`, and the text it was tried on. Those before stay where they
+    // fitted first: they leave the most to the rest.
+    let mut last: Option<(&[Piece], &str)> = None;
+    loop {
+        let next = match pattern {
+            [Piece::Any] => return true,
+            [Piece::Any, Piece::Text(plain)] => return text.ends_with(plain.as_str()),
+            [Piece::Any, rest @ ..] => {
+                last = Some((rest, text));
+                Some((rest, text))
+            }
+            [Piece::Text(plain), rest @ ..] => {
+                text.strip_prefix(plain.as_str()).map(|text| (rest, text))
+            }
+            [Piece::One, rest @ ..] => text.get(1..).map(|text| (rest, text)),
+            [] if text.is_empty() => return true,
+            [] => None,
+        };
+        (pattern, text) = if let Some(next) = next {
+            next
+        } else {
+            let Some((rest, tried)) = &mut last else {
+                return false;
+            };
+            let Some(first) = tried.chars().next() else {
+                return false;
+            };
+            *tried = &tried[first.len_utf8()..];
+            if let [Piece::Text(plain), ..] = rest {
+                let Some(at) = tried.find(plain.as_str()) else {
+                    return false;
+                };
+                *tried = &tried[at..];
+            }
+            (*rest, *tried)
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The plain way: every `*` tries every place.
+    fn slowly(pattern: &[Piece], text: &str) -> bool {
+        match pattern {
+            [] => text.is_empty(),
             [Piece::Text(plain), rest @ ..] => text
-                .match_indices(plain.as_str())
-                .any(|(at, plain)| matches(rest, &text[at + plain.len()..])),
-            rest => text
-                .char_indices()
-                .map(|(at, _)| at)
-                .chain([text.len()])
-                .any(|at| matches(rest, &text[at..])),
-        },
+                .strip_prefix(plain.as_str())
+                .is_some_and(|text| slowly(rest, text)),
+            [Piece::One, rest @ ..] => text.get(1..).is_some_and(|text| slowly(rest, text)),
+            [Piece::Any, rest @ ..] => (0..=text.len()).any(|at| slowly(rest, &text[at..])),
+        }
+    }
+
+    #[test]
+    fn patterns_match_as_if_all_places_were_tried() {
+        let words = |letters: &[&str], most: u32| {
+            let count = letters.len();
+            (0..=most)
+                .flat_map(move |length| (0..count.pow(length)).map(move |n| (length, n)))
+                .map(|(length, n)| {
+                    let letter = |at| letters[n / count.pow(at) % count];
+                    (0..length).map(letter).collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let texts = words(&["a", "b"], 6);
+        for pattern in words(&["a", "b", "*", "?"], 5) {
+            let pieces = pattern_of(&pattern).unwrap();
+            for text in &texts {
+                assert_eq!(
+                    matches(&pieces, text),
+                    slowly(&pieces, text),
+                    "{pattern} {text}"
+                );
+            }
+        }
+        // This took hours.
+        let pieces = pattern_of(&"*a".repeat(40)).unwrap();
+        assert!(!matches(&pieces, &format!("{}b", "a".repeat(1000))));
+        assert!(matches(&pattern_of("é*é*").unwrap(), "éaéé"));
     }
 }
 

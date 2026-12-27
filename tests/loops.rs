@@ -160,6 +160,11 @@ async fn loops_with_arrays_and_parts_of_texts() -> io::Result<()> {
 #[tokio::test]
 async fn loops_with_rounds_for_the_interpreter() -> io::Result<()> {
     like_bash(&[
+        "b=(7 8); a=(1 2); x=a; n=0; s=0; while [ \"$x\" != z ] && [ $n -lt 9 ]; do t=${b[1]}; s=$((s + $x[1])); n=$((n+1)); done; echo $s",
+        "a=(1 2); set -- a; for i in {1..9}; do x=5; s=$((s + ${x}+$i)); y=$((${a[0]}[1])); done; echo $s $y",
+        "read() { echo \"<$IFS>\"; }; for i in 1 2 3 4 5 6 7 8; do IFS=, read a; done",
+        "set -e; for i in {1..9}; do [ $i = 1 ] && x=$i; done; echo $x yes; for i in {1..9}; do if [ $i -gt 0 ]; then { false && :; }; fi; done; echo yes; for i in {1..9}; do { false; }; done; echo no",
+        "trap 'n=$((n+1))' ERR; for i in {1..9}; do { [ $i = 3 ]; }; done; echo $n",
         "for i in {1..40}; do n=$((n+i)); m+=1; k=$k$q$i; done; echo $n $m $k",
         "set -u; for i in {1..40}; do x=1; [ $i = 30 ] && x=$q; done 2>/dev/null; echo no",
         r#"for i in {1..40}; do x="$q"; [ -z "$q" ] && y=$i; [ "$q" ] || z=$i; for w in $q; do z=no; done; done; echo "[$x]$y$z""#,
@@ -249,5 +254,18 @@ async fn a_million_rounds_take_no_time() -> io::Result<()> {
     let run = finish(shell(&own, home.path()).args(["-c", script]).spawn()?, 15);
     let output = run.await?;
     assert_eq!(String::from_utf8_lossy(&output.stdout), "1000000 7\n");
+    Ok(())
+}
+
+/// Each `*` tried all places again, which took seconds for 100 letters.
+#[tokio::test]
+async fn patterns_that_almost_match_take_no_time() -> io::Result<()> {
+    let home = TempDir::new()?;
+    let mut command = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), home.path());
+    let code = "x=; for i in {1..500}; do x=a$x; done
+        for i in {1..20}; do [[ $x == *a*a*a*a*a*a*a*a*b ]] && echo no; [[ $x == *a*a?a* ]] && n=$i; done
+        echo $n";
+    let output = finish(command.args(["-c", code]).spawn()?, 10).await?;
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "20\n");
     Ok(())
 }
