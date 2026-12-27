@@ -33,5 +33,5 @@ fn phone_tables_compare_every_rival() {
         }
         rows += 1;
     }
-    assert_eq!(rows, 5 * 9);
+    assert_eq!(rows, 5 * 9 + 9 + 9 + 8);
 }

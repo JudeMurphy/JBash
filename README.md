@@ -4,12 +4,12 @@
 
 In all four file tasks below, JBash beat **every one of the eight shells we tested**. Same output, checked byte for byte.
 
-Count the lines in [16 files](bench/shell-results.json#L32): **JBash 6.9 ms** · Fish 29 ms · Nushell 36 ms · macOS Bash 59 ms · Zsh 61 ms
+Count the lines in [16 files](bench/shell-results.json#L39): **JBash 9.3 ms** · Fish 71 ms · Nushell 92 ms · macOS Bash 125 ms · Zsh 149 ms
 
 ## Why use JBash
 
-- **Your scripts stay Bash.** Write the pipelines you already write. Check the [compatibility matrix](docs/compatibility.md) before switching.
-- **Fewer programs to start.** `cat file | wc -l` is counted inside the shell, and common file reads run through [JUtils](https://github.com/JudeMurphy/JUtils) in memory.
+- **You write Bash.** Pipelines, functions, arrays and here documents work as you know them. Some parts [still differ](#limits).
+- **Fewer programs to start.** `cat file | wc -l` is counted inside the shell, and common file reads run through [JUtils](https://github.com/JudeMurphy/JUtils) in memory, also a `jutils batch` with several reads.
 - **It is checked.** Every benchmark below compares output, errors and exit status.
 
 ## For AI agents
@@ -30,88 +30,149 @@ Fall back to the project's shell when a script needs something JBash does not su
 
 There is a [skill](.agents/skills/jbash/SKILL.md) for Codex and Claude Code. If an agent only needs to read files, the [JUtils MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) gives it no shell at all.
 
+## Why it beats the others
+
+Speed is one half, measured [below](#how-it-compares). The other half is what an agent gets back. We checked Bash 3.2 and 5.3, Zsh, Dash, Ksh, Brush, Fish and Nushell in the versions named under the tables.
+
+|You need|JBash|The others|
+|---|---|---|
+|**Small pipelines**|`cat`, `grep` and `wc` run inside the shell|They start a program for each part. Nushell has its own commands instead|
+|**Several file reads**|A `jutils batch` runs inside the shell|A program start for each read|
+|**A session for agents**|JSON in, JSON out: status, output, errors and folder for every command|Nushell has an MCP server, the others have nothing like it|
+|**Jobs side by side**|Up to four, answers stay separate and in order|Bash has `&` and `wait`, but the output mixes. Nushell has `par-each`|
+|**Your Bash scripts**|Bash syntax, with [known gaps](#limits)|Bash runs all of them. Fish and Nushell have their own language|
+
+**Where they win:** Dash, Ksh and macOS Bash start faster, Dash also answers trivial commands faster in an open session. Loops that stay inside the shell are faster in [several of them](#where-other-shells-are-faster). Bash is the safe choice for a script that must behave exactly like Bash.
+
 ## How it compares
 
 **Time** is the median for the whole script, startup included. **Speed** is how often it finishes per second. The last column compares each shell with JBash.
 
-### [Count lines in 16 files with `cat | wc -l`](bench/shell-results.json#L32)
+### [Count lines in 16 files with `cat | wc -l`](bench/shell-results.json#L39)
+
+| Shell | Time (ms) | Speed (per s) | vs JBash |
+|---|---:|---:|---:|
+| **JBash** | **9.3** | **107** | **Fastest** |
+| Bash | 125 | 8.0 | 13× slower |
+| Zsh | 149 | 6.7 | 16× slower |
+| Dash | 123 | 8.2 | 13× slower |
+| Ksh | 170 | 5.9 | 18× slower |
+| Brush | 172 | 5.8 | 18× slower |
+| Bash 5 | 141 | 7.1 | 15× slower |
+| Fish | 71 | 14 | 7.6× slower |
+| Nushell | 92 | 11 | 9.9× slower |
+
+### [SHA-256 of a file](bench/shell-results.json#L192)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
 | **JBash** | **6.9** | **145** | **Fastest** |
-| Bash | 59 | 17 | 8.6× slower |
-| Zsh | 61 | 16 | 8.9× slower |
-| Dash | 58 | 17 | 8.4× slower |
-| Ksh | 57 | 18 | 8.3× slower |
-| Brush | 76 | 13 | 11× slower |
-| Bash 5 | 67 | 15 | 9.8× slower |
-| Fish | 29 | 34 | 4.2× slower |
-| Nushell | 36 | 28 | 5.2× slower |
-
-### [SHA-256 of a file](bench/shell-results.json#L182)
-
-| Shell | Time (ms) | Speed (per s) | vs JBash |
-|---|---:|---:|---:|
-| **JBash** | **5.8** | **173** | **Fastest** |
-| Bash | 17 | 57 | 3.0× slower |
-| Zsh | 18 | 55 | 3.1× slower |
-| Dash | 16 | 62 | 2.8× slower |
-| Ksh | 17 | 59 | 2.9× slower |
-| Brush | 22 | 45 | 3.8× slower |
-| Bash 5 | 23 | 43 | 4.0× slower |
-| Fish | 19 | 52 | 3.3× slower |
-| Nushell | 24 | 41 | 4.2× slower |
+| Bash | 21 | 47 | 3.1× slower |
+| Zsh | 25 | 41 | 3.6× slower |
+| Dash | 21 | 47 | 3.1× slower |
+| Ksh | 22 | 46 | 3.2× slower |
+| Brush | 31 | 33 | 4.4× slower |
+| Bash 5 | 33 | 31 | 4.7× slower |
+| Fish | 26 | 38 | 3.8× slower |
+| Nushell | 33 | 30 | 4.8× slower |
 
 <details>
-<summary><strong>Three more tasks, including the one Dash and Ksh win</strong></summary>
+<summary><strong>Three more tasks, including the one JBash does not win</strong></summary>
 
-### [Count hits in 16 files with `grep | wc -l`](bench/shell-results.json#L82)
-
-| Shell | Time (ms) | Speed (per s) | vs JBash |
-|---|---:|---:|---:|
-| **JBash** | **6.0** | **167** | **Fastest** |
-| Bash | 55 | 18 | 9.2× slower |
-| Zsh | 57 | 18 | 9.4× slower |
-| Dash | 51 | 20 | 8.5× slower |
-| Ksh | 53 | 19 | 8.8× slower |
-| Brush | 67 | 15 | 11× slower |
-| Bash 5 | 61 | 16 | 10× slower |
-| Fish | 30 | 33 | 5.1× slower |
-| Nushell | 33 | 30 | 5.6× slower |
-
-### [Count hits in 16 files with `grep -cF`](bench/shell-results.json#L132)
+### [Count hits in 16 files with `grep | wc -l`](bench/shell-results.json#L90)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
-| **JBash** | **5.8** | **172** | **Fastest** |
-| Bash | 41 | 24 | 7.1× slower |
-| Zsh | 40 | 25 | 6.9× slower |
-| Dash | 37 | 27 | 6.4× slower |
-| Ksh | 38 | 26 | 6.6× slower |
-| Brush | 46 | 22 | 7.9× slower |
-| Bash 5 | 47 | 21 | 8.0× slower |
-| Fish | 25 | 40 | 4.3× slower |
-| Nushell | 29 | 34 | 5.0× slower |
+| **JBash** | **7.6** | **131** | **Fastest** |
+| Bash | 84 | 12 | 11× slower |
+| Zsh | 90 | 11 | 12× slower |
+| Dash | 84 | 12 | 11× slower |
+| Ksh | 89 | 11 | 12× slower |
+| Brush | 123 | 8.1 | 16× slower |
+| Bash 5 | 107 | 9.4 | 14× slower |
+| Fish | 62 | 16 | 8.1× slower |
+| Nushell | 62 | 16 | 8.2× slower |
 
-### [Print “ready”](bench/shell-results.json#L232)
+### [Count hits in 16 files with `grep -cF`](bench/shell-results.json#L141)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
-| **JBash** | **3.6** | **276** | Not first |
-| Bash | 4.0 | 249 | 1.1× slower |
-| Zsh | 4.2 | 236 | 1.2× slower |
-| Dash | 2.8 | 362 | 1.3× faster |
-| Ksh | 3.2 | 315 | 1.1× faster |
-| Brush | 6.5 | 153 | 1.8× slower |
-| Bash 5 | 9.3 | 108 | 2.6× slower |
-| Fish | 5.5 | 181 | 1.5× slower |
-| Nushell | 9.9 | 101 | 2.7× slower |
+| **JBash** | **8.2** | **122** | **Fastest** |
+| Bash | 88 | 11 | 11× slower |
+| Zsh | 93 | 11 | 11× slower |
+| Dash | 86 | 12 | 10× slower |
+| Ksh | 90 | 11 | 11× slower |
+| Brush | 112 | 8.9 | 14× slower |
+| Bash 5 | 105 | 9.5 | 13× slower |
+| Fish | 58 | 17 | 7.1× slower |
+| Nushell | 64 | 16 | 7.8× slower |
+
+### [Print “ready”](bench/shell-results.json#L243)
+
+| Shell | Time (ms) | Speed (per s) | vs JBash |
+|---|---:|---:|---:|
+| **JBash** | **6.2** | **161** | Not first |
+| Bash | 5.7 | 177 | 1.1× faster |
+| Zsh | 8.8 | 113 | 1.4× slower |
+| Dash | 5.0 | 200 | 1.2× faster |
+| Ksh | 5.6 | 179 | 1.1× faster |
+| Brush | 13 | 79 | 2.0× slower |
+| Bash 5 | 17 | 59 | 2.7× slower |
+| Fish | 11 | 95 | 1.7× slower |
+| Nushell | 17 | 58 | 2.8× slower |
 
 </details>
 
-[Apple M3 Ultra · macOS 27.0.1 · JBash 073cc34 · Bash 3.2.57 and 5.3.20 · Zsh 5.9 · Dash build 16 · Ksh 93u+ · Brush 0.5.0 · Fish 4.10.0 · Nu 0.118.0](bench/shell-results.json)
+[Apple M3 Ultra · macOS 27.0.1 · JBash 02b5b3c with JUtils 2cc38da · Bash 3.2.57 and 5.3.20 · Zsh 5.9 · Dash build 16 · Ksh 93u+ · Brush 0.5.0 · Fish 4.10.0 · Nu 0.118.0](bench/shell-results.json)
 
-[31 randomized rounds](bench/shell-results.json) per task with a warm cache. Nushell uses its external-command syntax. Every run checked exact bytes, stderr and exit status. [Reproduce the comparison](bench/README.md).
+[31 randomized rounds](bench/shell-results.json) per task with a warm cache. Nushell uses its external-command syntax. Every run checked exact bytes, stderr and exit status. [Reproduce the comparison](bench/README.md). Other work kept the Mac busy during this run (load average 58 on 32 cores at the start), so times are higher than on an idle Mac. All tools ran under the same conditions in shuffled order.
+
+### Where other shells are faster
+
+These scripts start no other program, so only the shell's own speed counts.
+
+#### [20,000 rounds of a `while` loop](bench/shell-language.json#L814)
+
+| Shell | Time (ms) | Speed (per s) | vs JBash |
+|---|---:|---:|---:|
+| **JBash** | **44** | **23** | Not first |
+| Bash | 57 | 17 | 1.3× slower |
+| Bash 5 | 52 | 19 | 1.2× slower |
+| macOS Zsh | 40 | 25 | 1.1× faster |
+| Zsh | 42 | 24 | tie |
+| Dash | 37 | 27 | 1.2× faster |
+| Ksh | 27 | 37 | 1.6× faster |
+| Brush | 117 | 8.6 | 2.6× slower |
+| Nushell | 22 | 45 | 2.0× faster |
+
+#### [5,000 function calls](bench/shell-language.json#L1113)
+
+| Shell | Time (ms) | Speed (per s) | vs JBash |
+|---|---:|---:|---:|
+| **JBash** | **27** | **38** | Not first |
+| Bash | 31 | 32 | 1.2× slower |
+| Bash 5 | 32 | 31 | 1.2× slower |
+| macOS Zsh | 40 | 25 | 1.5× slower |
+| Zsh | 42 | 24 | 1.6× slower |
+| Dash | 21 | 47 | 1.2× faster |
+| Ksh | 20 | 51 | 1.3× faster |
+| Brush | 57 | 18 | 2.1× slower |
+| Nushell | 21 | 47 | 1.2× faster |
+
+#### [5,000 lines with `while read`](bench/shell-language.json#L2707)
+
+| Shell | Time (ms) | Speed (per s) | vs JBash |
+|---|---:|---:|---:|
+| **JBash** | **38** | **27** | Not first |
+| Bash | 26 | 38 | 1.4× faster |
+| Bash 5 | 32 | 31 | 1.2× faster |
+| macOS Zsh | 36 | 27 | tie |
+| Zsh | 38 | 26 | tie |
+| Dash | 13 | 76 | 2.9× faster |
+| Ksh | 18 | 56 | 2.1× faster |
+| Brush | 56 | 18 | 1.5× slower |
+
+Same Mac, 31 shuffled rounds, load average 49 on 32 cores. Newest versions here: Zsh 5.9.3, Dash 0.5.13.6 and Ksh 93u+m 1.0.10. macOS Zsh is 5.9. Fish was not part of these three, and Nushell not of the last one.
 
 ## Install
 With rustup and the Xcode Command Line Tools, build from sibling checkouts.
@@ -129,9 +190,9 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 ```
 
 ## Limits
-- Dash and Ksh printed “ready” faster. An open Dash session also answers trivial commands faster.
+- Dash prints “ready” about 1 ms faster, macOS Bash and Ksh about half a millisecond. In very short scripts this start-up time decides. An open Dash session also answers trivial commands faster.
 - Terminal output, redirections and unsupported pipelines can require external programs.
-- Bash compatibility is incomplete.
+- JBash is not a full replacement for Bash. `select` does not work, and a `RETURN` trap set inside a function does not run. Namerefs, `disown`, `SECONDS=` and `RANDOM=` behave differently. Some failures return another exit code than in Bash, and error messages have other words. The [compatibility page](docs/compatibility.md) has the details. Use Bash for scripts that need these.
 
 JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The [patched core](vendor/brush-core) retains its [MIT license](vendor/brush-core/LICENSE).
 

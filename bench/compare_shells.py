@@ -47,9 +47,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rounds", type=int, default=31)
     parser.add_argument("--revision", required=True)
+    parser.add_argument("--jbash", type=Path, default=Path.home() / ".local/bin/jbash")
     args = parser.parse_args()
     shells = {
-        "JBash": [str(Path.home() / ".local/bin/jbash")],
+        "JBash": [str(args.jbash.resolve())],
         "bash": ["/bin/bash"], "zsh": ["/bin/zsh", "-f"],
         "dash": ["/bin/dash"], "ksh": ["/bin/ksh"],
         "brush": [shutil.which("brush")],
@@ -57,16 +58,20 @@ def main():
         "fish": [shutil.which("fish"), "--no-config"],
         "nu": [shutil.which("nu"), "--no-config-file", "--no-history"],
     }
+    # An extra line, not a competitor: the same JBash without a SHELL variable.
+    shells["JBash without SHELL"] = shells["JBash"]
     rng = random.Random(42)
     report = {
         "utc": datetime.now(timezone.utc).isoformat(),
         "machine": sp.check_output(["sysctl", "-n", "machdep.cpu.brand_string"], text=True).strip(),
         "macOS": platform.mac_ver()[0], "python": platform.python_version(),
-        "revision": args.revision, "rounds": args.rounds, "versions": {},
+        "revision": args.revision, "rounds": args.rounds,
+        "load_average": [round(n, 1) for n in os.getloadavg()], "versions": {},
         "sha256": {}, "tasks": {},
     }
     with tempfile.TemporaryDirectory() as folder:
-        env = {"PATH": "/usr/bin:/bin", "HOME": folder, "TMPDIR": folder}
+        bare = {"PATH": "/usr/bin:/bin", "HOME": folder, "TMPDIR": folder}
+        env = dict(bare, SHELL="/bin/zsh")
         for name, (exe, *flags) in shells.items():
             if not exe or not Path(exe).is_file():
                 raise SystemExit(f"Missing {name}")
@@ -94,7 +99,7 @@ def main():
                 for name in order:
                     before = resource.getrusage(resource.RUSAGE_CHILDREN)
                     start = time.perf_counter_ns()
-                    result = sp.run(runs[name], env=env, cwd=folder, stdin=sp.DEVNULL, capture_output=True)
+                    result = sp.run(runs[name], env=bare if name.endswith("without SHELL") else env, cwd=folder, stdin=sp.DEVNULL, capture_output=True)
                     wall = (time.perf_counter_ns() - start) // 1000
                     after = resource.getrusage(resource.RUSAGE_CHILDREN)
                     cpu = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)

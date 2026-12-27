@@ -220,11 +220,15 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
         let script = r#"PATH=$HOME/.local/bin:$PATH
             jutils grep -nF fn src/a.rs
             LC_ALL=C ~/.local/bin/jutils batch head -n 2 src/a.rs ::: wc -l src/a.rs
-            echo "$? ${PIPESTATUS[*]} $_"
-            jutils batch grep -F absent src/a.rs ::: cat src/a.rs
             echo "$? ${PIPESTATUS[*]} $_""#;
         compare(home, script, false).await?;
         assert!(!forked(home, script, true).await?);
+        // A miss goes to the CLI, which runs every stage and names the failed one.
+        // No redirection here: it would keep the call off the in-process path.
+        let miss = r#"PATH=$HOME/.local/bin:$PATH
+            jutils batch grep -F absent src/a.rs ::: cat src/a.rs
+            echo "$? ${PIPESTATUS[*]} $_""#;
+        compare(home, miss, false).await?;
         compare(
             home,
             "LC_ALL=C ~/.local/bin/jutils grep -F fn src/binary",

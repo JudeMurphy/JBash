@@ -15,7 +15,11 @@ Honor the project's trusted shell path and any explicit interpreter or shebang. 
 
 Use the runner's shell setting when available or `-c` under a fixed shell. Retain the working directory, environment, sandbox and command approvals. If JBash is unavailable, use the project's normal runner for routine work. Report the gap for a JBash-specific request. Leave the login shell, startup files and agent settings alone.
 
-A job started with `&` goes on after a `-c` command or script has ended, as in Bash, and `$!` is its process ID. Whoever reads the output waits for every process that still holds it, so give a job that is to stay `>FILE 2>&1`. Don't start it inside a pipeline: there the script waits for it.
+## Know what differs from Bash
+
+- A job started with `&` goes on after a `-c` command or script has ended, as in Bash, and `$!` is its process ID. Whoever reads the output waits for every process that still holds it, so give a job that is to stay `>FILE 2>&1`. Don't start it inside a pipeline: there the script waits for it.
+- Use `/bin/bash` for `select`, it is a syntax error here.
+- `SECONDS=`, `RANDOM=`, namerefs, `disown`, `printf '%(…)T'`, and `RETURN` or `DEBUG` traps behave differently. The [compatibility page](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md) has the rest.
 
 ## Keep state across requests
 
@@ -67,7 +71,7 @@ Command substitution strips trailing newlines. Use streaming search for large fi
 
 ## Fuse approved read-only pipelines
 
-With the paired JUtils reader, ordinary single commands and compatible `jutils batch` calls can also stay in the shell. For example, `jbash -c 'grep -nF key file; head -n 2 file; wc -l file'` can run without children. A redirection such as `head -n 2 file >out` runs separately. Build with a sibling JUtils checkout containing `reads/`. Write folder searches as plain `grep -rn TEXT DIR`: they start the `jutils` installed next to `jbash`, which is several times faster than `/usr/bin/grep` and gives the same lines.
+With the paired JUtils reader, ordinary single commands and compatible `jutils batch` calls can also stay in the shell. For example, `jbash -c 'grep -nF key file; head -n 2 file; wc -l file'` can run without children. A redirection such as `head -n 2 file >out` runs separately. Build with a sibling JUtils checkout containing `reads/`. Install both from the same release: JBash hands a `jutils batch` with a miss, Git or `::` filters to the installed `jutils`, which runs every stage and names the miss on stderr. Write folder searches as plain `grep -rn TEXT DIR`: they start the `jutils` installed next to `jbash`, which is several times faster than `/usr/bin/grep` and gives the same lines.
 
 Builds advertising `--no-fuse` automatically fuse eligible noninteractive pipelines with captured output. Pass `--no-fuse` when separate launches are required for approvals, sandboxing or auditing. On older builds use `--fuse` only when the runner permits in-process reads. Preserve locale-sensitive behavior. Use `LC_ALL=C` only for byte semantics.
 

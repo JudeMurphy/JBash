@@ -20,9 +20,8 @@ fn files_of_any_size(shell: &Shell<impl ShellExtensions>) -> bool {
         rlim_max: 0,
     };
     // SAFETY: limit is a writable rlimit for this call.
-    unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0 }
-        && limit.rlim_cur == libc::RLIM_INFINITY
-        && shell.limits().same_file_size()
+    let known = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } == 0;
+    known && limit.rlim_cur == libc::RLIM_INFINITY && shell.limits().same_file_size()
 }
 
 // A native writer must receive SIGXFSZ itself. Rust stdout also suppresses EBADF.
