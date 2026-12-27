@@ -142,10 +142,17 @@ fn write(
     file.flush().map_err(|error| (error, length))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Read,
+    Write,
+    IntegerAdd,
+}
+
 struct Program {
     /// Those without a name end with the round, such as the arguments of a function.
     names: Vec<String>,
-    assigned: Vec<bool>,
+    assigned: Vec<Access>,
     arrays: Vec<(String, bool)>,
     /// Whether a variable without a value is an error.
     nounset: bool,
@@ -402,8 +409,11 @@ fn value(text: &str) -> Value {
 
 /// Whether a value is all there is to a variable.
 fn simple(var: &ShellVariable) -> bool {
-    !var.is_treated_as_integer()
-        && !var.is_treated_as_nameref()
+    !var.is_treated_as_integer() && untransformed(var)
+}
+
+fn untransformed(var: &ShellVariable) -> bool {
+    !var.is_treated_as_nameref()
         && !var.is_trace_enabled()
         && matches!(
             var.get_update_transform(),
@@ -476,7 +486,7 @@ struct Compiler<'a, SE: ShellExtensions> {
 /// What the loop needs, besides its names.
 #[derive(Clone, Default)]
 struct Known {
-    assigned: Vec<bool>,
+    assigned: Vec<Access>,
     arrays: Vec<(String, bool)>,
     reads: bool,
     prints: bool,
@@ -608,7 +618,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             return Some(slot);
         }
         if let Some(var) = self.shell.env_var(name)
-            && !(simple(var) && matches!(var.value(), ShellValue::String(_)))
+            && !(untransformed(var) && matches!(var.value(), ShellValue::String(_)))
         {
             return None;
         }
@@ -626,19 +636,26 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
 
     fn place(&mut self, name: &str) -> usize {
         self.names.push(name.to_owned());
-        self.known.assigned.push(false);
+        self.known.assigned.push(Access::Read);
         self.names.len() - 1
     }
 
     fn set(&mut self, name: &str) -> Option<usize> {
+        self.write_slot(name, Access::Write)
+    }
+
+    fn write_slot(&mut self, name: &str, access: Access) -> Option<usize> {
         if special(name) || !env::valid_variable_name(name) {
             return None;
         }
         let slot = self.slot(name)?;
-        if self.local(name).is_none() && self.shell.env_var(name).is_some_and(|v| v.is_readonly()) {
+        if self.local(name).is_none()
+            && let Some(var) = self.shell.env_var(name)
+            && (var.is_readonly() || var.is_treated_as_integer() != (access == Access::IntegerAdd))
+        {
             return None;
         }
-        self.known.assigned[slot] = true;
+        self.known.assigned[slot] = access;
         Some(slot)
     }
 
@@ -1033,6 +1050,24 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             }
             _ => return None,
         };
+        if assignment.append
+            && self.local(name).is_none()
+            && self
+                .shell
+                .env_var(name)
+                .is_some_and(ShellVariable::is_treated_as_integer)
+        {
+            // Only literal decimal increments. Expressions and octal need the interpreter.
+            let add = canonical(&word.value)?;
+            let slot = self.write_slot(name, Access::IntegerAdd)?;
+            let sum = Expr::Binary(
+                Op::Add,
+                Box::new(Expr::Variable(slot)),
+                Box::new(Expr::Number(add)),
+            );
+            // Assignment succeeds even when the sum is zero.
+            return Some(Step::Set(slot, Word::Parts(vec![Part::Number(sum)])));
+        }
         let slot = self.set(name)?;
         let mut word = self.quoted(&word.value)?;
         if assignment.append {
@@ -1900,10 +1935,24 @@ impl State {
                     return Some(Value::Unset);
                 }
                 let Some((_, var)) = shell.env().get(name) else {
-                    return Some(Value::Unset);
+                    return (*assigned != Access::IntegerAdd).then_some(Value::Unset);
                 };
+                // Recheck the declaration each time a compiled loop resumes.
                 match var.value() {
-                    ShellValue::String(text) if plain(var, *assigned) => Some(value(text)),
+                    ShellValue::String(text)
+                        if var.is_treated_as_integer()
+                            && untransformed(var)
+                            && (*assigned == Access::Read
+                                || (*assigned == Access::IntegerAdd && !var.is_readonly())) =>
+                    {
+                        canonical(text).map(Value::Number)
+                    }
+                    ShellValue::String(text)
+                        if *assigned != Access::IntegerAdd
+                            && plain(var, *assigned == Access::Write) =>
+                    {
+                        Some(value(text))
+                    }
                     _ => None,
                 }
             })
@@ -1967,7 +2016,10 @@ impl State {
                 _ => continue,
             };
             if let Some((_, var)) = shell.env_mut().get_mut(name) {
-                if let Some(old) = var.plain_text() {
+                if var.is_treated_as_integer() {
+                    // Both values are canonical decimal strings, so ASCII stays true.
+                    *var.value_mut() = ShellValue::String(text);
+                } else if let Some(old) = var.plain_text() {
                     *old = text;
                 }
             } else {

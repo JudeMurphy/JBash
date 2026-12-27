@@ -26,6 +26,9 @@ async fn loops_that_compute() -> io::Result<()> {
         "set -e; i=0; while [ $i -lt 30 ]; do i=$((i+1)); [ $i != 25 ] && x=$i; done; echo $i $x",
         "set -u; for i in {1..30}; do x=$i; if [ $i = 20 ]; then y=$z; fi; done; echo $x",
         "declare -i n; for i in {1..30}; do n+=1; done; echo $n",
+        "set -e; declare -i n=-40; while ((n<40)); do n+=2; done; echo $n $?; n+=2+3; echo $n",
+        "declare -i n=0; for i in {1..40}; do n+=010; done; echo $n",
+        "declare -i n=1; for i in {1..40}; do n+=-3; n=2*n; done; echo $n",
         "for i in {1..30}; do n=08; m=$((n+1)); done; echo $m",
         "for i in {1..30}; do n=010; m=$((n+1)); done; echo $m $n",
         "f() { local i; for i in {1..30}; do a=$i; local_=$1$i; done; echo $i; }; i=q; f zz; echo $i $a $local_",
@@ -243,6 +246,32 @@ async fn a_loop_ends_when_nobody_reads() -> io::Result<()> {
     let script = "i=0; while :; do i=$((i+1)); echo $i; done | head -n 2; echo ${PIPESTATUS[*]}";
     let output = finish(shell(&own, home.path()).args(["-c", script]).spawn()?, 20).await?;
     assert_eq!(String::from_utf8_lossy(&output.stdout), "1\n2\n141 0\n");
+    Ok(())
+}
+
+/// Both counters should run in whole rounds. Compare in the same build, as in jobs.rs.
+#[tokio::test]
+async fn declared_integer_addition_keeps_up_with_arithmetic() -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    let home = TempDir::new()?;
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let mut best = [Duration::MAX; 2];
+    for _ in 0..3 {
+        for (time, (init, step)) in best
+            .iter_mut()
+            .zip([("n=0", "((++n))"), ("declare -i n=0", "n+=1")])
+        {
+            let code = format!("{init}; while ((n<80000)); do {step}; done; echo $n");
+            let mut cmd = shell(&own, home.path());
+            let start = Instant::now();
+            let output = finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
+            *time = start.elapsed().min(*time);
+            assert!(output.status.success());
+            assert_eq!(output.stdout, b"80000\n");
+            assert!(output.stderr.is_empty());
+        }
+    }
+    assert!(best[1] < best[0] * 4, "arithmetic and declare -i: {best:?}");
     Ok(())
 }
 

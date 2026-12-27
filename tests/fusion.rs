@@ -1251,6 +1251,12 @@ async fn integer_declarations_store_each_value_before_the_next() -> io::Result<(
 async fn integer_variables_evaluate_every_assignment() -> io::Result<()> {
     let tmp = TempDir::new()?;
     let home = tmp.path();
+    compare(
+        home,
+        "declare -i n=0; while ((n<20000)); do n+=1; done; echo $n",
+        true,
+    )
+    .await?;
     for code in [
         r#"declare -i x=1; x=2+3; echo "$x""#,
         r#"declare -i x=2*3 y; x+=2*2; y='x + 1'; y=$y+$y; echo "$x $y""#,
