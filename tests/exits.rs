@@ -557,3 +557,19 @@ async fn a_syntax_error_in_eval_fails_only_its_command() -> io::Result<()> {
     assert_eq!((output.stdout, output.status.code()), (vec![], Some(2)));
     Ok(())
 }
+
+/// Only the line with the error ended, so half a result with status 0 looked like a whole one.
+#[tokio::test]
+async fn an_error_ends_all_lines_of_a_substitution() -> io::Result<()> {
+    like_bash(&[
+        "x=$(\necho a\necho $((1/0))\necho b\n); echo \"[$x]\" $?",
+        "x=$(\necho a\nreadonly r=1; r=2\necho b\n); echo \"[$x]\" $?",
+        "x=$(\necho a\nf() { echo $((1/0)); echo f; }; f\necho b\n) || echo or; echo \"[$x]\"",
+        "x=$(\necho a\n(echo $((1/0)))\necho b\n); echo \"[$x]\" $?",
+        "x=$(\necho a\nfalse\necho $?\nexit 4\necho b\n); echo \"[$x]\" $?",
+        "x=$(\ntrap 'echo bye' EXIT\necho $((1/0))\necho b\n); echo \"[$x]\" $?",
+        "set -e; x=$(\necho a\nfalse\necho b\n) || echo or; echo \"[$x]\"",
+        "echo \"$(\necho a\necho $((1/0))\necho b\n)\"; echo $?",
+    ])
+    .await
+}

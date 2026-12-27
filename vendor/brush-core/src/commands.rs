@@ -1347,14 +1347,18 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     let cmd_join_handle = shell
         .task_spawner()
         .spawn_blocking(async move {
-            if let Ok(program) = &parse_result
-                && program.complete_commands.iter().any(interp::needs_process)
-            {
-                // There's one list for each line.
-                let lines = program.complete_commands.iter();
-                let list = lines.flat_map(|list| list.0.iter().cloned()).collect();
-                return interp::run_subshell(&ast::CompoundList(list), subshell, params).await;
-            }
+            let parse_result = match parse_result {
+                // There's one list for each line. As in `( )` an error ends all of them.
+                Ok(program)
+                    if program.complete_commands.len() > 1
+                        || program.complete_commands.iter().any(interp::needs_process) =>
+                {
+                    let lines = program.complete_commands.into_iter();
+                    let list = ast::CompoundList(lines.flat_map(|list| list.0).collect());
+                    return interp::run_subshell(&list, subshell, params).await;
+                }
+                parsed => parsed,
+            };
             let result = subshell
                 .run_parsed_result(parse_result, &crate::SourceInfo::from("main"), &params)
                 .await?;
