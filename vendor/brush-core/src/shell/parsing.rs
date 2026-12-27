@@ -54,7 +54,15 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
     }
 
     /// JBash: the lines before the one that can't be parsed.
-    pub(crate) fn parse_before_error(&self, text: &[u8]) -> brush_parser::ast::Program {
+    pub(crate) fn parse_before_error(&self, mut text: &[u8]) -> brush_parser::ast::Program {
+        // The reader stops at bytes that aren't UTF-8 before it has passed on the newline in
+        // front of them, as in a script with packed data after its `exit`.
+        if let Err(error) = std::str::from_utf8(text) {
+            let lines = text[..error.valid_up_to()]
+                .iter()
+                .rposition(|byte| *byte == b'\n');
+            text = &text[..lines.map_or(0, |at| at + 1)];
+        }
         create_parser(text, &self.parser_options()).parse_program_before_error()
     }
 

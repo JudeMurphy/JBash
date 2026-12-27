@@ -1015,6 +1015,15 @@ async fn a_binary_file_is_no_script() -> io::Result<()> {
         (b"echo a\n:\0\necho b\n".to_vec(), "a\nb\n", "", 0),
         (b"#!/bin/sh\necho a\n:\0\n".to_vec(), "a\n", "", 0),
         (b"".to_vec(), "", "", 0),
+        // Packed data after the end of an installer.
+        (
+            b"echo a\nexit 4\n\xff\xfe\0\0if )(\n".to_vec(),
+            "a\n",
+            "",
+            4,
+        ),
+        (b"echo a\necho b \xff\nexit 4\n".to_vec(), "a\n", "UTF-8", 2),
+        (b"if :; then\necho a\n\xff\nfi\n".to_vec(), "", "UTF-8", 2),
     ];
     let program = jbash(env!("CARGO_BIN_EXE_jbash"));
     for (text, stdout, stderr, status) in checks {
