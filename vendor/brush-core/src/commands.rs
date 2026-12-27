@@ -1059,9 +1059,6 @@ pub(crate) async fn invoke_shell_function(
 /// Turns the result of a function's body into the result of its call.
 pub(crate) fn end_function(mut result: ExecutionResult) -> Result<ExecutionResult, error::Error> {
     match result.next_control_flow {
-        ExecutionControlFlow::BreakLoop { .. } | ExecutionControlFlow::ContinueLoop { .. } => {
-            return error::unimp("break or continue returned from function invocation");
-        }
         ExecutionControlFlow::ReturnFromFunctionOrScript => {
             // It's now been handled.
             result.next_control_flow = ExecutionControlFlow::Normal;

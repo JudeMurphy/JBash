@@ -13,6 +13,15 @@ use crate::{
 };
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
+    /// JBash: returns how many loops run around the current command.
+    pub const fn loops(&self) -> usize {
+        self.loops
+    }
+
+    pub(crate) const fn loops_mut(&mut self) -> &mut usize {
+        &mut self.loops
+    }
+
     /// JBash: returns the shell's file mode mask and resource limits.
     #[cfg(unix)]
     pub const fn limits(&self) -> &crate::sys::limits::Limits {

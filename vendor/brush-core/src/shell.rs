@@ -114,6 +114,9 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// Clone depth from the original ancestor shell.
     depth: usize,
 
+    /// JBash: how many loops run around the current command, in callers too.
+    loops: usize,
+
     /// The number the `\#` prompt escape shows: 1, plus one for each command the
     /// interactive loop has run.
     command_number: usize,
@@ -212,6 +215,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             key_bindings: self.key_bindings.clone(),
             history: self.history.clone(),
             depth: self.depth + 1,
+            loops: self.loops,
             command_number: self.command_number,
             #[cfg(unix)]
             limits: self.limits.for_subshell(),

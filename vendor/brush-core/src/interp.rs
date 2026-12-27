@@ -746,7 +746,7 @@ async fn finish_pipeline(
         };
         for signal in signals {
             let handler = shell.invoke_trap_handler(signal, params).await?;
-            if handler.is_return_or_exit() {
+            if !handler.is_normal_flow() {
                 shell.set_last_exit_status(handler.exit_code.into());
                 return Ok(handler);
             }
@@ -1116,13 +1116,9 @@ impl Execute for ast::CompoundCommand {
                 let result = list.execute(&mut subshell, params).await;
                 Ok(subshell.leave_subshell(result, params).await)
             }
-            Self::ForClause(f) => f.execute(shell, params).await,
             Self::CaseClause(c) => c.execute(shell, params).await,
             Self::IfClause(i) => i.execute(shell, params).await,
-            Self::WhileClause(w) => (WhileOrUntil::While, w).execute(shell, params).await,
-            Self::UntilClause(u) => (WhileOrUntil::Until, u).execute(shell, params).await,
             Self::Arithmetic(a) => a.execute(shell, params).await,
-            Self::ArithmeticForClause(a) => a.execute(shell, params).await,
             Self::Coprocess(c) => c.execute(shell, params).await,
             Self::ExtendedTest(e) => {
                 let result =
@@ -1132,6 +1128,21 @@ impl Execute for ast::CompoundCommand {
                         1
                     };
                 Ok(ExecutionResult::new(result))
+            }
+            Self::ForClause(_)
+            | Self::WhileClause(_)
+            | Self::UntilClause(_)
+            | Self::ArithmeticForClause(_) => {
+                *shell.loops_mut() += 1;
+                let result = match self {
+                    Self::ForClause(f) => f.execute(shell, params).await,
+                    Self::WhileClause(w) => (WhileOrUntil::While, w).execute(shell, params).await,
+                    Self::UntilClause(u) => (WhileOrUntil::Until, u).execute(shell, params).await,
+                    Self::ArithmeticForClause(a) => a.execute(shell, params).await,
+                    _ => unreachable!(),
+                };
+                *shell.loops_mut() -= 1;
+                result
             }
         }
     }

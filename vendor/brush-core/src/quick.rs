@@ -180,8 +180,10 @@ fn one<SE: ShellExtensions>(
                 let builtin = shell.builtins().get(name).filter(|b| b.is_enabled())?;
                 fast = builtin.fast();
                 flow = match name {
-                    "break" => ExecutionControlFlow::BreakLoop { levels: 0 },
-                    "continue" => ExecutionControlFlow::ContinueLoop { levels: 0 },
+                    "break" if shell.loops() > 0 => ExecutionControlFlow::BreakLoop { levels: 0 },
+                    "continue" if shell.loops() > 0 => {
+                        ExecutionControlFlow::ContinueLoop { levels: 0 }
+                    }
                     "return" if shell.in_function() || shell.in_sourced_script() => {
                         ExecutionControlFlow::ReturnFromFunctionOrScript
                     }

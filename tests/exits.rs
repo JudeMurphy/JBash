@@ -44,3 +44,26 @@ async fn printf_reports_a_bad_number() -> io::Result<()> {
     ])
     .await
 }
+
+/// `break` outside a loop ended the script with 0, and nothing after it ran.
+#[tokio::test]
+async fn break_ends_loops_only() -> io::Result<()> {
+    like_bash(&[
+        "break; echo $?; continue; echo $?; break abc; echo $?; exit 3",
+        "f() { break; echo in; }; f; echo $?; break && echo yes; ! break; echo $?",
+        "(break; echo a); x=$(continue; echo b); echo $x; { break; echo c; }; set -e; break; echo d",
+        "case a in a) break;; esac; echo a; echo 'break; echo in' >s; . ./s; echo $?",
+        "while read -r l; do break; done <<<x; break; echo $?; trap 'break; echo t' EXIT",
+        "f() { break; }; for i in 1 2; do f; echo no; done; echo $i",
+        "f() { continue; }; for i in 1 2; do f; echo no; done; echo $i",
+        "for i in 1 2; do (break; echo no); echo $?; done; for i in 1 2; do eval break; done; echo $i",
+        "for i in 1 2; do for j in 1 2; do break 9; done; echo no; done; echo $? $i $j",
+        "for i in 1 2; do for j in 1 2; do continue 9; done; echo no; done; echo $? $i $j",
+        "for i in 1 2; do for j in 1 2; do continue 2; done; echo no; done; echo $? $i $j",
+        "for i in 1 2; do break 0; echo no; done; echo $? $i; while break; do echo no; done; echo $?",
+        "for i in 1 2; do break abc; echo no; done; echo no",
+        "for i in 1 2; do break 1 2; echo no; done; echo no",
+        "trap 'break' USR1; for i in 1 2 3; do kill -USR1 $$; :; done; echo $i",
+    ])
+    .await
+}

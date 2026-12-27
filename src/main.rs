@@ -3,6 +3,7 @@ mod condition;
 mod core;
 mod kill;
 mod limits;
+mod loops;
 mod printf;
 mod session;
 mod wait;
@@ -159,6 +160,14 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
         .builtin(
             "kill",
             brush_core::builtins::Registration::of::<kill::Kill>(),
+        )
+        .builtin(
+            "break",
+            brush_core::builtins::Registration::of::<loops::Loops>(),
+        )
+        .builtin(
+            "continue",
+            brush_core::builtins::Registration::of::<loops::Loops>(),
         )
         .builtin(
             "umask",
