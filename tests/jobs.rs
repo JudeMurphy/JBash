@@ -192,7 +192,8 @@ async fn loops_that_limit_jobs_end() -> io::Result<()> {
 
     // As Bash 5.3: jobs that have ended are still there for `wait -n`, each once.
     let tmp = TempDir::new()?;
-    let code = "(exit 4) & sleep 0.1; (exit 5) & sleep 0.1; echo a | cat; jobs; \
+    let code = "over() { while [ -n \"$(jobs -r)\" ]; do sleep 0.01; done; }; \
+        (exit 4) & over; (exit 5) & over; echo a | cat; jobs; \
         wait -n; echo $?; wait -n; echo $?; wait -n; echo $?";
     let ours = run(jbash(tmp.path()).args(["-c", code]), "").await?;
     assert_eq!(
