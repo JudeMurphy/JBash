@@ -430,6 +430,11 @@ async fn programs_get_no_files_of_other_jobs() -> io::Result<()> {
 #[tokio::test]
 async fn a_subshell_has_signals_of_its_own() -> io::Result<()> {
     let checks = [
+        ("x=$(\ntrap 'echo s' USR1\nkill -USR1 $BASHPID\necho in\n); echo $x $?", "s in 0\n", 0),
+        ("x=$(\nset -e\nfalse\necho $BASHPID\n); echo [$x] $?", "[] 1\n", 0),
+        ("x=$(\ntrap '' USR1\nsh -c 'kill -USR1 $$; echo alive'\nexit 3\n); echo $x $?", "alive 3\n", 0),
+        ("( { trap '' USR1; }; sh -c 'kill -USR1 $$; echo alive'); echo $?", "alive\n0\n", 0),
+        ("(if true; then trap '' USR1; fi; sh -c 'kill -USR1 $$; echo alive'); echo $?", "alive\n0\n", 0),
         (
             "(trap 'echo sub' USR1; kill -USR1 $BASHPID); echo after $?",
             "sub\nafter 0\n",

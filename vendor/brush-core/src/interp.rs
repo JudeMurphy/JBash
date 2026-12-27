@@ -658,8 +658,17 @@ fn start_process<SE: extensions::ShellExtensions>(
 /// process numbers, or says what signals do.
 pub(crate) fn needs_process(list: &ast::CompoundList) -> bool {
     let signals = |command: &ast::Command| {
-        let ast::Command::Simple(command) = command else {
-            return false;
+        let command = match command {
+            ast::Command::Simple(command) => command,
+            ast::Command::Compound(ast::CompoundCommand::BraceGroup(group), _) => {
+                return needs_process(&group.list);
+            }
+            ast::Command::Compound(ast::CompoundCommand::IfClause(command), _) => {
+                let mut others = command.elses.iter().flatten();
+                return needs_process(&command.then)
+                    || others.any(|other| needs_process(&other.body));
+            }
+            _ => return false,
         };
         let args = command.suffix.iter().flat_map(|suffix| &suffix.0);
         command

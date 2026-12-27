@@ -1793,6 +1793,23 @@ pub fn unquote_str(s: &str) -> String {
             }
             // JBash: `$` stands for the quotes `$'...'`, where a backslash starts an escape.
             ('\\', Some('$')) => result.extend(chars.next().map(|c| match c {
+                '0'..='7' | 'x' | 'u' | 'U' => {
+                    let (base, mut left) = match c {
+                        'x' => (16, 2),
+                        'u' => (16, 4),
+                        'U' => (16, 8),
+                        _ => (8, 2),
+                    };
+                    let mut code = c.to_digit(base.min(8)).unwrap_or(0);
+                    while left > 0
+                        && let Some(digit) = chars.peek().and_then(|c| c.to_digit(base))
+                    {
+                        code = code.wrapping_mul(base).wrapping_add(digit);
+                        chars.next();
+                        left -= 1;
+                    }
+                    char::from_u32(code).unwrap_or(c)
+                }
                 'a' => '\x07',
                 'b' => '\x08',
                 'e' | 'E' => '\x1b',
@@ -2747,5 +2764,6 @@ HERE2
         assert_eq!(unquote_str(r#"$'a'$"b"$c"#), "ab$c");
         assert_eq!(unquote_str(r"\$'a'"), "$a");
         assert_eq!(unquote_str(r"$'it\'s\ta$'b"), "it's\ta$b");
+        assert_eq!(unquote_str(r"$'\x45\105\1051\u00e9\x4g'"), "EEE1é\x04g");
     }
 }
