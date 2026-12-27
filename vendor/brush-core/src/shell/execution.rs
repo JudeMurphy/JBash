@@ -90,7 +90,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             callstack::ScriptCallType::Source,
             source_info,
             args,
-            Ok(program),
+            (Ok(program), None),
             params,
         )
         .await
@@ -134,10 +134,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         let source_info = crate::SourceInfo::from(path.to_owned());
-        let parse_result = self.parse(opened_file);
+        let (parse_result, before) = self.parse_file(opened_file);
 
-        self.run_in_script_frame(call_type, &source_info, args, parse_result, params)
-            .await
+        self.run_in_script_frame(
+            call_type,
+            &source_info,
+            args,
+            (parse_result, before),
+            params,
+        )
+        .await
     }
 
     /// Runs a script's program in a new call frame for the script, as every way of running
@@ -150,7 +156,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// * `call_type` - The type of script call being made.
     /// * `source_info` - Where the script came from, for its call frame and errors.
     /// * `args` - The arguments to pass to the script as positional parameters.
-    /// * `parse_result` - The script's parsed program, or the error parsing it failed with.
+    /// * `parsed` - The script's parsed program, or the error parsing it failed with and the
+    ///   lines before that.
     /// * `params` - Execution parameters.
     async fn run_in_script_frame<
         S: Into<String>,
@@ -161,15 +168,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         call_type: callstack::ScriptCallType,
         source_info: &crate::SourceInfo,
         args: I,
-        parse_result: Result<P, brush_parser::ParseError>,
+        (parsed, before): (
+            Result<P, brush_parser::ParseError>,
+            Option<brush_parser::ast::Program>,
+        ),
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let mut shell = self.enter_script(call_type, source_info, args.map(Into::into));
-        let mut result = match parse_result {
-            Err(err) if matches!(call_type, callstack::ScriptCallType::Source) => {
+        let ended = shell.run_before_error(before, source_info, params).await?;
+        let mut result = match (ended, parsed) {
+            (Some(result), _) => result,
+            (None, Err(err)) if matches!(call_type, callstack::ScriptCallType::Source) => {
                 shell.failed_to_parse(err, source_info, params)
             }
-            parsed => shell.run_parsed_result(parsed, source_info, params).await?,
+            (None, parsed) => shell.run_parsed_result(parsed, source_info, params).await?,
         };
         drop(shell);
 
@@ -198,12 +210,37 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         source_info: &crate::SourceInfo,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
-        match self.parse_string(command) {
+        let command = command.into();
+        let parsed = self.parse_string(command.as_str());
+        let before = parsed
+            .is_err()
+            .then(|| self.parse_before_error(command.as_bytes()));
+        if let Some(result) = self.run_before_error(before, source_info, params).await? {
+            return Ok(result);
+        }
+        match parsed {
             Err(err) if !self.options().posix_mode => {
                 Ok(self.failed_to_parse(err, source_info, params))
             }
             parsed => self.run_parsed_result(parsed, source_info, params).await,
         }
+    }
+
+    /// JBash: runs the lines before one that can't be parsed. Returns the result if they ended
+    /// the script, so that nobody gets to the wrong line.
+    async fn run_before_error(
+        &mut self,
+        before: Option<brush_parser::ast::Program>,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        let Some(before) = before.filter(|before| !before.complete_commands.is_empty()) else {
+            return Ok(None);
+        };
+        let result = self
+            .run_parsed_result(Ok(before), source_info, params)
+            .await?;
+        Ok(Some(result).filter(|result| !result.is_normal_flow()))
     }
 
     /// JBash: reports a parse error in `eval`, a trap or a sourced file. As in Bash it's an
@@ -241,10 +278,18 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let params = self.default_exec_params();
         let source_info = SourceInfo::from("-c");
         // A top-level -c program runs once. Avoid cloning its AST into the parser cache.
-        let parsed = self.parse_command_string(&command.into(), &mut params.stderr(self));
-        let mut result = self
-            .run_parsed_result(parsed, &source_info, &params)
-            .await?;
+        let command = command.into();
+        let parsed = self.parse_command_string(&command, &mut params.stderr(self));
+        let before = parsed
+            .is_err()
+            .then(|| self.parse_before_error(command.as_bytes()));
+        let mut result = match self.run_before_error(before, &source_info, &params).await? {
+            Some(result) => result,
+            None => {
+                self.run_parsed_result(parsed, &source_info, &params)
+                    .await?
+            }
+        };
 
         self.end_command_string_mode()?;
 
