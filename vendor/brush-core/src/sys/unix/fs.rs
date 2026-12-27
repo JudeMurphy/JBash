@@ -327,6 +327,40 @@ pub(crate) const fn resolve_executable_path(path: PathBuf, _working_dir: &Path) 
     path
 }
 
+/// JBash: opens a file that holds `contents`, for reading only. It has no name any more.
+pub(crate) fn unnamed_file_with(contents: &[u8]) -> std::io::Result<std::fs::File> {
+    use std::{
+        io::Write as _,
+        os::unix::fs::OpenOptionsExt as _,
+        sync::atomic::{AtomicU64, Ordering},
+        time::UNIX_EPOCH,
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let own = std::env::var_os("TMPDIR").map(PathBuf::from);
+    let mut result = Err(std::io::ErrorKind::NotFound.into());
+    for dir in own.into_iter().chain([PathBuf::from("/tmp")]) {
+        for _ in 0..100 {
+            let time = UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("jbash-{}-{next}-{time}", std::process::id()));
+            // Never opens a file or a link that somebody else put there.
+            let mut options = std::fs::File::options();
+            result = options.write(true).create_new(true).mode(0o600).open(&path);
+            let mut file = match &result {
+                Ok(file) => file,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => break,
+            };
+            let reader = std::fs::File::open(&path);
+            std::fs::remove_file(&path)?;
+            file.write_all(contents)?;
+            return reader;
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2770,6 +2770,20 @@ fn setup_open_file_with_contents(contents: &str) -> Result<OpenFile, error::Erro
 
     let bytes = contents.as_bytes();
 
+    // JBash: a full pipe waits for a reader, and nothing reads yet. Every pipe has room for
+    // `PIPE_BUF` bytes, a longer text is tried without waiting.
+    #[cfg(target_os = "macos")] // ast-grep-ignore: platform-cfg-outside-sys
+    if bytes.len() > nix::libc::PIPE_BUF {
+        use nix::fcntl::{FcntlArg, OFlag, fcntl};
+
+        fcntl(&writer, FcntlArg::F_SETFL(OFlag::O_NONBLOCK))?;
+        return if writer.write(bytes).is_ok_and(|n| n == bytes.len()) {
+            Ok(reader.into())
+        } else {
+            Ok(sys::fs::unnamed_file_with(bytes)?.into())
+        };
+    }
+
     // ast-grep-ignore: platform-cfg-outside-sys
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
