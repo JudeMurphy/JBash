@@ -15,6 +15,13 @@ Honor the project's trusted shell path and any explicit interpreter or shebang. 
 
 Use the runner's shell setting when available or `-c` under a fixed shell. Retain the working directory, environment, sandbox and command approvals. If JBash is unavailable, use the project's normal runner for routine work. Report the gap for a JBash-specific request. Leave the login shell, startup files and agent settings alone.
 
+## Know what differs from Bash
+
+- End a script with `wait` if it starts shell code in the background: `( … ) &`, `{ … } &` or a loop with `&`. Without it that code ends with the script and its work is lost. A single program such as `server &` lives on.
+- Use `/bin/bash` for `select` and `coproc`. The first is a syntax error, a `coproc` can keep the output open so that the caller waits for ever.
+- `! exit 3`, `printf %d abc` and `break` outside a loop return 0. Do not build a check on them.
+- `SECONDS=`, `RANDOM=`, namerefs, `disown` and a `RETURN` trap inside a function behave differently. The [compatibility page](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md) has the rest.
+
 ## Keep state across requests
 
 Use [`--session`](https://github.com/JudeMurphy/JBash/blob/main/docs/session.md) only when a trusted host controls private pipes and approves each request. Start one shell per task, project and sandbox with `BASH_ENV` unset. Use `-c` for isolated commands. Close the worker when the task, permissions or trust change. Keep commands in the foreground. The host owns timeouts and cancellation.
