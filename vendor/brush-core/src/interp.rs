@@ -830,6 +830,11 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     params: ExecutionParameters,
 ) -> &'a jobs::Job {
     let mut cloned_shell = shell.clone();
+    let alone = ao_list.additional.is_empty()
+        && matches!(ao_list.first.seq.as_slice(), [ast::Command::Simple(_)]);
+    if !alone {
+        *cloned_shell.loops_mut() = 0;
+    }
 
     // Mark the child shell as not interactive; we don't want it messing with the terminal too much.
     cloned_shell.options_mut().interactive = false;
@@ -1175,9 +1180,14 @@ async fn spawn_pipeline_processes(
                 cmd_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
             }
 
+            let mut target = Box::new(shell.clone());
+            // JBash: as in Bash, `break` alone ends such a stage silently.
+            if !matches!(command, ast::Command::Simple(_)) {
+                *target.loops_mut() = 0;
+            }
             PipelineExecutionContext {
                 shell: commands::ShellForCommand::OwnedShell {
-                    target: Box::new(shell.clone()),
+                    target,
                     parent: shell,
                 },
                 process_group_id,
@@ -1449,6 +1459,7 @@ impl Execute for ast::CompoundCommand {
                 // Clone off a new subshell, and run the body of the subshell there.
                 // TODO(source-info): Do we need to reset the line number?
                 let mut subshell = shell.clone();
+                *subshell.loops_mut() = 0;
                 let mut params = params.clone();
                 params.give_files(&mut subshell);
                 run_subshell(list, subshell, params).await

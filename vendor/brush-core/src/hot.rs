@@ -469,6 +469,8 @@ struct Compiler<'a, SE: ShellExtensions> {
     size: usize,
     /// The functions around the command.
     frames: Vec<Frame>,
+    /// The loops around the command inside its function.
+    loops: Option<usize>,
 }
 
 /// What the loop needs, besides its names.
@@ -548,6 +550,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             foreign: false,
             size: 0,
             frames: Vec::new(),
+            loops: None,
         };
         let mut next = None;
         let mut update = None;
@@ -810,12 +813,13 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             // It would need the status of a command further away.
             ("return", []) if !self.frames.is_empty() && !start => Step::Return(None),
             ("read", args) => self.read(command.prefix.as_ref(), args)?,
-            ("break", []) => Step::Leave(Leave::Break(1)),
-            ("continue", []) => Step::Leave(Leave::Continue(1)),
-            ("break" | "continue", [levels]) => {
+            ("break", []) if self.loops != Some(0) => Step::Leave(Leave::Break(1)),
+            ("continue", []) if self.loops != Some(0) => Step::Leave(Leave::Continue(1)),
+            ("break" | "continue", [levels]) if self.loops != Some(0) => {
                 let levels = usize::try_from(canonical(levels)?)
                     .ok()
                     .filter(|n| *n > 0)?;
+                let levels = levels.min(self.loops.unwrap_or(levels));
                 Step::Leave(if name == "break" {
                     Leave::Break(levels)
                 } else {
@@ -852,7 +856,9 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             args: args.clone(),
             locals: Vec::new(),
         });
+        let loops = self.loops.replace(0);
         let body = self.items(&body.list, suppress, At::Function);
+        self.loops = loops;
         self.frames.pop();
         Some(Step::Call(args.into_iter().zip(words).collect(), body?))
     }
@@ -1071,11 +1077,16 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                 }
                 Step::If(branches, last)
             }
-            C::WhileClause(inner) | C::UntilClause(inner) => Step::While(
-                matches!(command, C::UntilClause(_)),
-                self.list(&inner.0, true)?,
-                self.list(&inner.1.list, suppress)?,
-            ),
+            C::WhileClause(inner) | C::UntilClause(inner) => {
+                self.loops = self.loops.map(|loops| loops + 1);
+                let step = Step::While(
+                    matches!(command, C::UntilClause(_)),
+                    self.list(&inner.0, true)?,
+                    self.list(&inner.1.list, suppress)?,
+                );
+                self.loops = self.loops.map(|loops| loops - 1);
+                step
+            }
             C::ForClause(command) => {
                 let texts: Vec<_> = match &command.values {
                     Some(words) => words.iter().map(|word| word.value.as_str()).collect(),
@@ -1083,7 +1094,10 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                 };
                 let values = self.arguments(&texts)?;
                 let slot = self.set(&command.variable_name)?;
-                Step::For(slot, values, self.list(&command.body.list, suppress)?)
+                self.loops = self.loops.map(|loops| loops + 1);
+                let body = self.list(&command.body.list, suppress)?;
+                self.loops = self.loops.map(|loops| loops - 1);
+                Step::For(slot, values, body)
             }
             C::CaseClause(command) => {
                 let word = self.quoted(&command.value.value)?;

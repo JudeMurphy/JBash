@@ -7,7 +7,7 @@ mod like;
 mod support;
 
 use like::like_bash;
-use std::{fs, io, time::Duration};
+use std::{fs, io};
 use support::{TempDir, finish, jbash, shell};
 
 #[tokio::test]

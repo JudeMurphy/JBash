@@ -120,6 +120,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let leave = Leave::Function {
             frames: self.call_stack.depth(),
             scopes: self.env.scope_depth(),
+            // JBash: `break` doesn't reach the loops of the caller.
+            loops: std::mem::take(self.loops_mut()),
         };
 
         Ok(ShellGuard::new(self, leave))
@@ -207,6 +209,7 @@ pub(crate) enum Leave {
     Function {
         frames: usize,
         scopes: usize,
+        loops: usize,
     },
     Script {
         frames: usize,
@@ -292,7 +295,12 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
         // entered is on top. If it isn't, report that and pop nothing, rather than risk
         // popping something else.
         let left = match self.leave {
-            Leave::Function { frames, scopes } => {
+            Leave::Function {
+                frames,
+                scopes,
+                loops,
+            } => {
+                *self.shell.loops_mut() = loops;
                 // Pop the frame and its scope together, or neither.
                 let left = self.frame_on_top(frames, callstack::FrameType::is_function)
                     && self.pop_scope(scopes, env::EnvironmentScope::Local);

@@ -67,9 +67,7 @@ async fn break_ends_loops_only() -> io::Result<()> {
         "(break; echo a); x=$(continue; echo b); echo $x; { break; echo c; }; set -e; break; echo d",
         "case a in a) break;; esac; echo a; echo 'break; echo in' >s; . ./s; echo $?",
         "while read -r l; do break; done <<<x; break; echo $?; trap 'break; echo t' EXIT",
-        "f() { break; }; for i in 1 2; do f; echo no; done; echo $i",
-        "f() { continue; }; for i in 1 2; do f; echo no; done; echo $i",
-        "for i in 1 2; do (break; echo no); echo $?; done; for i in 1 2; do eval break; done; echo $i",
+        "for i in 1 2; do eval break; done; echo $i",
         "for i in 1 2; do for j in 1 2; do break 9; done; echo no; done; echo $? $i $j",
         "for i in 1 2; do for j in 1 2; do continue 9; done; echo no; done; echo $? $i $j",
         "for i in 1 2; do for j in 1 2; do continue 2; done; echo no; done; echo $? $i $j",
@@ -79,6 +77,76 @@ async fn break_ends_loops_only() -> io::Result<()> {
         "trap 'break' USR1; for i in 1 2 3; do kill -USR1 $$; :; done; echo $i",
     ])
     .await
+}
+
+/// A function, a group in brackets, a compound stage and a background list start without a
+/// loop around them, as in Bash 5.3. In Bash 3.2 `break` reached the loop of the caller.
+#[tokio::test]
+async fn break_stays_in_its_function() -> io::Result<()> {
+    let checks = [
+        (
+            "f() { break; echo in $?; }; for i in 1 2; do f; echo $? $i; done",
+            "in 0\n0 1\nin 0\n0 2\n",
+        ),
+        (
+            "f() { continue; echo in; }; for i in 1 2; do f; echo $i; done",
+            "in\n1\nin\n2\n",
+        ),
+        (
+            "f() { for j in 1 2; do break 2; done; echo in; }; for i in 1 2; do f; done",
+            "in\nin\n",
+        ),
+        (
+            "f() { for j in 1 2; do continue 2; done; echo $j; }; for i in 1 2; do f; done",
+            "2\n2\n",
+        ),
+        (
+            "f() { eval break; echo in; }; for i in 1 2; do f; done",
+            "in\nin\n",
+        ),
+        (
+            "f() { return 3; }; for i in 1 2; do while f; [ $? = 3 ]; do break; done; echo $i; done",
+            "1\n2\n",
+        ),
+        (
+            "f() { :; }; for i in 1 2; do f; break; done; echo $i",
+            "1\n",
+        ),
+        (
+            "f() { g; echo f; }; g() { break; }; while :; do f; break; echo no; done",
+            "f\n",
+        ),
+        ("f() (break; echo q); for i in 1 2; do f; done", "q\nq\n"),
+        (
+            "for i in 1 2; do (break; echo a); echo $?; done",
+            "a\n0\na\n0\n",
+        ),
+        (
+            "for i in 1 2; do (for j in 1 2; do break 2; done; echo in); echo $i; done",
+            "in\n1\nin\n2\n",
+        ),
+        (
+            "for i in 1 2; do { break; echo a; } | cat; echo $i; done",
+            "a\n1\na\n2\n",
+        ),
+        ("for i in 1 2; do break | cat; echo $i; done", "1\n2\n"),
+        (
+            "for i in 1 2; do { break; echo a; } & wait $!; done",
+            "a\na\n",
+        ),
+        (
+            "n=0; f() { if ((n > 40)); then break; fi; ((n++)); }; while ((n < 100)); do f; ((k++ > 200)) && exit; done; echo $n $k",
+            "100 100\n",
+        ),
+    ];
+    let program = jbash(env!("CARGO_BIN_EXE_jbash"));
+    for (script, text) in checks {
+        let home = TempDir::new()?;
+        let mut command = shell(&program, home.path());
+        let output = finish(command.args(["-c", script]).spawn()?, 20).await?;
+        assert_eq!(String::from_utf8_lossy(&output.stdout), text, "{script}");
+    }
+    Ok(())
 }
 
 /// Shell code in the background ended with the script, so its last commands never ran.

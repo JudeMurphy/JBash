@@ -133,6 +133,6 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 - Terminal output, redirections and unsupported pipelines can require external programs.
 - Bash compatibility is incomplete.
 
-JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The [patched core](vendor/brush-core) retains its [MIT license](vendor/brush-core/LICENSE).
+JBash builds on [Brush](https://github.com/reubeno/brush) by Reuben Olinsky and contributors. The patched [core](vendor/brush-core) and [parser](vendor/brush-parser) retain their [MIT license](vendor/brush-core/LICENSE).
 
 [Shell guide](docs/guide.md) · [Earlier benchmarks](docs/benchmarks.md) · [Verification](docs/guide.md#verify)
