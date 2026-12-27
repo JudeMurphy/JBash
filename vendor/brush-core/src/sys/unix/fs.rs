@@ -354,8 +354,13 @@ pub(crate) fn unnamed_file_with(contents: &[u8]) -> std::io::Result<std::fs::Fil
             };
             let reader = std::fs::File::open(&path);
             std::fs::remove_file(&path)?;
+            let reader = reader?;
+            let (new, own) = (reader.metadata()?, file.metadata()?);
+            if (new.dev(), new.ino()) != (own.dev(), own.ino()) {
+                return Err(std::io::Error::other("somebody replaced a temporary file"));
+            }
             file.write_all(contents)?;
-            return reader;
+            return Ok(reader);
         }
     }
     result
