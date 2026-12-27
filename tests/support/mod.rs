@@ -2,7 +2,10 @@ mod temp;
 pub use temp::TempDir;
 
 use nix::{
-    sys::signal::{Signal, killpg},
+    sys::{
+        resource::{Resource, setrlimit},
+        signal::{Signal, killpg},
+    },
     unistd::{Pid, setsid},
 };
 use std::{
@@ -37,8 +40,14 @@ pub fn shell(exe: &Path, home: &Path) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    // SAFETY: setsid is async-signal-safe. Isolate the shell and its descendants.
-    unsafe { cmd.pre_exec(|| setsid().map(|_| ()).map_err(Into::into)) };
+    let isolate = || {
+        // Should the tests themselves be killed, then an endless loop ends anyway.
+        setrlimit(Resource::RLIMIT_CPU, 60, 60)?;
+        setsid()?;
+        Ok(())
+    };
+    // SAFETY: Both are async-signal-safe. Isolate the shell and its descendants.
+    unsafe { cmd.pre_exec(isolate) };
     cmd
 }
 

@@ -244,6 +244,10 @@ impl std::io::Read for OpenFile {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
         let result = match self {
+            // JBash: past Rust's buffer, since the next program may need what follows.
+            #[cfg(target_os = "macos")]
+            Self::Stdin(f) => nix::unistd::read(f, buf).map_err(std::io::Error::from),
+            #[cfg(not(target_os = "macos"))]
             Self::Stdin(f) => f.read(buf),
             Self::Stdout(_) => Err(std::io::Error::other(
                 error::ErrorKind::OpenFileNotReadable("stdout"),

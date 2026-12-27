@@ -9,7 +9,7 @@ use crate::{
     results::ExecutionSpawnResult,
     shell::{Leave, ShellGuard},
     sys,
-    variables::{ShellValue, ShellValueLiteral, ShellVariableUpdateTransform},
+    variables::{ShellValue, ShellValueLiteral, ShellVariable, ShellVariableUpdateTransform},
 };
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem as Item};
 use std::{borrow::Cow, cell::Cell, fmt::Write as _};
@@ -163,17 +163,22 @@ fn one<SE: ShellExtensions>(
                 ExecutionResult::success(),
             )))
         }
-        (None, Some(name)) => {
+        (prefix, Some(name)) => {
             let position = name.loc.as_ref().map(|span| &span.start);
             let name = name.value.as_str();
             if name != "[" && !literal(name.as_bytes()) {
                 return None;
             }
+            let ifs = match prefix {
+                Some(prefix) if name == "read" => Some(separators(shell, prefix)?),
+                Some(_) => return None,
+                None => None,
+            };
             let function = shell.funcs().get(name).cloned();
             let mut fast = None;
             let mut flow = ExecutionControlFlow::Normal;
             if function.is_some() {
-                if pipeline.bang || shell.is_last(pipeline) {
+                if pipeline.bang || ifs.is_some() || shell.is_last(pipeline) {
                     return None;
                 }
             } else {
@@ -212,9 +217,19 @@ fn one<SE: ShellExtensions>(
                     let mut text = NAME.take();
                     text.clear();
                     text.push_str(name);
+                    let scope = env::EnvironmentScope::Command;
+                    let own = ifs.is_some();
+                    if let Some(ifs) = ifs {
+                        shell.env_mut().push_scope(scope);
+                        shell.env_mut().add("IFS", ifs, scope).ok()?;
+                    }
                     let mut context = commands::ExecutionContext::new(shell, text, params.clone());
-                    let result = fast(&mut context, args)?;
+                    let result = fast(&mut context, args);
                     let name = context.command_name;
+                    if own {
+                        shell.env_mut().pop_scope(scope).ok()?;
+                    }
+                    let result = result?;
                     match result {
                         Ok(code) => {
                             NAME.set(name);
@@ -252,6 +267,34 @@ fn one<SE: ShellExtensions>(
         }
         _ => None,
     }
+}
+
+/// The `IFS` of `IFS=, read ...`, unless setting it takes more than a new variable.
+fn separators(
+    shell: &Shell<impl ShellExtensions>,
+    prefix: &ast::CommandPrefix,
+) -> Option<ShellVariable> {
+    let [Item::AssignmentWord(assignment, _)] = prefix.0.as_slice() else {
+        return None;
+    };
+    let (ast::AssignmentName::VariableName(name), ast::AssignmentValue::Scalar(word)) =
+        (&assignment.name, &assignment.value)
+    else {
+        return None;
+    };
+    let plain = shell.env().get("IFS").is_none_or(|(_, var)| {
+        !var.is_readonly() && !var.is_treated_as_integer() && !var.is_treated_as_nameref()
+    });
+    if name != "IFS" || assignment.append || !plain {
+        return None;
+    }
+    let word = word.value.as_str();
+    let value = if word.is_empty() || literal(word.as_bytes()) {
+        word.to_owned()
+    } else {
+        expansion::borrow_word(shell, word, true)?.into_owned()
+    };
+    Some(ShellVariable::new(ShellValue::String(value)))
 }
 
 fn expand(

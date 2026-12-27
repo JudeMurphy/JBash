@@ -6,7 +6,26 @@ mod like;
 mod support;
 
 use like::like_bash;
-use std::io;
+use std::{fs::File, io, path::Path, process::Output};
+use support::{TempDir, finish, jbash, shell};
+use tokio::io::AsyncWriteExt as _;
+
+/// Runs a script on standard input, from a file and from a pipe.
+async fn from_input(exe: &Path, script: &str) -> io::Result<[Output; 2]> {
+    let dir = TempDir::new()?;
+    std::fs::write(dir.path().join("script"), script)?;
+    let file = File::open(dir.path().join("script"))?;
+    let file = finish(shell(exe, dir.path()).arg("-s").stdin(file).spawn()?, 20).await?;
+    let mut child = shell(exe, dir.path()).arg("-s").spawn()?;
+    // The shell may end before it has read all.
+    let _ = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .await;
+    Ok([file, finish(child, 20).await?])
+}
 
 #[tokio::test]
 async fn a_text_may_be_longer_than_a_pipe() -> io::Result<()> {
@@ -25,4 +44,363 @@ async fn a_text_may_be_longer_than_a_pipe() -> io::Result<()> {
         "TMPDIR=/nope; export TMPDIR; x=$(printf '%0*d' 200000 7); wc -c <<<\"$x\"",
     ])
     .await
+}
+
+#[tokio::test]
+async fn read_takes_a_line_as_bash_does() -> io::Result<()> {
+    like_bash(&[
+r#"printf 'a\033[1mb\n' | { read -r l; printf '%s' "$l" | od -An -c; }"#,
+r#"printf 'a\003b\004c\nd\n' | { read -r l; echo $?; printf '%s' "$l" | od -An -c; read -r l; echo "$l"; }"#,
+r#"read a b <<< 'x\ y z'; echo "[$a][$b]""#,
+r#"read a b <<< 'x\\y z\'; echo "[$a][$b]""#,
+r#"printf 'a\\\nb\nc\n' >f; read x <f; echo "[$x]"; { read x; read y; } <f; echo "[$x][$y]""#,
+r#"printf 'a\\' >f; read x <f; echo $? "[$x]"; read -r x <f; echo $? "[$x]""#,
+r#"printf '  a  b  \n' >f; read x <f; echo "[$x]"; read <f; echo "[$REPLY]"; IFS= read x <f; echo "[$x]"; read x y <f; echo "[$x][$y]"; read x y z <f; echo "[$x][$y][$z]""#,
+r#"printf 'a\nb\nc\n' >f; { read x; cat; } <f; { read x; head -1; read y; echo "$x $y"; } <f"#,
+r"printf 'a\nb\nc\n' | { read x; cat; }",
+r#"printf 'a' >f; read x <f; echo $? $x; : >f; x=1; read x <f; echo $? "[$x]""#,
+"read x </dev/null; echo $?",
+"x=5; read x <&-; echo $? $x",
+r#"read x </; echo $? "[$x]""#,
+"declare -i n; read n <<< 2+3; echo $n",
+r#"printf 'a\0b c\0' >f; while IFS= read -r -d '' x; do echo "[$x]"; done <f; while read -rd '' x; do echo "[$x]"; done <f"#,
+r#"printf 'a,b,c' >f; while read -d , x; do echo "[$x]"; done <f; echo "[$x]""#,
+"read -d xy x <<< 'abxcd'; echo $x",
+"{ read -n 3 x; read y; } <<< abcdef; echo $x $y; { read -n 3 x; read y; } < <(echo abcdef); echo $x $y",
+r#"read -n 5 x y <<< 'a b c d'; echo "[$x][$y]""#,
+r#"exec 3<<< 'q w'; read -u 3 a b; echo $a $b; read -u3 a; echo $? "[$a]"; exec 3<&-; read -u 3 a 2>/dev/null; echo $?"#,
+"read -p 'prompt> ' x <<< a; echo $x",
+"read -s x <<< a; echo $x",
+r"read -rsp 'p' x <<< 'a\b'; echo $x",
+"read -- x <<< a; echo $x",
+"read -r -- x y <<< 'a b c'; echo $x-$y",
+"read 1a <<< x; echo $?",
+"read a 1b <<< 'x y'; echo $? $a",
+"read 'a[2]' <<< x; echo ${a[2]}",
+"read -t 5 x <<< a; echo $? $x",
+"f() { local x; read x <<< in; echo $x; }; x=out; f; echo $x",
+"export x=1; read x <<< 7; env | grep ^x=",
+"unset x; read x <<< 7; echo $x; set -a; read y <<< 8; env | grep ^y=",
+r#"while read -r a b; do echo "$b $a"; done <<< $'1 2\n3 4 5\n\n6'"#,
+r#"printf 'a\r\nb\r\n' >f; while read -r l; do printf '%s' "$l" | od -An -c; done <f"#,
+r"printf 'x\n%0600d\ny\n%09000d\nz\n' 0 0 >f; while read -r l; do echo ${#l}; done <f; { read a; read a; read a; cat | wc -c; } <f",
+r"printf 'a b\nc d\n' >f; while read -r x y; do while read -r z; do echo $x $z; done <f; done <f",
+"exec <f; read x; echo $x; cat",
+r"printf 'a\nb\nc\nd\n' >f; exec 4<f; read -u 4 x; (read -u 4 y; echo $y); read -u 4 z; echo $x $z; cat <&4",
+r"printf 'a\nb\nc\nd\n' >f; exec 5<>f; read -u 5 x; echo XX >&5; read -u 5 y; echo $x $y; cat f",
+r"printf 'a\nb\n' >f; { read x; x=$(cat); echo $x; } <f",
+"set -e; read x </dev/null || echo no; read x </dev/null; echo not",
+"trap 'echo e' EXIT; while read x; do break; done <<< a; echo $x",
+r"printf 'é ü\n' >f; read a b <f; echo $a-$b",
+r#"printf 'a\tb\tc\n' >f; IFS=$'\t' read a b <f; echo "$a|$b"; IFS=, read a b c <<< '1,,3'; echo "$a|$b|$c""#,
+r#"read x y <<< 'one'; echo "$x|$y|"; y=old; read x y <<< ''; echo "$x|$y|""#,
+"alias read=echo; read x <<< a; echo $x",
+"read() { echo f; }; read x <<< a",
+"x=1 read y <<< a; echo $y $x",
+"read -z x <<< a; echo $?",
+"read -t x y <<< a; echo $?",
+"set -x; read a b <<< '1 2'; echo $a",
+"read a a <<< '1 2'; echo $a",
+"read _ x <<< '1 2'; echo $x",
+r#"read IFS x <<< '1 2 3'; echo "$IFS|$x""#,
+"read PATH <<< /bin; echo $PATH; type ls",
+"read RANDOM <<< 1; echo $?",
+r#"printf 'a\n' | read x; echo "[$x]""#,
+"seq 5 | while read n; do [ $n = 3 ] && continue; echo $n; done",
+"seq 5 | while read n; do cat >/dev/null; echo $n; done",
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn read_splits_a_line_as_bash_does() -> io::Result<()> {
+    let lines = r"'' ' ' ' a' 'a ' ' a  b ' 'a b c d ' ':' '::' ':a' 'a:' 'a::' 'a:b:' 'a : b' 'a :: b' \
+        'a: :b:' ' : ' ': :' 'a b:c:d' 'a b : ' 'a,b,,c,' 'a\ b c' 'a\' '\' '\:a:b' 'a:b\ ' 'a b\ ' '\a\b' 'a\\ b'";
+    let mut codes = Vec::new();
+    for ifs in ["", " ", ":", ": ", " \t\n", ", :"] {
+        for raw in ["", "-r"] {
+            codes.push(format!(
+                "for l in {lines}; do export IFS='{ifs}'; for n in 'a' 'a b' 'a b c'; do IFS=' '; set -- $n; \
+                    IFS='{ifs}'; a= b= c=; read {raw} \"$@\" <<<\"$l\"; echo \"$l=$?[$a][$b][$c]\"; done; \
+                    read {raw} -a v <<<\"$l\"; echo \"${{#v[@]}}[${{v[0]}}][${{v[1]}}][${{v[2]}}]\"; done"
+            ));
+        }
+    }
+    like_bash(&codes.iter().map(String::as_str).collect::<Vec<_>>()).await
+}
+
+#[tokio::test]
+async fn read_may_have_its_own_separators() -> io::Result<()> {
+    like_bash(&[
+        "set -a; read 'x[2]' y <<<'1 2'; env | grep ^y=",
+        r#"n="a b"; IFS=: read $n <<<1:2; echo $a $b"#,
+        r#"readonly IFS; IFS=: read a b <<<1:2; echo $? $a"#,
+        r#"IFS= read -r a <<<"  x "; echo "[$a]""#,
+        r#"v=:; IFS=$v read a b <<<1:2; echo $a $b"#,
+        r#"v=:; IFS="$v," read a b c <<<1:2,3; echo $a $b $c"#,
+        r#"IFS=$'\t' read a b <<<$'1\t2 3'; echo "$a|$b""#,
+        r#"IFS=: IFS=, read a b <<<1:2,3; echo $a $b"#,
+        r#"IFS=: read 1a <<<x; echo $? "[$IFS]""#,
+        r#"IFS=: read -z <<<x; echo $? "[$IFS]""#,
+        r#"IFS+=: read a b <<<"1:2 3"; echo $a $b"#,
+        r#"x=1 read a <<<1; echo "$a$x""#,
+        r#"IFS=: read a b </dev/null || echo no "[$IFS]""#,
+        r#"set -e; IFS=: read a </dev/null; echo not"#,
+        r#"while IFS=, read -r a b; do echo "$b-$a"; done <<<$'1,2\n3,4,5'; echo "[$IFS]""#,
+        r#"set -x; IFS=: read a <<<1"#,
+        r#"read() { echo "f[$IFS]"; }; IFS=: read a"#,
+        r#"enable -n read; IFS=: read a <<<1; echo $?"#,
+        r#"export IFS; IFS=: read a <<<1; env | grep -c ^IFS"#,
+        r#"i=1; IFS=$((i+1)) read a b <<<1213; echo $a $b"#,
+        r#"IFS=~ read a b <<<x; echo $a"#,
+        r#"IFS=:a read x y <<<1a2; echo $x $y"#,
+        r#"IFS=: read x y <nofile; echo $? "[$IFS]""#,
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn read_does_what_only_newer_versions_do() -> io::Result<()> {
+    let dir = TempDir::new()?;
+    // The output of Bash 5.3.
+    for (code, wanted) in [
+        (r"printf 'a\0b\n' | { read x; echo $x; }", "ab\n"),
+        ("read -N 3 a b <<<'a b c'; echo \"[$a][$b]\"", "[a b][]\n"),
+        ("read -N 9 a <<<ab; echo $? \"[$a]\"", "1 [ab\n]\n"),
+        ("read -n 0 a <<<ab; echo $? \"[$a]\"", "0 []\n"),
+        ("{ read -n 2 a; read b; } <<<é1é2; echo $a $b", "é1 é2\n"),
+        ("sleep 1 | { read -t 0.05 a; echo $?; }", "142\n"),
+        (
+            "{ printf ab; sleep 1; } | { read -t 0.3 a; echo $? $a; }",
+            "142 ab\n",
+        ),
+        (
+            "read -t 0 </dev/null; echo $?; sleep 1 | { read -t 0; echo $?; }",
+            "0\n1\n",
+        ),
+        ("read -t 0.5 a <<<x; echo $? $a", "0 x\n"),
+        ("readonly r=1; read r <<<2; echo $? $r", "1 1\n"),
+        ("declare -u u; read u <<<abc; echo $u", "ABC\n"),
+        ("read 'a[$((1+1))]' b <<<'x y'; echo ${a[2]} $b", "x y\n"),
+    ] {
+        let mut ours = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path());
+        let ours = finish(
+            ours.env("LC_ALL", "en_US.UTF-8")
+                .args(["-c", code])
+                .spawn()?,
+            20,
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&ours.await?.stdout),
+            wanted,
+            "{code}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn read_leaves_the_rest_to_others() -> io::Result<()> {
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    for code in [
+        "read x; cat; echo $x",
+        "read x; head -n 1; read y; echo $x $y",
+        "(read x; echo $x); (read x; echo $x); cat",
+        "x=$(read y; echo $y); read z; echo $x $z; cat",
+        "read -n 1 x; read y; echo $x $y; cat",
+        "exec 3<&0; read -u 3 x; cat; echo $x",
+        "while read x; do echo $x; cat; done",
+        "read x & wait; cat",
+        "for i in 1 2; do read x; echo $x; done; exec cat",
+    ] {
+        let mut results = Vec::new();
+        for exe in [&own, Path::new("/bin/bash")] {
+            let dir = TempDir::new()?;
+            let text = "one\ntwo three\n\nfour\n".repeat(400);
+            std::fs::write(dir.path().join("in"), &text)?;
+            let file = File::open(dir.path().join("in"))?;
+            let mut cmd = shell(exe, dir.path());
+            let file = finish(cmd.args(["-c", code]).stdin(file).spawn()?, 20).await?;
+            let mut child = shell(exe, dir.path()).args(["-c", code]).spawn()?;
+            let _ = child.stdin.take().unwrap().write_all(text.as_bytes()).await;
+            let pipe = finish(child, 20).await?;
+            results.push(
+                [file, pipe].map(|r| (String::from_utf8_lossy(&r.stdout).into_owned(), r.status)),
+            );
+        }
+        assert!(results[0] == results[1], "{code}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_script_on_standard_input_shares_it() -> io::Result<()> {
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let scripts: &[&str] = &[
+        // Commands that end late, then one that reads a line which is not a command.
+        "true && \\\necho hi\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "true || \\\necho hi\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo hi | \\\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | \\\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa &&\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E |\nbody body body body body\nE\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E &&\nbody body body body body\nE\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E | \\\nbody body body body body\nE\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "! \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaa &&\n\\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "if true; then echo aaaaaaaaaaaaa; fi &&\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ echo aaaaaaaaaaaaaaa; } |\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E && cat <<F &&\nxxxxxxxxxxxxxxxxxxx\nE\nyyyyyyyyyyyy\nF\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "function fffffffffffffffffffffff\n\n{ :; }\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo 'aaaaaaaaaaaaaaa' && # c\\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "time \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaa |\n#c\n#d\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaa &&\\\n\\\n\\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo aaaaaaaaaaaaaaaaaaaaaa | tr a b |\r\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "f() {\n echo aaaaaaaaaaaaaaaaaaaaaaaa; }\nf\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ if true; then echo aaaaaaaaaaaaaaaaaa; fi\n}\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ echo aaaaaaaaaaaaaaaaaaaa; } && \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "(echo aaaaaaaaaaaaaaaaaaa) && \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "case a in a) echo aaaaaaaaaaaaaaaaa;; esac && \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<E | cat\nxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nE\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n} &&\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "f() {\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n} &&\\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "if echo aaaaaaaaaaaaaaaaaaaaaaaaa\nthen echo }\nfi ||\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{\necho aaaaaaaaaaaaaaaaaaaaaa {\n}\n\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "for i in 1 2 # }\ndo echo aaaaaaaaaaaaaaaaaaaaaa\ndone |\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "case x in\n(x) echo aaaaaaaaaaaaaaaaaaaaaaaaaaa\nesac |\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{\ncat <<E\naaaaaaaaaaaaaaaaaaaaaaaaaaaa\nE\n} | \\\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \\\n}\n}\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "echo 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' |\ncat\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat <<EOF\naaaaaaaaaaaaaaaaaaaaaaaa\nEO\\\nF\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "{ \\\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n}&& \\\ntrue\nread z; echo \"z=$z\"\nL1\necho next\n",
+        "cat\necho a\necho b\n",
+        "echo 1; read x\nhallo\necho \"<$x>\"\n",
+        "while read l; do echo \"[$l]\"; done\n1\n2\n",
+        "cat <<E\nx\nE\necho y\n",
+        "cat <<'E O'\nx\nE O\necho y\n",
+        "cat <<\\E\n$x\nE\necho y\n",
+        "cat <<-E\n\tx\n\tE\necho y\n",
+        "cat <<A; cat <<B\n1\nB\nA\n2\nA\nB\necho y\n",
+        "cat <<''\na\n\necho y\n",
+        "cat <<E\na\\\nE\nE\necho y\n",
+        "cat <<E\nE\\\nx\nE\necho y\n",
+        "if true\nthen\n echo a\nfi\necho b\n",
+        "f() {\n echo file\n}\nf\n",
+        "f()\n{\n echo x\n}\nf\n",
+        "for i in 1 2\ndo\n echo $i\ndone\necho e\n",
+        "case a in\n a) echo 1;;\nesac\necho e\n",
+        "(\necho a\n)\necho e\n",
+        "[[ a == a &&\n b == b ]]\necho $?\n",
+        "echo a |\ncat\necho e\n",
+        "echo a |\n# note\n\ncat\necho e\n",
+        "true &&\n echo a ||\n echo b\necho e\n",
+        "echo a | # note\ncat\necho e\n",
+        "true && # x\necho r\necho e\n",
+        "echo 'a\nb'\necho e\n",
+        "echo \"a\n'b\n\"\necho e\n",
+        "echo `echo a\necho b`\necho e\n",
+        "echo $(echo a\necho b)\necho e\n",
+        "echo ${x:-a\nb}\necho e\n",
+        "echo $((1+\n2))\necho e\n",
+        "echo $'a\\'\nb'\necho e\n",
+        "((1+\n1))\necho $?\n",
+        "a=(1\n2\n3)\necho ${#a[@]}\n",
+        "echo a\\\nb\necho e\n",
+        "echo a \\\n b \\\n c\necho e\n",
+        "echo a; fi\necho e\n",
+        "echo a\n)\necho e\n",
+        "if true\nthen echo a\n",
+        "echo 'a\n",
+        "echo a",
+        "",
+        "\n\n# c\n\necho a\n",
+        "exit 3\necho no\n",
+        "echo a; exit\necho no\n",
+        "set -e\nfalse\necho no\n",
+        "trap 'echo e' EXIT\necho a\n",
+        "false\n",
+        "(exit 4)\n",
+        "nope_x\n",
+        "return 3\necho a\n",
+        "cat &\nwait\necho e\n",
+        "sleep 0.1 &\nwait\necho e\n",
+        "x=1\necho $x\nbash -c 'cat'\necho z\n",
+        "(cat)\nq\n",
+        "cat | cat\nq\n",
+        "{ read a; read b; }\n1\n2\necho $a$b\n",
+        "read a <<< x\necho $a\n",
+        "read -n 2 a\nabc\necho $a\n",
+        "python3 -c 'import sys; print(sys.stdin.read())'\nrest\n",
+        "alias q='echo Q'\nshopt -s expand_aliases\nq\n",
+        "alias q='echo Q'\nshopt -s expand_aliases\nalias q='echo Q'\nq\n",
+        "shopt -s extglob\necho !(a\n)\n",
+        "function f {\n echo done\n}\nf\necho e\n",
+        "until false\ndo\nbreak\ndone\necho e\n",
+        "{\necho a\n} >o\ncat o\n",
+        "{\necho a\n} |\ncat\necho e\n",
+        "f() (\necho a\n)\nf\n",
+        "echo é\necho ü\n",
+        "echo a\r\necho b\n",
+        "exec 3<&0\ncat <&3\nq\n",
+        "sed -n 1p\nq\nr\n",
+        "seq 3 | while read x; do echo $x; done\necho e\n",
+        "ssh() { cat >/dev/null; }\nssh\necho no\n",
+        "ssh() { cat >/dev/null; }\nssh </dev/null\necho yes\n",
+        "echo a;\\\necho b\n",
+        "# x \\\necho a\n",
+        "echo a # b \\\necho c\n",
+        "a=1 \\\n\necho $a\n",
+        "echo <\\\n",
+        "coproc cat\necho e\n",
+        "{ echo a\n}; echo b\necho e\n",
+        "f() { echo x; }\nf\n",
+        "f() {\nif true; then\necho a\nfi\n} && f\necho e\n",
+        "f () {\necho a\n} >o; f; cat o\necho e\n",
+        "case x in x) {\necho a; }\n;; esac\necho e\n",
+        "if {\ntrue; }\nthen echo a\nfi\necho e\n",
+        "{\necho a\n} |\ncat\nread x\nv\necho $x\n",
+        "f() {\necho '}'\nread x\n}\nf\nv\necho $x\n",
+        "{ {\necho a\n} }\necho e\n",
+        "f() { g() {\necho a\n}\n}\nf; g\necho e\n",
+    ];
+    let checks = scripts.iter().map(|script| {
+        let own = &own;
+        async move {
+            let ours = from_input(own, script).await?;
+            let bash = from_input(Path::new("/bin/bash"), script).await?;
+            for (ours, bash) in ours.iter().zip(&bash) {
+                assert_eq!(
+                    (String::from_utf8_lossy(&ours.stdout), ours.status),
+                    (String::from_utf8_lossy(&bash.stdout), bash.status),
+                    "{script}"
+                );
+            }
+            io::Result::Ok(())
+        }
+    });
+    futures::future::try_join_all(checks).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_script_on_standard_input_may_have_long_commands() -> io::Result<()> {
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    // To parse all again after each line took minutes.
+    let text = "a line of (text) 'for' {all}\n".repeat(12_000);
+    let steps = "if true; then\n  x=$(echo a)\nfi\n".repeat(2000);
+    for (script, end) in [
+        (format!("wc -l <<'E'\n{text}E\necho end\n"), "12000\nend\n"),
+        (
+            format!("f() {{\n{steps}echo $x\n}}\nf\necho end\n"),
+            "a\nend\n",
+        ),
+    ] {
+        for result in from_input(&own, &script).await? {
+            let output = String::from_utf8_lossy(&result.stdout);
+            assert_eq!(output.trim_start(), end);
+        }
+    }
+    Ok(())
 }

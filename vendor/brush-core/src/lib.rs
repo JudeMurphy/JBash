@@ -61,7 +61,7 @@ mod wellknownvars;
 pub mod parser {
     pub use brush_parser::{
         BindingParseError, ParseError, ParserImpl, SourcePosition, SourcePositionOffset,
-        SourceSpan, TestCommandParseError, WordParseError, ast,
+        SourceSpan, TestCommandParseError, TokenizerError, WordParseError, ast,
     };
 }
 
