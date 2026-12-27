@@ -19,7 +19,7 @@ Use the runner's shell setting when available or `-c` under a fixed shell. Retai
 
 - End a script with `wait` if it starts shell code in the background: `( … ) &`, `{ … } &` or a loop with `&`. Without it that code ends with the script and its work is lost. A single program such as `server &` lives on.
 - Use `/bin/bash` for `select` and `coproc`. The first is a syntax error, a `coproc` can keep the output open so that the caller waits for ever.
-- `! exit 3`, `printf %d abc` and `break` outside a loop return 0. Do not build a check on them.
+- `! exit 3` and `printf %d abc` return 0, and `break` outside a loop ends the script with 0. Do not build a check on them.
 - `SECONDS=`, `RANDOM=`, namerefs, `disown` and a `RETURN` trap inside a function behave differently. The [compatibility page](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md) has the rest.
 
 ## Keep state across requests
