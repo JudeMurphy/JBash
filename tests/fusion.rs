@@ -1114,3 +1114,76 @@ async fn shortcut_commands_leave_the_same_state() -> io::Result<()> {
     assert_eq!(ours.stdout, b"a b\n[ -n echo a b -a 1 = 1 ]\n".as_slice());
     Ok(())
 }
+
+#[tokio::test]
+async fn folder_searches_use_the_jutils_next_to_the_shell() -> io::Result<()> {
+    let Some(jutils) = std::env::var_os("JBASH_TEST_JUTILS") else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    fs::write(home.join("src/latin"), b"fn caf\xe9\n")?;
+    fs::write(home.join("src/long"), "fn line\n".repeat(40_000))?;
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    let program = bin.join("jbash");
+    fs::copy(support::jbash(env!("CARGO_BIN_EXE_jbash")), &program)?;
+    let ask = async |program: &Path, flag: Option<&str>, code: &str, locale: &str| {
+        let mut cmd = shell(program, home);
+        cmd.env("LC_ALL", locale).args(flag).args(["-c", code]);
+        run(&mut cmd, "").await
+    };
+    let line = "grep -rn fn src";
+    // Without a neighbor the macOS program answers.
+    let native = ask(&program, None, line, "C").await?;
+    fs::copy(&jutils, bin.join("jutils"))?;
+    for locale in ["C", "en_US.UTF-8"] {
+        for code in [
+            line,
+            "grep -rn 'fn\\|abc' src | head -3; echo \"$? ${PIPESTATUS[*]}\"",
+            "grep -rn fn src | head -1; echo \"${PIPESTATUS[*]}\"",
+            "grep -Rl fn src missing; echo $?",
+            "grep -rnE '(' src; echo $?",
+            "grep --recursive -c fn src",
+            "grep -rn absent src || echo none",
+            "grep -rn fn src > out; echo $?; wc -l < out",
+            "n=$(cd src && grep -rl fn . | sort); echo \"$n\"",
+            "LC_ALL=C grep -rn caf src",
+            "grep -rn fn src >&-; echo $?",
+            "ulimit -n 12; grep -rn 'fn a' src",
+            "grep -rn fn src & wait $!; echo $?",
+            "printf 'fn\\n' | grep -rn fn -",
+            "exec grep -rn 'fn a' src",
+        ] {
+            let actual = ask(&program, None, code, locale).await?;
+            assert_eq!(
+                actual,
+                ask(&program, Some("--no-fuse"), code, locale).await?,
+                "{locale} {code}"
+            );
+            assert_eq!(
+                actual,
+                ask(Path::new("/bin/bash"), None, code, locale).await?,
+                "{locale} {code}"
+            );
+        }
+    }
+    // Half a program has the right header but cannot start, which shows who was asked.
+    let half = fs::read(&jutils)?;
+    fs::remove_file(bin.join("jutils"))?;
+    fs::write(bin.join("jutils"), &half[..half.len() / 2])?;
+    fs::set_permissions(bin.join("jutils"), fs::metadata(&program)?.permissions())?;
+    assert_ne!(ask(&program, None, line, "C").await?, native);
+    for (flag, code) in [
+        (Some("--no-fuse"), line),
+        (None, "/usr/bin/env grep -rn fn src"),
+        (None, "ulimit -f 100; grep -rn fn src"),
+    ] {
+        assert_eq!(ask(&program, flag, code, "C").await?, native, "{code}");
+    }
+    // Any other program with this name is left alone.
+    fs::write(bin.join("jutils"), "#!/bin/sh\necho wrong\n")?;
+    assert_eq!(ask(&program, None, line, "C").await?, native);
+    Ok(())
+}

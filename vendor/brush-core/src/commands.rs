@@ -800,6 +800,12 @@ pub(crate) fn execute_external_command(
         let index = usize::from(executable_path.file_name().is_some_and(|s| s == "jutils"));
         request.args.insert(index, format!("--label={path}"));
         request.args.push("-".to_owned());
+    } else if let Some(jutils) =
+        crate::fuse::folder_search(context.shell, executable_path, &request.args)
+    {
+        request.program = jutils;
+        request.argv0 = "jutils".to_owned();
+        request.args.insert(0, "grep".to_owned());
     }
 
     // Set up process group state.

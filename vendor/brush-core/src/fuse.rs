@@ -14,6 +14,17 @@ use std::{
 // output that fits one Darwin stdio block, before anything reaches the pipe.
 const SHORT: usize = 4096;
 
+fn files_of_any_size(shell: &Shell<impl ShellExtensions>) -> bool {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: limit is a writable rlimit for this call.
+    unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) == 0 }
+        && limit.rlim_cur == libc::RLIM_INFINITY
+        && shell.limits().same_file_size()
+}
+
 // A native writer must receive SIGXFSZ itself. Rust stdout also suppresses EBADF.
 fn check_process_limits(
     shell: &Shell<impl ShellExtensions>,
@@ -21,15 +32,8 @@ fn check_process_limits(
     fd: std::os::fd::RawFd,
 ) -> Option<()> {
     use crate::variables::ShellValue;
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: limit is a writable rlimit for this call.
     if !jutils_reads::stdio::writable(fd)
-        || unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) } != 0
-        || limit.rlim_cur != libc::RLIM_INFINITY
-        || !shell.limits().same_file_size()
+        || !files_of_any_size(shell)
         || shell.funcs().iter().any(|(_, f)| f.is_exported())
     {
         return None;
@@ -451,6 +455,28 @@ fn head(stage: &[&str]) -> Option<usize> {
 
 fn count(n: usize) -> Vec<u8> {
     format!("{n:8}\n").into_bytes()
+}
+
+/// The JUtils next to this shell searches folders with several readers. What it does not
+/// know, it hands to `/usr/bin/grep` in the same process.
+pub(crate) fn folder_search(
+    shell: &Shell<impl ShellExtensions>,
+    program: &Path,
+    args: &[String],
+) -> Option<std::path::PathBuf> {
+    let folders = args.iter().take_while(|arg| *arg != "--").any(|arg| {
+        arg == "--recursive"
+            || arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['r', 'R'])
+    });
+    if !folders
+        || !shell.options().fuse_pipelines
+        || program != Path::new("/usr/bin/grep")
+        || !files_of_any_size(shell)
+    {
+        return None;
+    }
+    let jutils = std::env::current_exe().ok()?.with_file_name("jutils");
+    compatible_jutils(&jutils).then_some(jutils)
 }
 
 // A PATH wrapper, unrelated tool or older JUtils must still be executed.
