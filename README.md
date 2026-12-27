@@ -42,7 +42,7 @@ Speed is one half, measured [below](#how-it-compares). The other half is what an
 |**Jobs side by side**|Up to four, answers stay separate and in order|Bash has `&` and `wait`, but the output mixes. Nushell has `par-each`|
 |**Your Bash scripts**|Bash syntax, with [known gaps](#limits)|Bash runs all of them. Fish and Nushell have their own language|
 
-**Where they win:** Dash, Ksh and macOS Bash start faster, Dash also answers trivial commands faster in an open session. Loops that stay inside the shell are faster in [several of them](#where-other-shells-are-faster). Bash is the safe choice for a script that must behave exactly like Bash.
+**Where they win:** Dash starts faster and also answers trivial commands faster in an open session. Loops that stay inside the shell are faster in [several of them](#where-other-shells-are-faster). Bash is the safe choice for a script that must behave exactly like Bash.
 
 ## How it compares
 
@@ -190,7 +190,7 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 ```
 
 ## Limits
-- Dash prints “ready” about 1 ms faster, macOS Bash and Ksh about half a millisecond. In very short scripts this start-up time decides. An open Dash session also answers trivial commands faster.
+- Dash starts about 1 ms faster. macOS Bash and Ksh start about as fast as JBash: `-c 'x=1'` takes 4.60 ms in JBash, 4.73 in macOS Bash, 4.99 in Ksh and 3.28 in Dash, median of 200 rounds on a busy Mac. An empty C program takes 3.97 ms, so Dash, which macOS starts from its system cache, stays ahead in very short scripts. The tables above were measured before this start became faster. An open Dash session also answers trivial commands faster.
 - Terminal output, redirections and unsupported pipelines can require external programs.
 - JBash is not a full replacement for Bash. `select` does not work, and a `RETURN` trap set inside a function does not run. Namerefs, `disown`, `SECONDS=` and `RANDOM=` behave differently. Some failures return another exit code than in Bash, and error messages have other words. The [compatibility page](docs/compatibility.md) has the details. Use Bash for scripts that need these.
 
