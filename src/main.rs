@@ -5,6 +5,8 @@ mod kill;
 mod limits;
 mod loops;
 mod printf;
+mod read;
+mod script;
 mod session;
 mod wait;
 
@@ -195,6 +197,9 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
         printf::Printf::wrap(builtin);
         builtin.set_fast(|ctx, args| printf::strings(ctx, args).map(|r| r.map_err(Into::into)));
     }
+    if let Some(builtin) = shell.builtins_mut().get_mut("read") {
+        read::Read::wrap(builtin);
+    }
     if let Some(builtin) = shell.builtins_mut().get_mut("echo") {
         builtin.set_fast(|ctx, args| printf::echo(ctx, args).map(|r| r.map_err(Into::into)));
     }
@@ -278,9 +283,17 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
             .run_interactively()
             .await?;
     } else {
-        let mut input = MinimalInputBackend;
-        let mut reader = InteractiveShell::new(&shell, &mut input, &opts)?;
-        let run = reader.run_interactively();
+        let run = async {
+            if io::stdin().is_terminal() {
+                let mut input = MinimalInputBackend;
+                let mut reader = InteractiveShell::new(&shell, &mut input, &opts)?;
+                reader.run_interactively().await
+            } else {
+                let mut input = script::Script;
+                let mut reader = InteractiveShell::new(&shell, &mut input, &opts)?;
+                reader.run_interactively().await
+            }
+        };
         if interactive {
             run.await?;
         } else {
