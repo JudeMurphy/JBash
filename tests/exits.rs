@@ -117,6 +117,7 @@ async fn a_server_in_the_background_does_not_hold_the_script() -> io::Result<()>
         "(cd .; command ./server) & exit 4",
         "(cd .; ./server | cat) & exit 4",
         "f() { cd .; ./server; }; g() { :; f; }; g & exit 4",
+        "coproc { cd .; ./server; }; exit 4",
     ]
     .map(async |code| {
         let home = TempDir::new()?;
@@ -162,5 +163,27 @@ async fn a_signal_ends_the_wait_for_background_code() -> io::Result<()> {
         (result.status.signal(), result.stdout.as_slice()),
         (Some(15), b"bye\n".as_slice())
     );
+    Ok(())
+}
+
+/// `kill $COPROC_PID` found no such process, and the `wait` after it hung.
+#[tokio::test]
+async fn coprocesses_are_jobs() -> io::Result<()> {
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let checks = [
+        ("coproc cat; kill $COPROC_PID; wait $COPROC_PID; echo $?", "143\n"),
+        ("coproc cat; kill -0 $! && [ $! = $COPROC_PID ]; echo $?; kill -9 %1; wait %1; echo $?", "0\n137\n"),
+        ("coproc cat; echo hi >&${COPROC[1]}; read -r -u ${COPROC[0]} x; echo $x; eval \"exec ${COPROC[1]}>&-\"; wait; echo end", "hi\nend\n"),
+        ("coproc X { trap 'exit 7' TERM; echo up; while :; do sleep 0.05; done; }; read -r -u ${X[0]} x; kill $X_PID; wait $X_PID; echo $? $x", "7 up\n"),
+        ("coproc cat; echo last", "last\n"),
+    ]
+    .map(async |(code, expected)| {
+        let home = TempDir::new()?;
+        let result = finish(shell(&exe, home.path()).args(["-c", code]).spawn()?, 10).await;
+        let result = result.expect(code);
+        assert_eq!(String::from_utf8_lossy(&result.stdout), expected, "{code}");
+        io::Result::Ok(())
+    });
+    futures::future::try_join_all(checks).await?;
     Ok(())
 }

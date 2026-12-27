@@ -1190,16 +1190,6 @@ impl Execute for ast::CoprocessCommand {
         let (stdin_reader, stdin_writer) = sys::pipes::pipe()?;
         let (stdout_reader, stdout_writer) = sys::pipes::pipe()?;
 
-        // Allocate new fds in the (parent) shell for the read end of the coprocess's stdout
-        // and the write end of the coprocess's stdin.
-        let stdout_fd = shell.open_files_mut().add(stdout_reader.into())?;
-        let stdin_fd = shell.open_files_mut().add(stdin_writer.into())?;
-
-        // Crete a subshell that the coprocess will own and run in.
-        let mut child_shell = shell.clone();
-        child_shell.options_mut().interactive = false;
-
-        // Setup redirection for the coprocess's shell's stdin/stdout.
         let mut child_params = params.clone();
         child_params
             .open_files
@@ -1208,30 +1198,23 @@ impl Execute for ast::CoprocessCommand {
             .open_files
             .set_fd(OpenFiles::STDOUT_FD, stdout_writer.into());
 
-        let body = self.body.clone();
-        let join_handle = shell.task_spawner().spawn_apart(async move {
-            let pipeline_context = PipelineExecutionContext {
-                shell: commands::ShellForCommand::ParentShell(&mut child_shell),
-                process_group_id: None,
-            };
-            let spawn_result = body
-                .execute_in_pipeline(pipeline_context, child_params)
-                .await?;
-            match spawn_result.wait().await? {
-                ExecutionWaitResult::Completed(result) => Ok(result),
-                ExecutionWaitResult::Stopped(_) => Ok(ExecutionResult::stopped()),
-            }
-        });
-
-        let job = jobs::Job::new(
-            [jobs::JobTask::Internal(join_handle)],
-            format!("coproc {name}"),
-            jobs::JobState::Running,
-        )
-        .or_pid(background::number);
-        let pid = job.representative_pid();
-        shell.jobs_mut().add_as_current(job);
+        let list = ast::AndOrList {
+            first: ast::Pipeline {
+                timed: None,
+                bang: false,
+                seq: vec![(*self.body).clone()],
+            },
+            additional: vec![],
+        };
+        let title = format!("coproc {name}");
+        let pid = spawn_async_ao_list_in_task(list, title, shell, child_params).representative_pid();
         shell.jobs_mut().last_background_pid = pid;
+
+        // Allocate new fds in the (parent) shell for the read end of the coprocess's stdout
+        // and the write end of the coprocess's stdin. The coprocess has started already: with its own writer
+        // it would never see the end of its input.
+        let stdout_fd = shell.open_files_mut().add(stdout_reader.into())?;
+        let stdin_fd = shell.open_files_mut().add(stdin_writer.into())?;
 
         // Fill out the fd variable.
         let arr_value = ShellValue::from(vec![stdout_fd.to_string(), stdin_fd.to_string()]);
