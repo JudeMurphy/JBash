@@ -756,6 +756,25 @@ fn join_fields(shell: &Shell<impl extensions::ShellExtensions>, mut rest: &str) 
     Some(out)
 }
 
+/// Refuses `${` that starts no expansion. The parser leaves it as the text `$`, which it gives
+/// for no other `$` before a brace.
+fn refuse_bad_substitution(
+    pieces: &[brush_parser::word::WordPieceWithSource],
+) -> Result<(), error::Error> {
+    use brush_parser::word::WordPiece::Text;
+    for pair in pieces.windows(2) {
+        if let (Text(dollar), Text(rest)) = (&pair[0].piece, &pair[1].piece)
+            && dollar == "$"
+            && rest.starts_with('{')
+        {
+            let end = rest.find('}').map_or(rest.len(), |at| at + 1);
+            let text = format!("${}", &rest[..end]);
+            return Err(error::ErrorKind::BadSubstitution(text).into());
+        }
+    }
+    Ok(())
+}
+
 // A quoted self-assignment can reuse the original string if every expansion
 // is a plain read. Expand the suffix first, so repeated references see the old value.
 pub(crate) fn append_suffix(
@@ -1332,6 +1351,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             brush_parser::word::parse(word, &options)?
         };
 
+        refuse_bad_substitution(&pieces)?;
         let mut expansions = Vec::with_capacity(pieces.len());
         for piece in pieces {
             expansions.push(self.expand_word_piece(piece.piece, context).await?);
@@ -1694,6 +1714,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
             return Ok(Expansion::from(ExpansionPiece::Unsplittable(String::new())));
         }
 
+        refuse_bad_substitution(&pieces)?;
         let mut fields: Vec<WordField> = vec![];
         let concatenation_joiner = self.shell.ifs_joiner();
 

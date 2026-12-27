@@ -187,3 +187,20 @@ async fn coprocesses_are_jobs() -> io::Result<()> {
     futures::future::try_join_all(checks).await?;
     Ok(())
 }
+
+/// `echo ${x!}` printed `${x!}` and returned 0.
+#[tokio::test]
+async fn a_bad_substitution_is_an_error() -> io::Result<()> {
+    like_bash(&[
+        "echo ${x!}; echo no",
+        "echo \"a${x!}b\"; echo no",
+        "echo ${x:-${y!}}; echo no",
+        "f() { echo ${1a}; echo no; }; f; echo no",
+        "(echo ${x!}; echo no); echo $?; y=$(echo ${}; echo no); echo $? \"$y\"",
+        "echo ${x y}; echo no\necho $?",
+        "cat <<X; echo $?\na ${x!} b\nX\ncat <<'X'; echo $?\na ${x!} b\nX",
+        "echo '${x!}' \\${x!} \"\\${x!}\" $'${x!}' \"$\"{x!} a$ {b}; a='$'; echo $a{x!} ${a}{x!}",
+        "[[ 'a${' = a'${' ]]; echo $?; case 'a${b}' in *'${b}') echo yes;; esac; echo ${x:-'${'}",
+    ])
+    .await
+}
