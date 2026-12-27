@@ -176,6 +176,7 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
         }
     }
     if let Some(builtin) = shell.builtins_mut().get_mut("printf") {
+        printf::Printf::wrap(builtin);
         builtin.set_fast(|ctx, args| printf::strings(ctx, args).map(|r| r.map_err(Into::into)));
     }
     if let Some(builtin) = shell.builtins_mut().get_mut("echo") {

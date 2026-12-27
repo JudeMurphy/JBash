@@ -1,5 +1,221 @@
-use brush_core::{CommandArg, ExecutionContext};
-use std::io::{self, Write};
+use brush_core::{
+    CommandArg, Error, ExecutionContext, ExecutionResult,
+    builtins::{
+        Builtin, ContentOptions, ContentType, Invocation, ParseArgs, Registration, UsageError,
+    },
+    extensions::DefaultShellExtensions,
+};
+use std::{
+    io::{self, Write},
+    sync::OnceLock,
+};
+
+static FORMATTER: OnceLock<Registration<DefaultShellExtensions>> = OnceLock::new();
+
+/// Checks the numbers before the general printf formats them. That one prints a bad number's
+/// message past every redirect and returns 0.
+pub struct Printf(Vec<String>);
+
+impl Printf {
+    /// Puts the checks in front of the general printf.
+    pub fn wrap(builtin: &mut Registration<DefaultShellExtensions>) {
+        let _ = FORMATTER.set(std::mem::replace(builtin, Registration::of::<Self>()));
+    }
+
+    fn formatter() -> &'static Registration<DefaultShellExtensions> {
+        FORMATTER
+            .get()
+            .expect("only a wrapped printf is registered")
+    }
+}
+
+impl ParseArgs for Printf {
+    fn content(name: &str, kind: ContentType, options: &ContentOptions) -> Result<String, Error> {
+        Self::formatter().content(name, kind, options)
+    }
+
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        let args = invocation.into_args().into_iter();
+        Ok(Self(args.map(String::from).collect()))
+    }
+}
+
+impl Builtin<DefaultShellExtensions> for Printf {
+    type Error = Error;
+
+    async fn execute(mut self, ctx: ExecutionContext<'_>) -> Result<ExecutionResult, Error> {
+        let valid = check(&mut self.0, ctx.stderr())?;
+        let args = std::iter::once(ctx.command_name.clone())
+            .chain(self.0)
+            .map(CommandArg::String)
+            .collect();
+        let result = Self::formatter().execute(ctx, args).await?;
+        Ok(if valid || !result.is_success() {
+            result
+        } else {
+            ExecutionResult::general_error()
+        })
+    }
+}
+
+enum Spec {
+    Text,
+    Escapes,
+    Integer,
+    Float,
+}
+
+/// Reports each argument that is not the number its format asks for, and leaves the number it
+/// starts with, like Bash. Returns whether all are fine.
+fn check(args: &mut Vec<String>, mut stderr: impl Write) -> io::Result<bool> {
+    let mut at = 0;
+    while let Some(option) = args.get(at).filter(|arg| arg.starts_with("-v")) {
+        at += if option == "-v" { 2 } else { 1 };
+    }
+    at += usize::from(args.get(at).is_some_and(|arg| arg == "--"));
+    let Some(specs) = args.get(at).and_then(|format| specs(format)) else {
+        return Ok(true);
+    };
+    let mut valid = true;
+    for spec in specs.iter().cycle() {
+        at += 1;
+        let Some(arg) = args.get_mut(at) else {
+            break;
+        };
+        let length = match spec {
+            Spec::Text => continue,
+            Spec::Escapes => {
+                // `\\c` ends all output.
+                if ends_output(arg) {
+                    args.truncate(at + 1);
+                }
+                continue;
+            }
+            Spec::Integer => integer,
+            Spec::Float => float,
+        };
+        let number = arg.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+        let end = length(number.as_bytes());
+        // A quote gives the number of the character after it.
+        if arg.is_empty() || number.starts_with(['\'', '"']) || (end > 0 && end == number.len()) {
+            continue;
+        }
+        writeln!(stderr, "printf: {arg}: invalid number")?;
+        *arg = if end == 0 { "0" } else { &number[..end] }.to_owned();
+        valid = false;
+    }
+    Ok(valid)
+}
+
+/// Returns what each argument of a format is used for, or `None` for a format that only the
+/// general printf can judge.
+fn specs(format: &str) -> Option<Vec<Spec>> {
+    let mut specs = Vec::new();
+    let mut bytes = format.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            continue;
+        }
+        while bytes.next_if(|b| b"-+ #0'".contains(b)).is_some() {}
+        while let Some(b) = bytes.next_if(|b| b.is_ascii_digit() || b"*.".contains(b)) {
+            if b == b'*' {
+                specs.push(Spec::Integer);
+            }
+        }
+        while bytes.next_if(|b| b"hlLjzt".contains(b)).is_some() {}
+        specs.push(match bytes.next()? {
+            b'%' => continue,
+            b's' | b'c' | b'q' | b'Q' => Spec::Text,
+            b'b' => Spec::Escapes,
+            b'd' | b'i' | b'o' | b'u' | b'x' | b'X' => Spec::Integer,
+            b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'a' | b'A' => Spec::Float,
+            _ => return None,
+        });
+    }
+    Some(specs)
+}
+
+fn ends_output(arg: &str) -> bool {
+    let mut bytes = arg.bytes();
+    while let Some(byte) = bytes.next() {
+        if byte == b'\\' && bytes.next() == Some(b'c') {
+            return true;
+        }
+    }
+    false
+}
+
+fn digits(text: &[u8], digit: fn(&u8) -> bool) -> usize {
+    text.iter().take_while(|b| digit(b)).count()
+}
+
+fn sign(text: &[u8]) -> usize {
+    usize::from(matches!(text.first(), Some(b'+' | b'-')))
+}
+
+fn is_hex(text: &[u8]) -> bool {
+    matches!(text, [b'0', b'x' | b'X', ..])
+}
+
+/// Returns the length of the integer that the text starts with, as C's `strtoimax` reads it.
+fn integer(text: &[u8]) -> usize {
+    let sign = sign(text);
+    let number = &text[sign..];
+    let length = if is_hex(number) {
+        // The zero of `0x` alone is a number.
+        match digits(&number[2..], u8::is_ascii_hexdigit) {
+            0 => 1,
+            length => 2 + length,
+        }
+    } else if number.starts_with(b"0") {
+        digits(number, |b| matches!(b, b'0'..=b'7'))
+    } else {
+        digits(number, u8::is_ascii_digit)
+    };
+    if length == 0 { 0 } else { sign + length }
+}
+
+/// Returns the length of the number that the text starts with, as C's `strtod` reads it.
+fn float(text: &[u8]) -> usize {
+    let sign = sign(text);
+    let number = &text[sign..];
+    for name in ["infinity", "inf", "nan"] {
+        if number
+            .get(..name.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(name.as_bytes()))
+        {
+            return sign + name.len();
+        }
+    }
+    let (start, digit, exponent): (usize, fn(&u8) -> bool, u8) = if is_hex(number) {
+        (2, u8::is_ascii_hexdigit, b'p')
+    } else {
+        (0, u8::is_ascii_digit, b'e')
+    };
+    let whole = digits(&number[start..], digit);
+    let mut end = start + whole;
+    let mut fraction = 0;
+    if number.get(end) == Some(&b'.') {
+        fraction = digits(&number[end + 1..], digit);
+        if whole + fraction > 0 {
+            end += 1 + fraction;
+        }
+    }
+    if whole + fraction == 0 {
+        return if start == 0 { 0 } else { sign + 1 };
+    }
+    if number
+        .get(end)
+        .is_some_and(|b| b.eq_ignore_ascii_case(&exponent))
+    {
+        let after = end + 1 + self::sign(&number[end + 1..]);
+        let length = digits(&number[after..], u8::is_ascii_digit);
+        if length > 0 {
+            end = after + length;
+        }
+    }
+    sign + end
+}
 
 // The unflagged, single-argument form can reuse printf's literal writer.
 // Flags, escapes and additional fields still use echo's own argument parser.
