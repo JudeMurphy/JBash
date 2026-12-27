@@ -274,6 +274,16 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
             }
         });
     }
+    if !args.interactive && !io::stdin().is_terminal() {
+        match unless_ended(script::run(&mut shell)).await {
+            Ok(result) => {
+                shell.finish_jobs().await?;
+                result?;
+            }
+            Err(signal) => shell.end_by_signal(signal).await?,
+        }
+        return Ok(shell.last_exit_status());
+    }
     let interactive = args.interactive;
     let shell = ShellRef::new(tokio::sync::Mutex::new(shell));
     let opts = Default::default();
