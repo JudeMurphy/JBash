@@ -59,7 +59,7 @@ The external-command workload illustrates how much of the time goes to other pro
 
 Darwin `sample` at 1 ms showed repeated copies in a loop splitting a colon-separated path list. Fully quoted fields can skip field splitting and pathname expansion, single scalar assignments avoid a join, and simple string and integer tests borrow their operands. In a separate profile of a loop searching a build log, the regex engine's forward search accounted for 615 samples. JBash now uses direct string operations for exact matches, single literal prefixes or suffixes, and literal text surrounded by stars. The general matcher handles complex patterns and case-insensitive matching.
 
-The top-level `-c` parser no longer clones the program into a cache just before exiting. The Darwin linker now emits chained fixups. In an isolated 41-round comparison, enabling chained fixups lowered median warm `:` startup from 1.48 to 1.37 ms. Removing exported symbols brought no consistent latency improvement, so the build keeps them.
+The top-level `-c` parser no longer clones the program into a cache just before exiting. Chained fixups shorten the start, and Apple's linker emits them on its own from macOS 12 on Apple silicon and 13 on Intel. In an isolated 41-round comparison, enabling chained fixups lowered median warm `:` startup from 1.48 to 1.37 ms. Removing exported symbols brought no consistent latency improvement, so the build keeps them.
 
 ### Workloads and reproduction
 

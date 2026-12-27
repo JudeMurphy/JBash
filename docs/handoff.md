@@ -10,7 +10,7 @@ The reference build for this pass is `25bce0b`. Its source still matches the exe
 
 A clean offline rebuild produced a byte-identical executable and passed 377 exact comparisons and all seven system tests. The [performance record](performance.md#six-shell-performance-target) separates the path and log gains from the 11 standard workloads. Startup remains a priority. The two agent runs disagree on the p95 ranking.
 
-When updating Brush, preserve the quoted field handling in `expansion.rs`, the guarded string matches in `patterns.rs` and the one-shot parse in `shell/execution.rs`. The optional registration hook in `builtins.rs` lets [condition.rs](../src/condition.rs) borrow resolved `test` and `[` operands. JBash installs the hook before startup files run. Keep function lookup, redirects, traps and builtin enablement ahead of this check. The Darwin linker uses chained fixups in [Cargo configuration](../.cargo/config.toml).
+When updating Brush, preserve the quoted field handling in `expansion.rs`, the guarded string matches in `patterns.rs` and the one-shot parse in `shell/execution.rs`. The optional registration hook in `builtins.rs` lets [condition.rs](../src/condition.rs) borrow resolved `test` and `[` operands. JBash installs the hook before startup files run. Keep function lookup, redirects, traps and builtin enablement ahead of this check. The [Cargo configuration](../.cargo/config.toml) sets the oldest macOS. The linker chooses the form of the fixups from it.
 
 ## Expansion follow-up
 

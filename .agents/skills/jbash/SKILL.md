@@ -37,7 +37,7 @@ For focused verification, match `results[0].context.tests` against a trusted run
 
 ## Batch related work in one shell
 
-Pass data as arguments and quote expansions. With `-c`, the first word after the script sets `$0`. With `-s --`, the first argument is `$1`. Use a quoted heredoc delimiter to keep the outer shell from expanding the script.
+Pass data as arguments and quote expansions. With `-c`, the first word after the script sets `$0`. With `-s --`, the first argument is `$1`. Use a quoted heredoc delimiter to keep the outer shell from expanding the script. As in Bash, a script on standard input shares it with its commands: one that reads its input, such as `cat` without a file or `ssh`, takes the lines after it. Give it `</dev/null` or use `-c`.
 
 ```sh
 jbash -c 'printf "%s\n" "${1##*/}"' inspect "src/my file.rs"
