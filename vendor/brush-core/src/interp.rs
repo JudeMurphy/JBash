@@ -604,6 +604,7 @@ fn take_redirects(list: &mut ast::AndOrList) -> Vec<ast::IoRedirect> {
 #[cfg(target_os = "macos")]
 fn start_process<SE: extensions::ShellExtensions>(
     job: &mut Option<(ast::AndOrList, Shell<SE>, ExecutionParameters)>,
+    background: bool,
 ) -> Option<crate::processes::ChildProcess> {
     let started = sys::unix::fork::start(|| {
         // Only the new process gets here.
@@ -614,7 +615,10 @@ fn start_process<SE: extensions::ShellExtensions>(
         files.unshare(shell.open_files_mut())?;
         files.unshare(&mut params.open_files)?;
         sys::unix::fork::close_other_pipes(&files.descriptors());
-        sys::unix::pending::take_over(shell.traps_mut())?;
+        sys::unix::pending::update(shell.traps_mut())?;
+        if background {
+            sys::unix::pending::ignore_interrupts()?;
+        }
         let pid = std::process::id().to_string();
         shell
             .env_mut()
@@ -650,6 +654,80 @@ fn start_process<SE: extensions::ShellExtensions>(
     started.ok()
 }
 
+/// JBash: whether a subshell has to be a process of its own. Others can tell when it asks for
+/// process numbers, or says what signals do.
+pub(crate) fn needs_process(list: &ast::CompoundList) -> bool {
+    let signals = |command: &ast::Command| {
+        let ast::Command::Simple(command) = command else {
+            return false;
+        };
+        let args = command.suffix.iter().flat_map(|suffix| &suffix.0);
+        command
+            .word_or_name
+            .as_ref()
+            .is_some_and(|name| name.value == "trap")
+            && args.skip(1).any(|arg| {
+                let CommandPrefixOrSuffixItem::Word(word) = arg else {
+                    return false;
+                };
+                let own = ["EXIT", "0", "ERR", "DEBUG", "RETURN"];
+                !own.contains(&word.value.as_str())
+            })
+    };
+    crate::shell::names_processes()
+        || list.0.iter().any(|ast::CompoundListItem(list, _)| {
+            let rest = list.additional.iter().map(|next| match next {
+                ast::AndOr::And(pipeline) | ast::AndOr::Or(pipeline) => pipeline,
+            });
+            let mut pipelines = std::iter::once(&list.first).chain(rest);
+            pipelines.any(|pipeline| matches!(&*pipeline.seq, [command] if signals(command)))
+        })
+}
+
+/// JBash: runs the commands of a subshell and ends it. It gets a process of its own if it needs
+/// one and there can be one.
+pub(crate) async fn run_subshell<SE: extensions::ShellExtensions>(
+    list: &ast::CompoundList,
+    mut subshell: Shell<SE>,
+    mut params: ExecutionParameters,
+) -> Result<ExecutionResult, error::Error> {
+    #[cfg(target_os = "macos")]
+    if !subshell.options().interactive && needs_process(list) && sys::unix::fork::is_possible() {
+        let command = ast::CompoundCommand::Subshell(ast::SubshellCommand {
+            list: list.clone(),
+            loc: brush_parser::SourceSpan::default(),
+        });
+        let list = ast::AndOrList {
+            first: ast::Pipeline {
+                timed: None,
+                bang: false,
+                seq: vec![ast::Command::Compound(command, None)],
+            },
+            additional: vec![],
+        };
+        let fuses = std::mem::replace(&mut subshell.options_mut().fuse_pipelines, false);
+        let mut job = Some((list, subshell, params));
+        if let Some(mut child) = start_process(&mut job, false) {
+            loop {
+                if let crate::processes::ProcessWaitResult::Completed(result) =
+                    child.wait().await?
+                {
+                    return Ok(result);
+                }
+            }
+        }
+        let Some(job) = job else {
+            unreachable!("only a new process takes it");
+        };
+        (_, subshell, params) = job;
+        subshell.options_mut().fuse_pipelines = fuses;
+    }
+    // Handle errors within the subshell context to prevent fatal errors
+    // from propagating to the parent shell.
+    let result = list.execute(&mut subshell, &params).await;
+    Ok(subshell.leave_subshell(result, &params).await)
+}
+
 fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     ao_list: ast::AndOrList,
     title: String,
@@ -668,7 +746,7 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     let mut job = Some((ao_list, cloned_shell, params));
     #[cfg(target_os = "macos")]
     if sys::unix::fork::is_possible()
-        && let Some(child) = start_process(&mut job)
+        && let Some(child) = start_process(&mut job, true)
     {
         let task = jobs::JobTask::External(child.reaped_by(shell.task_spawner()));
         let job = jobs::Job::new([task], title, jobs::JobState::Running);
@@ -1259,11 +1337,7 @@ impl Execute for ast::CompoundCommand {
                 let mut subshell = shell.clone();
                 let mut params = params.clone();
                 params.give_files(&mut subshell);
-
-                // Handle errors within the subshell context to prevent fatal errors
-                // from propagating to the parent shell.
-                let result = list.execute(&mut subshell, &params).await;
-                Ok(subshell.leave_subshell(result, &params).await)
+                run_subshell(list, subshell, params).await
             }
             Self::CaseClause(c) => c.execute(shell, params).await,
             Self::IfClause(i) => i.execute(shell, params).await,

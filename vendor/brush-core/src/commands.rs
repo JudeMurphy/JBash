@@ -1347,6 +1347,12 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     let cmd_join_handle = shell
         .task_spawner()
         .spawn_blocking(async move {
+            if let Ok(program) = &parse_result
+                && let [list] = program.complete_commands.as_slice()
+                && interp::needs_process(list)
+            {
+                return interp::run_subshell(list, subshell, params).await;
+            }
             let result = subshell
                 .run_parsed_result(parse_result, &crate::SourceInfo::from("main"), &params)
                 .await?;

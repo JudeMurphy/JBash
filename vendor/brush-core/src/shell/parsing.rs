@@ -2,16 +2,37 @@
 
 use std::io::Read;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::{Shell, extensions, trace_categories};
+
+/// Whether any code so far has the name of a variable with a process number.
+static NAMES_PROCESSES: AtomicBool = AtomicBool::new(false);
+
+fn note_names(text: &[u8]) {
+    let has = |name: &str| memchr::memmem::find(text, name.as_bytes()).is_some();
+    if has("PID") && (has("BASHPID") || has("PPID")) {
+        NAMES_PROCESSES.store(true, Ordering::Relaxed);
+    }
+}
+
+/// JBash: whether somebody may compare or signal the processes of subshells.
+pub(crate) fn names_processes() -> bool {
+    NAMES_PROCESSES.load(Ordering::Relaxed)
+}
 
 impl<SE: extensions::ShellExtensions> Shell<SE> {
     /// Parses the given reader as a shell program, returning the resulting Abstract Syntax Tree
     /// for the program.
     pub fn parse<R: Read>(
         &self,
-        reader: R,
+        mut reader: R,
     ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
-        let mut parser = create_parser(reader, &self.parser_options());
+        let mut text = Vec::new();
+        let _ = reader.read_to_end(&mut text);
+        note_names(&text);
+        // After an error the parser meets it again.
+        let mut parser = create_parser(text.chain(reader), &self.parser_options());
 
         tracing::debug!(target: trace_categories::PARSE, "Parsing reader as program...");
         parser.parse_program()
@@ -90,6 +111,7 @@ fn parse_string_impl(
     s: &str,
     parser_options: &brush_parser::ParserOptions,
 ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
+    note_names(s.as_bytes());
     let mut parser = create_parser(s.as_bytes(), parser_options);
 
     tracing::debug!(target: trace_categories::PARSE, "Parsing string as program...");
