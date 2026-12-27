@@ -898,3 +898,33 @@ async fn a_key_is_not_an_expression() -> io::Result<()> {
     futures::future::try_join_all(checks).await?;
     Ok(())
 }
+
+/// It counted bytes also where a character has several. Then `${x: -1}` was empty, too.
+#[tokio::test]
+async fn a_length_is_in_characters() -> io::Result<()> {
+    let code = "x=äöü; set -- a日b; a=(\"$x\" y); echo ${#x} ${#1} ${#a[0]} ${#a[@]} $((${#x}+1))
+        for i in 1 2 3 4 5 6 7 8 9; do n=${#x}; done; echo $n ${x: -1} ${x:1:-1} ${x:0:2} ${1: -2:1}
+        LC_ALL=C; echo ${#x}; LC_ALL=en_US.UTF-8; echo ${#x}; echo ${x:2:-2}; echo no";
+    let home = TempDir::new()?;
+    for (name, locale, counted) in [
+        ("LC_ALL", "en_US.UTF-8", "3 3 3 2 4\n3 ü ö äö 日\n"),
+        ("LANG", "de_DE.UTF-8", "3 3 3 2 4\n3 ü ö äö 日\n"),
+        ("LC_ALL", "C", "6 5 6 2 7\n6 ü ö äö 日\n"),
+    ] {
+        let mut command = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), home.path());
+        for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            command.env_remove(name);
+        }
+        let output = finish(command.args(["-c", code]).env(name, locale).spawn()?, 20).await?;
+        let result = (
+            String::from_utf8_lossy(&output.stdout),
+            output.status.code(),
+        );
+        assert_eq!(
+            result,
+            (format!("{counted}6\n3\n").into(), Some(1)),
+            "{locale}"
+        );
+    }
+    Ok(())
+}

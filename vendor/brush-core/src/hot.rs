@@ -1698,7 +1698,7 @@ mod tests {
         // This took hours.
         let pieces = pattern_of(&"*a".repeat(40)).unwrap();
         assert!(!matches(&pieces, &format!("{}b", "a".repeat(1000))));
-        assert!(matches(&pattern_of("é*é*").unwrap(), "éaéé"));
+        assert!(matches(&pattern_of("'é'*'é'*").unwrap(), "éaéé"));
     }
 }
 
