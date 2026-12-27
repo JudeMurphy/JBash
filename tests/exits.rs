@@ -119,6 +119,9 @@ async fn a_server_in_the_background_does_not_hold_the_script() -> io::Result<()>
         "f() { ./server; }; f >/dev/null 2>&1 & exit 4",
         "x=$( { cd .; ./server; } >/dev/null 2>&1 & echo 4); exit $x",
         "f() { cd .; ./server; }; g() { :; f; }; g & exit 4",
+        "(exec >log 2>&1; ./server; :) & exit 4",
+        "{ exec >&- 2>&-; ./server; :; } & exit 4",
+        "f() { exec >>log 2>/dev/null; ./server; :; }; f & exit 4",
         "coproc { cd .; ./server; }; exit 4",
     ]
     .map(async |code| {
@@ -158,6 +161,8 @@ async fn a_job_goes_on_without_its_script() -> io::Result<()> {
         format!("x=$( ({beat}) >/dev/null 2>&1 & echo $!); echo $x"),
         format!("(: | cat; {beat}) >/dev/null 2>&1 & echo $!"),
         format!("( ({beat}) & echo $! )"),
+        format!("(exec >log 2>&1; {beat}) & echo $!"),
+        format!("f() {{ exec >>log 2>/dev/null; {beat}; }}; f & echo $!"),
     ]
     .map(async |code| {
         let home = TempDir::new()?;
@@ -222,6 +227,75 @@ async fn a_new_job_can_be_killed() -> io::Result<()> {
         format!("exec 2>/dev/null; mkfifo p; exec 5<>p; for i in {{1..100}}; do {job} >p & {ends}")
     });
     like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// `exec > log` in a redirected group, function, subshell or job wrote elsewhere.
+#[tokio::test]
+async fn exec_changes_the_files_of_what_it_is_in() -> io::Result<()> {
+    like_bash(&[
+        "( exec 3>&1 > log; echo x; echo y >&3 ) & wait; cat log",
+        "( exec > log; /bin/echo prog; echo builtin ) & wait; cat log",
+        "( exec 2> log; echo err >&2; ls /nope ) & wait; cat log",
+        "( exec 2>/dev/null; ls /nope; echo k >&2 ) & wait",
+        r#"echo a > in; ( exec < in; read l; echo "[$l]" ) & wait"#,
+        "echo a > in; ( exec < in; cat ) & wait",
+        "( ( exec > log; echo x ) ; echo out ) & wait; cat log",
+        "( f() { exec > log; }; f; echo x ) & wait; cat log",
+        "( x=$(echo a); exec > log; echo $x; ( echo sub ); echo b | cat ) & wait; cat log",
+        "( echo x ) > log 2>&1 & wait; cat log",
+        "( exec >> log; echo x ) > other & wait; cat log other",
+        "exec 3>&1; { echo a >&3; echo b; } >log & wait; cat log",
+        "( exec 3>&1 >log; echo a >&3; exec >&3; echo b ) & wait; cat log",
+        "( { exec >log; echo x; } >other; echo y; exec >&-; echo z ) & wait; cat log other",
+        "( f() { exec >log; echo x; }; f >other; echo y; f; echo z ) & wait; cat log other",
+        "( exec 2>&1 >log; echo a; echo b >&2 ) & wait; cat log",
+        "( exec >log 2>&1; ls /nope; echo b >&2; echo c ) & wait; wc -l <log",
+        "echo a >in; ( exec <in; cat; exec <in; read l; echo $l ) & wait",
+        "( exec > log; echo x ) > other; cat log other",
+        "{ exec > log; echo x; } > other; echo after; cat log other",
+        "{ exec > log; echo x; }; echo after",
+        "f() { exec > log; echo x; }; f > other; echo after; cat log other",
+        "f() { exec > log; echo x; } > other; f; echo after; cat log other",
+        "f() { exec > log; echo x; }; f; echo after",
+        r#"echo a >in; (exec <in; read l; echo "[$l]") </dev/null"#,
+        "echo a >in; exec <in; read l; echo $l",
+        r#"x=$(exec >log; echo x); echo "[$x]"; cat log"#,
+        "x=$(exec 2>&1; ls /nope); echo ${#x}",
+        "(exec >log; echo x) | cat; cat log",
+        r#"echo a >in; echo b | { exec <in; read l; echo "$l"; }"#,
+        "echo b | { exec >log; cat; }; cat log",
+        "printf 'a\\nb\\n' >in; while read l; do exec >log; echo $l; done <in; cat log >&2",
+        "printf 'a\\nb\\n' >in; while read l; do exec >>log; echo $l; done <in >other; echo z; cat log other",
+        "{ exec 3>f; } >other; echo x >&3; cat f",
+        "{ exec 3>f; } 3>other; echo x >&3; cat f other",
+        "{ echo a >&3; } 3>f; echo b >&3; cat f",
+        "{ exec >log; } >&-; echo b; cat log",
+        "( exec 0</dev/null; cat ); echo $?",
+        "for i in 1 2; do exec >log$i; echo $i; done >other; cat log1 log2 other",
+        "if exec >log; then echo x; fi >other; cat log other",
+        "case a in a) exec >log; echo x;; esac >other; cat log other",
+        "{ { exec >log; echo x; } >o1; echo y; } >o2; cat log o1 o2",
+        "{ exec >log; echo x; false; } >other || echo no; cat log other",
+        "f() { exec >log; return 3; }; f >other; echo $?; cat log other",
+        "for i in 1 2 3; do { exec >log; break; } >other; done; echo z; cat log other",
+        "printf 'a\\nb\\n' >in; { read x; { read y; echo $x$y; } ; } <in",
+        "printf 'a\\nb\\n' >in; { read x; f() { read y; echo $x$y; }; f; } <in",
+        "exec 5>f; { echo a >&5; } 5>g; echo b >&5; cat f g",
+        "( trap 'echo bye' EXIT; exec >log ) >other; cat log other",
+        "trap 'echo bye' EXIT; { exec >log; } >other; cat log other",
+        "{ exit 3; } >other; echo no",
+        "trap 'echo bye' EXIT; { exit 3; } >other",
+        "f() { x=$(echo in); echo $x; } 2>/dev/null; f >log; f; cat log",
+        "{ sleep 0.2; echo a; } >f & { exec >g; echo b; } & wait; cat f g",
+        "eval 'exec >log; echo x'; echo y",
+        "{ cat <<<a; } >log; cat log",
+        "{ /bin/echo a; echo b; } >log; cat log",
+        "{ ls /nope; } 2>log; wc -l <log",
+        "echo a | while read l; do echo $l; exec >log; echo b; done; cat log",
+        r#"exec 3>&1; x=$({ exec >&3; echo direct; } ); echo "[$x]""#,
+        "{ ( exec >&- ; echo x ); echo $?; } >log 2>/dev/null; cat log",
+    ])
+    .await
 }
 
 /// After `exec no-such-program` the script went on and could end with 0.
@@ -369,6 +443,36 @@ async fn an_invalid_subscript_ends_a_command_string() -> io::Result<()> {
         "echo 'a[1/0]=2; echo no\necho next' >s; \"$BASH\" s",
     ];
     let codes = codes.map(|code| format!("{code}\necho last $?"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// `a=([i+1]=x)` and `declare a[i+1]=x` wrote to index 0 without a word.
+#[tokio::test]
+async fn subscripts_of_new_elements_are_expressions() -> io::Result<()> {
+    let codes = [
+        "a=([1+1]=5)",
+        "a=([i]=5 [$i+1]=6 7)",
+        "a=([i++]=5 [i++]=6)",
+        "a=([0x10]=x [010]=y [ 2 ]=z)",
+        "a=([\"1\"]=x ['2']=y [$(echo 3)]=z)",
+        "a=(1 2 3); a+=([3+1]=x [9]=y z)",
+        "a=(\"[1+1]=5\")",
+        "x='[1+1]=5'; a=($x)",
+        "declare a=([1+1]=5)",
+        "declare -a a=([i]=5 6)",
+        "declare a[1+1]=5",
+        "typeset -a a=([1+1]=5 [i]=6)",
+        "readonly a=([1+1]=5)",
+        "f() { local a=([1+1]=5); echo ${!a[@]}; }; f",
+        "f() { local -a a=([i*2]=5); echo ${!a[@]}; }; f",
+        "a[-1]=x",
+        "a[-1]+=x",
+        "a=([1/0]=2); echo no",
+        "a=([1 2]=x); echo no",
+        "echo 'a=([1/0]=2); echo no\\necho next' >s; \"$BASH\" s",
+    ];
+    let end = "echo \"$? $i ${#a[@]} ${!a[*]}|${a[*]}\"";
+    let codes = codes.map(|code| format!("i=3; {code}\n{end}"));
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 

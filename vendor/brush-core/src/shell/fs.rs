@@ -303,6 +303,24 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         open_fds: impl Iterator<Item = (ShellFd, openfiles::OpenFile)>,
     ) {
         self.open_files = openfiles::OpenFiles::from(open_fds);
+        // Whoever reads from what a job had before must not wait for it any longer. A command with
+        // files of its own still needs those of the process after it.
+        #[cfg(target_os = "macos")]
+        if self.traps.own_process && self.lent_files == 0 {
+            let _ = self.open_files.settle();
+        }
+    }
+
+    /// JBash: notes that a command with files of its own starts or ends.
+    pub(crate) fn count_lent_files(&mut self, replaced: &openfiles::Replaced, starts: bool) {
+        if replaced.is_empty() {
+            return;
+        }
+        if starts {
+            self.lent_files += 1;
+        } else {
+            self.lent_files -= 1;
+        }
     }
 
     pub(crate) const fn persistent_open_files(&self) -> &openfiles::OpenFiles {

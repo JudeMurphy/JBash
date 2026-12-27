@@ -889,9 +889,16 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
                 env::EnvironmentLookup::Anywhere,
             ))
         });
-    let (args, refused) = refuse_readonly(&context, args)?;
+    let (mut args, refused) = refuse_readonly(&context, args)?;
     if refused && args.len() == 1 + options(&args).count() {
         return Ok(ExecutionResult::general_error());
+    }
+    if args
+        .iter()
+        .any(|arg| matches!(arg, CommandArg::Assignment(assignment) if has_keys(assignment)))
+    {
+        let name = context.command_name.as_str();
+        Box::pin(eval_keys(context.shell, &context.params, name, &mut args)).await?;
     }
     let result = if assigns_integer(context.shell, &context.command_name, &args) {
         Box::pin(declare_integers(builtin, context, args)).await
@@ -1012,10 +1019,46 @@ fn integer_flag(args: &[CommandArg]) -> Option<bool> {
         .map(|s| s.starts_with('-'))
 }
 
+fn has_keys(assignment: &ast::Assignment) -> bool {
+    matches!(assignment.name, ast::AssignmentName::ArrayElementName(..))
+        || matches!(&assignment.value, ast::AssignmentValue::Array(elements)
+            if elements.iter().any(|(key, _)| key.is_some()))
+}
+
 const fn assigned_name(assignment: &ast::Assignment) -> &String {
     let (ast::AssignmentName::VariableName(name) | ast::AssignmentName::ArrayElementName(name, _)) =
         &assignment.name;
     name
+}
+
+/// JBash: evaluates the subscripts of indexed arrays that a declaration builtin assigns to.
+async fn eval_keys(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    name: &str,
+    args: &mut [CommandArg],
+) -> Result<(), error::Error> {
+    if options(args).any(|s| s.starts_with('-') && s.contains('A')) {
+        return Ok(());
+    }
+    let lookup = declaration_lookup(shell, name, args);
+    for arg in args {
+        let CommandArg::Assignment(assignment) = arg else {
+            continue;
+        };
+        if !interp::is_indexed(shell, assigned_name(assignment), lookup) {
+            continue;
+        }
+        if let ast::AssignmentName::ArrayElementName(_, key) = &mut assignment.name {
+            interp::eval_key(shell, params, key).await?;
+        }
+        if let ast::AssignmentValue::Array(elements) = &mut assignment.value {
+            for key in elements.iter_mut().filter_map(|(key, _)| key.as_mut()) {
+                interp::eval_key(shell, params, &mut key.value).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether a builtin assigns to an integer variable. Only the declaration builtins receive
@@ -1165,13 +1208,18 @@ pub(crate) async fn invoke_shell_function(
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
+    let replaced = context.params.give_files(&mut shell);
+    shell.count_lent_files(&replaced, true);
     let result = body.execute(&mut shell, &context.params).await;
 
     // Leave the function: pop its frame and its local variables.
     drop(shell);
 
     // Get the actual execution result from the body of the function.
-    let result = result.map_err(|err| leave_function(context.shell, &context.params, err))?;
+    let result = result.map_err(|err| leave_function(context.shell, &context.params, err));
+    context.shell.count_lent_files(&replaced, false);
+    context.shell.open_files_mut().give_back(replaced);
+    let result = result?;
     Ok(end_function(result)?.into())
 }
 
@@ -1301,6 +1349,7 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     // that thread must stay free to deliver readiness to the reader below.
     #[cfg(target_os = "macos")]
     let _waiting = sys::tasks::wait_for_next();
+    params.give_files(&mut subshell);
     let cmd_join_handle = shell
         .task_spawner()
         .spawn_blocking(async move {

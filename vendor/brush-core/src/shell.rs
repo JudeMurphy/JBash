@@ -117,6 +117,9 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// JBash: how many loops run around the current command, in callers too.
     loops: usize,
 
+    /// JBash: how many of the commands around the current one have files of their own.
+    lent_files: usize,
+
     /// JBash: finds the last program, in the shell of a background job.
     last: Option<crate::background::Last>,
 
@@ -219,6 +222,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             history: self.history.clone(),
             depth: self.depth + 1,
             loops: self.loops,
+            lent_files: 0,
             last: None,
             command_number: self.command_number,
             #[cfg(unix)]

@@ -356,6 +356,9 @@ pub enum OpenFileEntry<'a> {
     NotSpecified,
 }
 
+/// JBash: what the files of a command replace in the shell that runs it.
+pub(crate) type Replaced = Vec<(ShellFd, Option<Option<OpenFile>>)>;
+
 /// Represents the open files in a shell context.
 #[derive(Clone, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -393,6 +396,69 @@ impl OpenFiles {
             }
         }
         Self { files }
+    }
+
+    /// JBash: takes over the given files, also which ones are closed. Returns what was there.
+    pub(crate) fn take_over(&mut self, files: Self) -> Replaced {
+        let replaced = files.files.into_iter();
+        replaced
+            .map(|(fd, file)| (fd, self.files.insert(fd, file)))
+            .collect()
+    }
+
+    /// JBash: puts back what [`Self::take_over`] has returned.
+    pub(crate) fn give_back(&mut self, files: Replaced) {
+        for (fd, file) in files {
+            match file {
+                Some(file) => self.files.insert(fd, file),
+                None => self.files.remove(&fd),
+            };
+        }
+    }
+
+    /// JBash: makes the standard files of the shell those of the process.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn settle(&mut self) -> Result<(), error::Error> {
+        use std::{io::Write as _, os::fd::AsRawFd as _};
+
+        let _ = std::io::stdout().flush();
+        // Before the first number changes: any of them can stand for the old files.
+        let mut standard = [None, None, None];
+        for (&fd, file) in &mut self.files {
+            let Some(open) = file else { continue };
+            if let Some(standard) = usize::try_from(fd).ok().and_then(|fd| standard.get_mut(fd)) {
+                *standard = Some(open.clone().try_clone_to_owned()?);
+            } else if matches!(
+                open,
+                OpenFile::Stdin(_) | OpenFile::Stdout(_) | OpenFile::Stderr(_)
+            ) {
+                *open = std::fs::File::from(open.clone().try_clone_to_owned()?).into();
+            }
+        }
+        for (fd, file) in (0..).zip(standard) {
+            let Some(file) = file else {
+                sys::unix::fork::set_standard(&null()?.try_clone_to_owned()?, fd)?;
+                self.remove_fd(fd);
+                continue;
+            };
+            sys::unix::fork::set_standard(&file, fd)?;
+            // SAFETY: this only reads the status flags.
+            let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+            let writable = flags >= 0 && flags & libc::O_ACCMODE != libc::O_RDONLY;
+            let file = match fd {
+                Self::STDERR_FD if writable => std::io::stderr().into(),
+                // Rust's own discards what it can't write.
+                Self::STDOUT_FD
+                    if writable && crate::ExecutionParameters::inherited_stdout_writable() =>
+                {
+                    std::io::stdout().into()
+                }
+                // Rust's own standard input may have read ahead in the old process.
+                _ => std::fs::File::from(file).into(),
+            };
+            self.set_fd(fd, file);
+        }
+        Ok(())
     }
 
     /// Updates the open files from the provided iterator of (fd number, `OpenFile`) pairs.
