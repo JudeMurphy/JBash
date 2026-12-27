@@ -1,0 +1,84 @@
+diff --git a/src/read.rs b/src/read.rs
+index b34180a..73c72d3 100644
+--- a/src/read.rs
++++ b/src/read.rs
+@@ -183,7 +183,22 @@ fn input(
+         return None;
+     }
+     let fd = file.try_borrow_as_fd().ok()?;
++    // Only cache the kind of the same owned file. A weak reference pins the
++    // allocation identity without keeping its descriptor open or caching data.
++    use std::cell::RefCell;
++    use std::sync::{Arc, Weak};
++    thread_local! {
++        static REGULAR: RefCell<Weak<std::fs::File>> = const { RefCell::new(Weak::new()) };
++    }
++    if let OpenFile::File(handle) = &file
++        && REGULAR.with(|last| last.borrow().as_ptr() == Arc::as_ptr(handle))
++    {
++        return Some((file, SFlag::S_IFREG));
++    }
+     let kind = SFlag::from_bits_truncate(fstat(fd).ok()?.st_mode) & SFlag::S_IFMT;
++    if kind == SFlag::S_IFREG && let OpenFile::File(handle) = &file {
++        REGULAR.with(|last| *last.borrow_mut() = Arc::downgrade(handle));
++    }
+     if kind == SFlag::S_IFDIR || (kind == SFlag::S_IFCHR && isatty(fd).unwrap_or(true)) {
+         return None;
+     }
+diff --git a/vendor/brush-core/src/patterns.rs b/vendor/brush-core/src/patterns.rs
+index 4cbf161..a17fd15 100644
+--- a/vendor/brush-core/src/patterns.rs
++++ b/vendor/brush-core/src/patterns.rs
+@@ -579,8 +579,11 @@ impl Pattern {
+                 _ => {}
+             }
+         }
+-        let re = self.to_regex(true, true)?;
+-        Ok(re.is_match(value)?)
++        let regex_str = self.to_regex_str(true, true)?;
++        tracing::debug!(target: trace_categories::PATTERN, "pattern: '{self:?}' => regex: '{regex_str}'");
++        Ok(regex::with_regex(regex_str, self.case_insensitive, self.multiline, |re| {
++            re.is_match(value)
++        })??)
+     }
+ }
+
+diff --git a/vendor/brush-core/src/regex.rs b/vendor/brush-core/src/regex.rs
+index d19685b..99c4933 100644
+--- a/vendor/brush-core/src/regex.rs
++++ b/vendor/brush-core/src/regex.rs
+@@ -106,14 +106,23 @@ pub(crate) fn compile_regex(
+     case_insensitive: bool,
+     multiline: bool,
+ ) -> Result<fancy_regex::Regex, error::Error> {
+-    // Move regex_str into the key to avoid cloning on cache-hit path.
++    with_regex(regex_str, case_insensitive, multiline, Clone::clone)
++}
++
++// Only call synchronous regex operations here. The LRU is borrowed during a hit.
++pub(crate) fn with_regex<T>(
++    regex_str: String,
++    case_insensitive: bool,
++    multiline: bool,
++    use_regex: impl Fn(&fancy_regex::Regex) -> T,
++) -> Result<T, error::Error> {
+     let key = (regex_str, case_insensitive, multiline);
+
+     let cached_regex = REGEX_CACHE.with(|cache| {
+         cache
+             .borrow_mut()
+             .as_mut()
+-            .and_then(|c| c.cache_get(&key).cloned())
++            .and_then(|c| c.cache_get(&key).map(&use_regex))
+     });
+     if let Some(re) = cached_regex {
+         return Ok(re);
+@@ -149,7 +158,7 @@ pub(crate) fn compile_regex(
+         }
+     });
+
+-    Ok(re)
++    Ok(use_regex(&re))
+ }
+
+ fn add_missing_escape_chars_to_regex(s: &str) -> Cow<'_, str> {

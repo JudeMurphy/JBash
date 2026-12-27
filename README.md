@@ -174,6 +174,35 @@ These scripts start no other program, so only the shell's own speed counts.
 
 Same Mac, 31 shuffled rounds, load average 49 on 32 cores. Newest versions here: Zsh 5.9.3, Dash 0.5.13.6 and Ksh 93u+m 1.0.10. macOS Zsh is 5.9. Fish was not part of these three, and Nushell not of the last one.
 
+## Rust and Blood
+
+We wrote no part of JBash in Blood. The largest Rust hotspot we found accounted for 3.6% of a run. Even removing its entire cost would give at most a 1.04× speedup. See the [JUtils kernel comparisons](https://github.com/JudeMurphy/JUtils#rust-and-blood) for the work we did test in Blood.
+
+**Baseline, 27 December 2026.** Apple M3 Ultra, 32 cores, 512 GiB, macOS 27.0.1, rustc 1.100.0. JBash `b778667` with JUtils `35c6b6cf`. The optimized JBash executable with debug symbols was 10,609,560 bytes. Times are per shell across 60 runs. CPU is median CPU time and memory is peak resident memory.
+
+|Task|Median ms|p95 ms|CPU ms|MiB|
+|---|---:|---:|---:|---:|
+|Start|2.52|2.89|1.89|2.92|
+|Search, read, edit, check a test log and read Git|19.18|23.95|19.29|7.72|
+|Same work, 30 shells at once|51.08|64.26|26.18|7.77|
+
+**A Rust change we rejected.** We cached the file type and borrowed compiled regular expressions. Each shell read 3,000 paths, matched them with `case` and printed the file names. Shells read either one shared file or separate copies. We fixed the plan and acceptance limits before the run and kept every result.
+
+|Input|Shells|Median ms, before → after|p95 ms, before → after|
+|---|---:|---:|---:|
+|Shared|1|56 → 34|78 → 47|
+|Shared|8|115 → 91|167 → 139|
+|Shared|30|400 → 347|449 → 638|
+|Private|1|56 → 35|89 → 59|
+|Private|8|86 → 68|129 → 108|
+|Private|30|275 → 276|339 → 310|
+
+Each run measured the slowest shell. We compared 200 pairs at 1 and 8 shells and 300 pairs at 30. With one shared file, median time fell 39% alone and 21% at eight. At 30, p95 rose **42%** (95% bootstrap interval +30% to +52%). That ruled out the [experimental patch](bench/rejected.patch).
+
+Startup changes gained less than 5%. We avoided reading ahead across calls to `read` because another reader can move the file position or change the data. Delaying output can change when a script sees a write error or when another process sees the text.
+
+Run `python3 bench/blood.py` with JBash and JUtils on your path, or pass a JBash executable as the first argument and `--jutils PATH`. The script generates its inputs from this checkout and synthetic files, and measures one binary at a time. It never applies the patch. We tested only on Apple silicon. We did not run on Intel.
+
 ## Install
 With rustup and the Xcode Command Line Tools, build from sibling checkouts.
 
