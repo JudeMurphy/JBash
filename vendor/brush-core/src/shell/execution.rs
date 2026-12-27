@@ -121,7 +121,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let mut options = std::fs::File::options();
         options.read(true);
 
-        let opened_file: openfiles::OpenFile = self
+        let mut opened_file: openfiles::OpenFile = self
             .open_file(&options, path, params)
             .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
 
@@ -134,7 +134,21 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         let source_info = crate::SourceInfo::from(path.to_owned());
-        let (parse_result, before) = self.parse_file(opened_file);
+        let mut text = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut opened_file, &mut text);
+        if matches!(call_type, callstack::ScriptCallType::Run)
+            && opened_file.is_file()
+            && is_binary(&text)
+        {
+            return Err(error::ErrorKind::FailedSourcingFile(
+                path.to_owned(),
+                std::io::Error::other("cannot execute binary file"),
+            )
+            .into());
+        }
+        // As in Bash, the others are left out.
+        text.retain(|byte| *byte != 0);
+        let (parse_result, before) = self.parse_file(&text, opened_file);
 
         self.run_in_script_frame(
             call_type,
@@ -388,4 +402,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ) -> Result<i64, error::Error> {
         Ok(expr.eval(self)?)
     }
+}
+
+/// JBash: checks, as Bash 5.3 does, if a file is no script: it has the start of a program, or a
+/// NUL among its first 80 bytes in the first line (after `#!` also in the second).
+fn is_binary(text: &[u8]) -> bool {
+    let start = &text[..text.len().min(80)];
+    let lines = if start.starts_with(b"#!") { 2 } else { 1 };
+    start.starts_with(b"\x7fELF")
+        || start
+            .split(|byte| *byte == b'\n')
+            .take(lines)
+            .any(|line| line.contains(&0))
 }

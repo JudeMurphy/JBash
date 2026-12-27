@@ -41,10 +41,11 @@ fn main() -> ExitCode {
     match run(args) {
         Ok(code) => code.into(),
         Err(err) => {
-            eprintln!("jbash: {err}");
-            if let Some(ErrorKind::FailedSourcingFile(_, cause)) =
-                err.downcast_ref::<brush_core::Error>().map(|e| e.kind())
-            {
+            let failed = err.downcast_ref::<brush_core::Error>().map(|e| e.kind());
+            if let Some(ErrorKind::FailedSourcingFile(path, cause)) = failed {
+                let text = cause.to_string();
+                let reason = text.split(" (os error").next().unwrap_or_default();
+                eprintln!("jbash: {}: {reason}", path.display());
                 return if cause.kind() == io::ErrorKind::NotFound {
                     127
                 } else {
@@ -52,6 +53,7 @@ fn main() -> ExitCode {
                 }
                 .into();
             }
+            eprintln!("jbash: {err}");
             ExitCode::FAILURE
         }
     }

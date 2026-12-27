@@ -996,3 +996,49 @@ async fn a_length_is_in_characters() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// An archive ran the script packed in it, now that the lines before an error run.
+#[tokio::test]
+async fn a_binary_file_is_no_script() -> io::Result<()> {
+    let far = |zeros: usize| [&b"#"[..], &vec![b'0'; zeros], b"\0\necho ran\n"].concat();
+    let mut archive = b"a.sh\0\0\0ustar".to_vec();
+    archive.extend(b"\0\necho ran >proof\necho second\n\xff\xfe\0");
+    let refused = "cannot execute binary file";
+    let checks = [
+        (archive, "", refused, 126),
+        (b"x\0y\necho ran\n".to_vec(), "", refused, 126),
+        (b"\0".to_vec(), "", refused, 126),
+        (b"\x7fELF\necho ran\n".to_vec(), "", refused, 126),
+        (b"#!/bin/sh\nx\0y\necho ran\n".to_vec(), "", refused, 126),
+        (far(78), "", refused, 126),
+        (far(79), "ran\n", "", 0),
+        (b"echo a\n:\0\necho b\n".to_vec(), "a\nb\n", "", 0),
+        (b"#!/bin/sh\necho a\n:\0\n".to_vec(), "a\n", "", 0),
+        (b"".to_vec(), "", "", 0),
+    ];
+    let program = jbash(env!("CARGO_BIN_EXE_jbash"));
+    for (text, stdout, stderr, status) in checks {
+        let home = TempDir::new()?;
+        std::fs::write(home.path().join("s"), &text)?;
+        let mut command = shell(&program, home.path());
+        let output = finish(command.arg("s").spawn()?, 20).await?;
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            (
+                String::from_utf8_lossy(&output.stdout),
+                output.status.code()
+            ),
+            (stdout.into(), Some(status)),
+            "{text:?} {errors}"
+        );
+        assert!(errors.contains(stderr), "{text:?} {errors}");
+        assert!(!home.path().join("proof").exists());
+        // Bash reads such a file with `.`.
+        if text.starts_with(b"x\0") {
+            let mut command = shell(&program, home.path());
+            let output = finish(command.args(["-c", ". ./s 2>/dev/null"]).spawn()?, 20).await?;
+            assert_eq!(output.stdout, b"ran\n");
+        }
+    }
+    Ok(())
+}

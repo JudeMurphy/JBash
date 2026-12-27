@@ -38,19 +38,18 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         parser.parse_program()
     }
 
-    /// JBash: parses a file as [`Self::parse`] does. After an error there's also the program
-    /// of the lines before it.
+    /// JBash: parses a file as [`Self::parse`] does, from its text and a reader that tells
+    /// again what ended it. After an error there's also the program of the lines before it.
     pub(crate) fn parse_file<R: Read>(
         &self,
-        mut reader: R,
+        text: &[u8],
+        reader: R,
     ) -> (
         Result<brush_parser::ast::Program, brush_parser::ParseError>,
         Option<brush_parser::ast::Program>,
     ) {
-        let mut text = Vec::new();
-        let _ = reader.read_to_end(&mut text);
-        let parsed = self.parse(text.as_slice().chain(reader));
-        let before = parsed.is_err().then(|| self.parse_before_error(&text));
+        let parsed = self.parse(text.chain(reader));
+        let before = parsed.is_err().then(|| self.parse_before_error(text));
         (parsed, before)
     }
 
