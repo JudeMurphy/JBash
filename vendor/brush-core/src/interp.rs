@@ -726,7 +726,7 @@ async fn finish_pipeline(
             .await?;
 
     // Invert the exit code if requested.
-    if pipeline.bang {
+    if pipeline.bang && !result.is_return_or_exit() {
         result.exit_code = ExecutionExitCode::from(if result.is_success() { 1 } else { 0 });
     }
 

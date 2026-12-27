@@ -413,7 +413,7 @@ fn finish(
     result: ExecutionResult,
 ) -> ExecutionResult {
     let mut result = settle(shell, suppress || pipeline.bang, result);
-    if pipeline.bang {
+    if pipeline.bang && !result.is_return_or_exit() {
         result.exit_code = u8::from(result.is_success()).into();
         shell.set_last_exit_status(result.exit_code.into());
     }
