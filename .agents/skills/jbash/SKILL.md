@@ -71,7 +71,7 @@ Command substitution strips trailing newlines. Use streaming search for large fi
 
 ## Fuse approved read-only pipelines
 
-With the paired JUtils reader, ordinary single commands and compatible `jutils batch` calls can also stay in the shell. For example, `jbash -c 'grep -nF key file; head -n 2 file; wc -l file'` can run without children. A redirection such as `head -n 2 file >out` runs separately. Build with a sibling JUtils checkout containing `reads/`. Install both from the same release: JBash hands a `jutils batch` with a miss, Git or `::` filters to the installed `jutils`, which runs every stage and names the miss on stderr. Write folder searches as plain `grep -rn TEXT DIR`: they start the `jutils` installed next to `jbash`, which is several times faster than `/usr/bin/grep` and gives the same lines.
+With the paired JUtils reader, ordinary single commands and compatible `jutils batch` calls can also stay in the shell. For example, `jbash -c 'grep -nF key file; head -n 2 file; wc -l file'` can run without children. Variables, file patterns, plain sums, `<file`, `>out`, `2>/dev/null` and filters such as `| sort -u` or `| grep -v x` keep it in the shell. `$(...)` in a word, or an output file that the command also reads, starts the programs. Build with a sibling JUtils checkout containing `reads/`. Install both from the same release: JBash hands a `jutils batch` with a miss, Git or `::` filters to the installed `jutils`, which runs every stage and names the miss on stderr. Write folder searches as plain `grep -rn TEXT DIR`: they start the `jutils` installed next to `jbash`, which is several times faster than `/usr/bin/grep` and gives the same lines.
 
 Builds advertising `--no-fuse` automatically fuse eligible noninteractive pipelines with captured output. Pass `--no-fuse` when separate launches are required for approvals, sandboxing or auditing. On older builds use `--fuse` only when the runner permits in-process reads. Preserve locale-sensitive behavior. Use `LC_ALL=C` only for byte semantics.
 
@@ -87,7 +87,7 @@ jbash -o pipefail -c '
 
 Supported candidates include `find -name` into `sort` with optional `head`, `find` or `cat` into `wc -l`, and literal `grep` into `head` or `wc -l`. Use simple words and double-quoted scalar operands. Physical walks include hidden and ignored paths. Use `-print0` with a NUL-aware consumer for arbitrary names. A newline count can overcount paths containing newlines.
 
-JBash checks that the commands resolve to supported macOS tools at runtime, including inside loops. Unsupported pipelines run normally, including their side effects. File reads above 8 MiB, custom commands, traps, tracing and in-pipeline redirections can prevent fusion. See [exact limits](https://github.com/JudeMurphy/JBash/blob/main/docs/guide.md#fuse-read-only-pipelines).
+JBash checks that the commands resolve to supported macOS tools at runtime, including inside loops. Unsupported pipelines run normally, including their side effects. File reads above 8 MiB, custom commands, traps and tracing can prevent fusion. See [exact limits](https://github.com/JudeMurphy/JBash/blob/main/docs/guide.md#fuse-read-only-pipelines).
 
 Save `$?` and `PIPESTATUS` in one assignment immediately after a pipeline. With `pipefail`, a grep miss can print a zero count and return 1. A missing input can also print zero while grep returns 2. Keep stderr and the exit status. With `errexit`, place expected failures in a conditional so execution can reach the status check. Check for partial effects before any retry.
 

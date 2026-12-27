@@ -1,18 +1,30 @@
 //! Automatic macOS reads and pipelines. Prepare every result before writing or delegating.
-use crate::{ExecutionParameters, Shell, ShellExtensions, expansion, literal};
-use brush_parser::ast::{Command, CommandPrefixOrSuffixItem, Pipeline};
+use crate::{
+    ExecutionParameters, Shell, ShellExtensions, expansion, harmless, interp, literal,
+    openfiles::OpenFile,
+};
+use brush_parser::ast::{
+    Command, CommandPrefixOrSuffixItem as Item, IoFileRedirectKind as Kind,
+    IoFileRedirectTarget as Target, IoHereDocument, IoRedirect, Pipeline, SimpleCommand,
+};
 use memchr::{memchr_iter, memmem};
 use std::{
     ffi::{CStr, CString},
     fs::{self, OpenOptions},
     io::{self, Read, Write},
-    os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    os::{
+        fd::AsRawFd as _,
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt as _, OpenOptionsExt},
+        },
+    },
     path::Path,
 };
 
-// An early head can change upstream PIPESTATUS through SIGPIPE. Only truncate
-// output that fits one Darwin stdio block, before anything reaches the pipe.
-const SHORT: usize = 4096;
+// An early head can change upstream PIPESTATUS through SIGPIPE. A Darwin pipe takes this
+// much before its writer has to wait, so up to here the writer may also end with 0.
+const SHORT: usize = 65536;
 
 fn files_of_any_size(shell: &Shell<impl ShellExtensions>) -> bool {
     let mut limit = libc::rlimit {
@@ -28,10 +40,10 @@ fn files_of_any_size(shell: &Shell<impl ShellExtensions>) -> bool {
 fn check_process_limits(
     shell: &Shell<impl ShellExtensions>,
     stages: &[Vec<&str>],
-    fd: std::os::fd::RawFd,
+    fd: Option<std::os::fd::RawFd>,
 ) -> Option<()> {
     use crate::variables::ShellValue;
-    if !jutils_reads::stdio::writable(fd)
+    if fd.is_some_and(|fd| !jutils_reads::stdio::writable(fd))
         || !files_of_any_size(shell)
         || shell.funcs().iter().any(|(_, f)| f.is_exported())
     {
@@ -54,45 +66,271 @@ fn check_process_limits(
     Some(())
 }
 
-pub(crate) fn run(
+/// Where a pipeline reads from and writes to, as far as its redirections say.
+#[derive(Default)]
+struct Files<'a> {
+    document: Option<&'a IoHereDocument>,
+    input: Option<&'a str>,
+    /// The redirections of the last command, in order.
+    output: Vec<&'a IoRedirect>,
+    /// Whether they give the standard output another place.
+    moved: bool,
+}
+
+/// The standard input of the first command.
+enum Input {
+    Document(String),
+    File(fs::File),
+}
+
+struct Results<'a> {
+    bytes: Vec<u8>,
+    statuses: [u8; 8],
+    /// The name and last word of a single command.
+    completed: Option<(&'a str, String)>,
+}
+
+/// Runs a pipeline of known reads in this process. Nothing is written or changed before all
+/// of it is certain, so with `None` the caller starts over with the programs.
+pub(crate) async fn run(
     pipeline: &Pipeline,
     shell: &mut Shell<impl ShellExtensions>,
     params: &ExecutionParameters,
     original: &mut Option<fs::File>,
 ) -> Option<[u8; 8]> {
-    let opts = shell.options();
-    let single = pipeline.seq.len() == 1;
-    if !(1..=8).contains(&pipeline.seq.len())
-        || pipeline.timed.is_some()
-        || opts.interactive
-        || opts.posix_mode
-        || opts.enable_job_control
-        || opts.run_last_pipeline_cmd_in_current_shell
-        || opts.print_commands_and_arguments
-        || opts.do_not_execute_commands
-        || opts.expand_aliases
-        || opts.enable_debugger
-        || shell.traps().iter_handlers().next().is_some()
-        || ["COMMAND_MODE", "GREP_OPTIONS", "POSIXLY_CORRECT"]
-            .iter()
-            .any(|key| shell.env().is_set(key))
-    {
+    if !allowed(pipeline, shell) {
         return None;
     }
+    let mut files = Files::default();
+    let last = pipeline.seq.len() - 1;
     // Keep builtins and unrelated commands off the descriptor/locale path.
-    let mut here = None;
-    let stages = pipeline
+    let commands = pipeline
         .seq
         .iter()
-        .map(|cmd| stage(cmd, shell, single, &mut here))
+        .enumerate()
+        .map(|(at, command)| stage(command, shell, (at == 0, at == last), &mut files))
         .collect::<Option<Vec<_>>>()?;
+    let stdout = if files.moved {
+        None
+    } else {
+        Some(params.try_stdout(shell).filter(|out| !out.is_terminal())?)
+    };
+    let mut words = Vec::with_capacity(commands.len());
+    for &(command, tool, _) in &commands {
+        words.push(expand(command, tool, shell, params).await?);
+    }
+    let mut stages: Vec<Vec<&str>> = words
+        .iter()
+        .map(|argv| argv.iter().map(String::as_str).collect())
+        .collect();
+    // A filter of JUtils does the same as the tool of that name.
+    for stage in stages.iter_mut().skip(1) {
+        if stage[0] == "jutils" && stage.len() > 1 {
+            stage.remove(0);
+        }
+    }
+    let input = if let Some(doc) = files.document {
+        let text = if !doc.requires_expansion {
+            doc.doc.flatten()
+        } else if quiet(&doc.doc.value, shell) {
+            let text = expansion::basic_expand_heredoc_word(shell, params, &doc.doc).await;
+            text.ok()?
+        } else {
+            return None;
+        };
+        Some(Input::Document(text))
+    } else if let Some(word) = files.input {
+        let path = place(word, shell, params).await?;
+        Some(Input::File(regular(&path)?))
+    } else {
+        None
+    };
+    for redirect in &files.output {
+        if let IoRedirect::File(_, _, Target::Filename(word)) | IoRedirect::OutputAndError(word, _) =
+            redirect
+            && word.value != "/dev/null"
+        {
+            let path = place(&word.value, shell, params).await?;
+            separate(&path, &stages, input.as_ref(), shell)?;
+        }
+    }
+    let fd = match &stdout {
+        Some(out) => Some(out.try_borrow_as_fd().ok()?.as_raw_fd()),
+        None => None,
+    };
+    check_process_limits(shell, &stages, fd)?;
+    let scoped: Vec<bool> = commands.iter().map(|&(_, _, scoped)| scoped).collect();
+    let mut results = read_all(
+        &commands,
+        &stages,
+        &scoped,
+        input,
+        shell,
+        params,
+        &stdout,
+        files.output.is_empty(),
+        original,
+    )?;
+    let mut moved = None;
+    if !files.output.is_empty() {
+        let mut own = params.clone();
+        for redirect in &files.output {
+            interp::setup_redirect(shell, &mut own, redirect)
+                .await
+                .ok()?;
+        }
+        moved = Some(own);
+    }
+    let params = moved.as_ref().unwrap_or(params);
     let mut stdout = params.try_stdout(shell)?;
-    if stdout.is_terminal() || (single && !matches!(stdout, crate::openfiles::OpenFile::Stdout(_)))
-    {
+    let written = stdout.write_all(&results.bytes);
+    if let Err(error) = written.and_then(|()| stdout.flush()) {
+        let status = &mut results.statuses[last];
+        if error.kind() == io::ErrorKind::BrokenPipe {
+            *status = 141;
+        } else {
+            let tool = stages[last][0];
+            let _ = writeln!(params.stderr(shell), "{tool}: stdout: {error}");
+            *status = 1;
+        }
+    }
+    if let Some((name, arg)) = results.completed {
+        let _ = shell.resolve_external_command(name);
+        shell.update_last_arg_variable(Some(arg));
+    }
+    Some(results.statuses)
+}
+
+/// Whether no option, trap or variable changes what the commands do.
+fn allowed(pipeline: &Pipeline, shell: &Shell<impl ShellExtensions>) -> bool {
+    let opts = shell.options();
+    (1..=8).contains(&pipeline.seq.len())
+        && pipeline.timed.is_none()
+        && !opts.interactive
+        && !opts.posix_mode
+        && !opts.enable_job_control
+        && !opts.run_last_pipeline_cmd_in_current_shell
+        && !opts.print_commands_and_arguments
+        && !opts.do_not_execute_commands
+        && !opts.expand_aliases
+        && !opts.enable_debugger
+        && shell.traps().iter_handlers().next().is_none()
+        && !["COMMAND_MODE", "GREP_OPTIONS", "POSIXLY_CORRECT"]
+            .iter()
+            .any(|key| shell.env().is_set(key))
+}
+
+/// Whether expanding this text a second time gives the same and changes nothing. No command,
+/// arithmetic, assignment or error message may be in it.
+fn quiet(text: &str, shell: &Shell<impl ShellExtensions>) -> bool {
+    harmless::harmless(text, &|name| {
+        // Its value could be an expression of its own.
+        !harmless::CHANGING.contains(&name)
+            && shell.env_str(name).is_some_and(|v| {
+                (1..10).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit())
+            })
+    })
+}
+
+/// The words of a command, the name of the tool first.
+async fn expand(
+    command: &SimpleCommand,
+    tool: &str,
+    shell: &mut Shell<impl ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Option<Vec<String>> {
+    let mut argv = Vec::with_capacity(6);
+    argv.push(tool.to_owned());
+    for item in command.suffix.iter().flat_map(|s| &s.0) {
+        let Item::Word(word) = item else {
+            continue;
+        };
+        let text = word.value.as_str();
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"%_-.+/:".contains(&b);
+        if literal::literal(text.as_bytes()) || (text.contains('%') && text.bytes().all(plain)) {
+            argv.push(text.to_owned());
+        } else if let Some(value) = expansion::borrow_word(shell, text, false) {
+            argv.push(value.into_owned());
+        } else if quiet(text, shell) {
+            expansion::append_word(shell, params, text, &mut argv)
+                .await
+                .ok()?;
+        } else {
+            return None;
+        }
+        if argv.len() > 64 {
+            return None;
+        }
+    }
+    (!argv.iter().any(|arg| arg.contains('\0'))).then_some(argv)
+}
+
+/// The path in a redirection.
+async fn place(
+    word: &str,
+    shell: &mut Shell<impl ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Option<std::path::PathBuf> {
+    if !quiet(word, shell) {
         return None;
     }
-    use std::os::fd::AsRawFd as _;
-    check_process_limits(shell, &stages, stdout.try_borrow_as_fd().ok()?.as_raw_fd())?;
+    let mut fields: Vec<String> = Vec::with_capacity(1);
+    expansion::append_word(shell, params, word, &mut fields)
+        .await
+        .ok()?;
+    let [path] = fields.as_slice() else {
+        return None;
+    };
+    (!path.is_empty()).then(|| shell.absolute_path(Path::new(path)))
+}
+
+fn regular(path: &Path) -> Option<fs::File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    (meta.is_file() && meta.len() <= 8 << 20).then_some(file)
+}
+
+/// The shell empties the file for the output before the programs read, here it is emptied
+/// afterwards. That is the same only if no command can see the file.
+fn separate(
+    output: &Path,
+    stages: &[Vec<&str>],
+    input: Option<&Input>,
+    shell: &Shell<impl ShellExtensions>,
+) -> Option<()> {
+    let words = || stages.iter().flatten().copied();
+    if words().any(|word| matches!(word, "ls" | "find" | "stat")) {
+        return None;
+    }
+    let known = match fs::metadata(output) {
+        Ok(meta) if meta.is_file() => (meta.dev(), meta.ino()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(()),
+        _ => return None,
+    };
+    let same = |meta: io::Result<fs::Metadata>| meta.is_ok_and(|m| (m.dev(), m.ino()) == known);
+    let read = matches!(input, Some(Input::File(file)) if same(file.metadata()))
+        || words().any(|word| same(fs::metadata(shell.absolute_path(Path::new(word)))));
+    (!read).then_some(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_all<'a>(
+    commands: &[(&'a SimpleCommand, &str, bool)],
+    stages: &[Vec<&str>],
+    scoped: &[bool],
+    input: Option<Input>,
+    shell: &Shell<impl ShellExtensions>,
+    params: &ExecutionParameters,
+    stdout: &Option<OpenFile>,
+    in_place: bool,
+    original: &mut Option<fs::File>,
+) -> Option<Results<'a>> {
+    let opts = shell.options();
+    let single = stages.len() == 1;
     let first = stages[0].as_slice();
     let second = stages.get(1).map_or(&[][..], Vec::as_slice);
     let last = stages.last()?.as_slice();
@@ -111,19 +349,22 @@ pub(crate) fn run(
     };
     let ctype = locale("LC_CTYPE");
     let shell_c = matches!(ctype, "C" | "POSIX");
-    let scoped_c = matches!(&pipeline.seq[0], Command::Simple(cmd) if cmd.prefix.is_some());
+    let scoped_c = scoped[0];
     let c = scoped_c || shell_c;
     let mut completed = None;
     // These paths can replace several live pipes and child stdio handles.
     // Probe actual headroom, including inherited descriptors, before reading.
-    if here.is_some() || (first[0] == "cat" && stages.len() > 2 && last == ["wc", "-l"]) {
+    if let Some(stdout) = stdout
+        && (matches!(input, Some(Input::Document(_)))
+            || (first[0] == "cat" && stages.len() > 2 && last == ["wc", "-l"]))
+    {
         let fd = stdout.try_borrow_as_fd().ok()?;
         let mut reserve = Vec::with_capacity(4 * stages.len() + 4);
         for _ in 0..(4 * stages.len() + 4) {
             reserve.push(fd.try_clone_to_owned().ok()?);
         }
     }
-    let output = match first {
+    let bytes = match first {
         // A bare cat between the file reader and a draining wc is an
         // identity filter. Every stage already passed PATH and fd checks.
         ["cat", file]
@@ -139,6 +380,9 @@ pub(crate) fn run(
             if (second == ["sort"] && stages.len() <= 3)
                 || (second == ["wc", "-l"] && stages.len() == 2) =>
         {
+            if input.is_some() {
+                return None;
+            }
             if second[0] == "sort" && !matches!(locale("LC_COLLATE"), "C" | "POSIX" | "C.UTF-8") {
                 return None;
             }
@@ -165,8 +409,13 @@ pub(crate) fn run(
             {
                 return None;
             }
+            // The reader orders text as `C` or as American English does.
+            let english = ["LC_COLLATE", "LC_CTYPE"]
+                .iter()
+                .all(|key| locale(key) == "en_US.UTF-8");
+            let ordered = english || shell_c && matches!(locale("LC_COLLATE"), "C" | "POSIX");
             if first.contains(&"ls")
-                && ((!scoped_c && !matches!(locale("LC_COLLATE"), "C" | "POSIX"))
+                && (!(scoped_c || ordered)
                     || [
                         "CLICOLOR",
                         "CLICOLOR_FORCE",
@@ -180,30 +429,28 @@ pub(crate) fn run(
             {
                 return None;
             }
+            if first.contains(&"date")
+                && !scoped_c
+                && !matches!(locale("LC_TIME"), "C" | "POSIX" | "C.UTF-8" | "en_US.UTF-8")
+            {
+                return None;
+            }
             if (!c || !single && !shell_c) && !ctype.ends_with(".UTF-8") && ctype != "UTF-8" {
                 return None;
             }
             // A prefix assignment applies only to the first jutils invocation.
             // Its own batch is checked above. Every ordinary filter inherits the shell locale.
-            if stages
-                .iter()
-                .any(|stage| matches!(stage[0], "sort" | "uniq" | "comm"))
-                && !matches!(locale("LC_COLLATE"), "C" | "POSIX")
+            if !ordered
+                && stages
+                    .iter()
+                    .zip(scoped)
+                    .any(|(stage, scoped)| !scoped && matches!(stage[0], "sort" | "uniq" | "comm"))
             {
                 return None;
             }
-            let (status, mut bytes, counted) = if let Some(input) = here {
-                // Literal stdin only. Require room for the same pipe descriptors
-                // as a normal here document before eliding the child.
-                if first != ["wc", "-l"] || input.len() > 65536 {
-                    return None;
-                }
-                drop(crate::sys::pipes::pipe().ok()?);
-                (
-                    0,
-                    count(memchr_iter(b'\n', input.as_bytes()).count()),
-                    false,
-                )
+            let (status, mut bytes, counted) = if let Some(input) = input {
+                let (status, bytes) = from_input(input, first, c)?;
+                (status, bytes, false)
             } else if single
                 && !opts.read_commands_from_stdin
                 && matches!(
@@ -216,7 +463,9 @@ pub(crate) fn run(
                     || first.len() == 1
                     || (first[0] == "cut" && first.len() == 2 && first[1].starts_with('-'))
                 {
-                    let crate::openfiles::OpenFile::Stdin(stdin) = params.try_stdin(shell)? else {
+                    // The input moves on, so nothing may go wrong afterwards.
+                    let OpenFile::Stdin(stdin) = params.try_stdin(shell).filter(|_| in_place)?
+                    else {
                         return None;
                     };
                     let (status, data) = regular_stdin(stdin, first, c)?;
@@ -229,10 +478,7 @@ pub(crate) fn run(
             };
             statuses[0] = status;
             if single {
-                let Command::Simple(cmd) = &pipeline.seq[0] else {
-                    return None;
-                };
-                let name = cmd.word_or_name.as_ref()?.value.as_str();
+                let name = commands[0].0.word_or_name.as_ref()?.value.as_str();
                 let arg = if first.len() == 1 {
                     name
                 } else {
@@ -251,8 +497,9 @@ pub(crate) fn run(
                         if let Some(end) = memchr_iter(b'\n', &bytes).nth(limit - 1) {
                             bytes.truncate(end + 1);
                         }
-                    } else {
-                        let (code, next) = jutils_reads::filter(stage, &bytes, shell_c)?;
+                    } else if stage.as_slice() != ["cat"] {
+                        let (code, next) =
+                            jutils_reads::filter(stage, &bytes, shell_c || scoped[index])?;
                         statuses[index] = code;
                         bytes = next;
                     }
@@ -261,30 +508,45 @@ pub(crate) fn run(
             }
         }
     };
-    if let Err(error) = stdout.write_all(&output).and_then(|()| stdout.flush()) {
-        let status = &mut statuses[stages.len() - 1];
-        if error.kind() == io::ErrorKind::BrokenPipe {
-            *status = 141;
-        } else {
-            let _ = writeln!(params.stderr(shell), "{}: stdout: {error}", last[0]);
-            *status = 1;
+    Some(Results {
+        bytes,
+        statuses,
+        completed,
+    })
+}
+
+/// Reads a here-document or `< FILE` in place of a pipe.
+fn from_input(input: Input, first: &[&str], c: bool) -> Option<(u8, Vec<u8>)> {
+    let first = first.strip_prefix(&["jutils"]).unwrap_or(first);
+    let bytes = match input {
+        Input::Document(text) => {
+            // Leave a missing descriptor for the pipe to the ordinary way.
+            drop(crate::sys::pipes::pipe().ok()?);
+            text.into_bytes()
         }
+        Input::File(mut file) => {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).ok()?;
+            bytes
+        }
+    };
+    match first {
+        ["cat"] => Some((0, bytes)),
+        ["wc", "-l"] => Some((0, count(memchr_iter(b'\n', &bytes).count()))),
+        // Any other word could be a file.
+        ["cut", args @ ..] if !args.iter().all(|arg| arg.starts_with('-')) => None,
+        _ => jutils_reads::filter(first, &bytes, c),
     }
-    if let Some((name, arg)) = completed {
-        let _ = shell.resolve_external_command(name);
-        shell.update_last_arg_variable(Some(arg));
-    }
-    Some(statuses)
 }
 
 // Resolve through the same hash/PATH policy as SimpleCommand, without
 // populating the parent cache (normal pipeline stages run in subshells).
 fn stage<'a>(
     command: &'a Command,
-    shell: &'a Shell<impl ShellExtensions>,
-    single: bool,
-    here: &mut Option<&'a str>,
-) -> Option<Vec<&'a str>> {
+    shell: &Shell<impl ShellExtensions>,
+    place: (bool, bool),
+    files: &mut Files<'a>,
+) -> Option<(&'a SimpleCommand, &'static str, bool)> {
     let Command::Simple(cmd) = command else {
         return None;
     };
@@ -321,24 +583,35 @@ fn stage<'a>(
         }
         _ => return None,
     };
-    if let Some(prefix) = &cmd.prefix {
-        let [CommandPrefixOrSuffixItem::AssignmentWord(_, word)] = prefix.0.as_slice() else {
-            return None;
-        };
-        if tool != "jutils"
-            || word.value != "LC_ALL=C"
-            || shell.env().get("LC_ALL").is_some_and(|(_, v)| {
-                v.is_readonly()
-                    || v.is_treated_as_integer()
-                    || v.ascii_string().is_none()
-                    || !matches!(
-                        v.get_update_transform(),
-                        crate::variables::ShellVariableUpdateTransform::None
-                    )
-            })
-        {
-            return None;
+    let mut scoped = false;
+    for item in cmd.prefix.iter().flat_map(|p| &p.0) {
+        match item {
+            Item::AssignmentWord(_, word) if word.value == "LC_ALL=C" && !scoped => {
+                scoped = true;
+            }
+            Item::IoRedirect(redirect) => file(redirect, place, files)?,
+            _ => return None,
         }
+    }
+    for item in cmd.suffix.iter().flat_map(|s| &s.0) {
+        match item {
+            Item::Word(_) => {}
+            Item::IoRedirect(redirect) => file(redirect, place, files)?,
+            _ => return None,
+        }
+    }
+    if scoped
+        && shell.env().get("LC_ALL").is_some_and(|(_, v)| {
+            v.is_readonly()
+                || v.is_treated_as_integer()
+                || v.ascii_string().is_none()
+                || !matches!(
+                    v.get_update_transform(),
+                    crate::variables::ShellVariableUpdateTransform::None
+                )
+        })
+    {
+        return None;
     }
     if shell.funcs().get(name).is_some()
         || shell.builtins().get(name).is_some()
@@ -373,47 +646,45 @@ fn stage<'a>(
             return None;
         }
     }
-    let mut argv = Vec::with_capacity(6);
-    argv.push(tool);
-    for item in cmd.suffix.iter().flat_map(|s| &s.0) {
-        if single
-            && tool == "wc"
-            && let CommandPrefixOrSuffixItem::IoRedirect(
-                brush_parser::ast::IoRedirect::HereDocument(None | Some(0), doc),
-            ) = item
-            && !doc.requires_expansion
-            && here.is_none()
-        {
-            *here = Some(&doc.doc.value);
-            continue;
+    Some((cmd, tool, scoped))
+}
+
+/// Takes a redirection that a read can follow. The reads here have no error messages, a
+/// file they cannot open goes to the program, so only the last command's own matter.
+fn file<'a>(
+    redirect: &'a IoRedirect,
+    (first, last): (bool, bool),
+    files: &mut Files<'a>,
+) -> Option<()> {
+    let writes = |kind: &Kind| matches!(kind, Kind::Write | Kind::Append | Kind::Clobber);
+    match redirect {
+        IoRedirect::File(Some(2), kind, Target::Filename(word))
+            if writes(kind) && word.value == "/dev/null" => {}
+        IoRedirect::File(Some(2), Kind::DuplicateOutput, Target::Fd(1)) => {}
+        IoRedirect::File(Some(2), Kind::DuplicateOutput, Target::Duplicate(word))
+            if word.value == "1" => {}
+        IoRedirect::File(None | Some(1), kind, Target::Filename(_)) if last && writes(kind) => {
+            files.moved = true;
         }
-        let CommandPrefixOrSuffixItem::Word(word) = item else {
-            return None;
-        };
-        let text = word.value.as_str();
-        let arg = if literal::literal(text.as_bytes())
-            || (text.contains('%')
-                && text
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"%_-.+/:".contains(&b)))
+        IoRedirect::OutputAndError(..) if last => files.moved = true,
+        IoRedirect::File(None | Some(0), Kind::Read, Target::Filename(word))
+            if first && files.input.is_none() && files.document.is_none() =>
         {
-            text
-        } else if let Some(value) = text.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
-            (!value.contains('\'')).then_some(value)?
-        } else {
-            let value = text.strip_prefix('"')?.strip_suffix('"')?;
-            if let Some(name) = value.strip_prefix('$') {
-                expansion::string_parameter(shell, name)?
-            } else {
-                (!value.contains(['"', '`', '\\', '$'])).then_some(value)?
-            }
-        };
-        if argv.len() >= 64 || arg.contains('\0') {
-            return None;
+            files.input = Some(&word.value);
+            return Some(());
         }
-        argv.push(arg);
+        IoRedirect::HereDocument(None | Some(0), doc)
+            if first && files.input.is_none() && files.document.is_none() =>
+        {
+            files.document = Some(doc);
+            return Some(());
+        }
+        _ => return None,
     }
-    Some(argv)
+    if last {
+        files.output.push(redirect);
+    }
+    Some(())
 }
 
 fn regular_stdin(stdin: io::Stdin, argv: &[&str], c: bool) -> Option<(u8, Vec<u8>)> {

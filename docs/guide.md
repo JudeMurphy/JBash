@@ -69,7 +69,11 @@ For example, `jbash -c 'grep -nF item data.txt; sed -n 2,5p data.txt; wc -l data
 
 A regular input can feed up to seven filters, for example `cat data | tr -d '\r' | rev | cut -b1-12 | sort | uniq -c` in byte order. With captured output, the shell also handles literal alternatives in `grep -nE 'one|two' data`, repeated fixed patterns, multiple numeric sed ranges, short head and tail counts, multi-file line totals, `ls -t`, `stat -f '%N %z %m'`, numeric `date -u +FORMAT`, `shasum -a 256`, basename, dirname, readlink and realpath. Use sorted, newline-terminated files for `comm -23 a b`. Plain rev, cut, tr, sort and uniq can read inherited regular stdin. Pipes connected from outside the shell and script input are left to the program.
 
-Byte-order operations require C or POSIX semantics. In UTF-8, the shell can also strip ASCII line endings from valid text with `tr` or cut ASCII records. Uncertain cases, including `ls -ld`, unsupported formats, large exported environments, nonblocking or read-only output and finite file-size limits, use the ordinary processes. A bounded pipeline prepares every stage before writing, with no speculative reads from external pipes.
+Byte-order operations require C or POSIX semantics. In UTF-8, the shell can also strip ASCII line endings from valid text with `tr` or cut ASCII records. Uncertain cases, including `ls -l`, unsupported formats, large exported environments, nonblocking or read-only output and finite file-size limits, use the ordinary processes. A bounded pipeline prepares every stage before writing, with no speculative reads from external pipes.
+
+Words may use variables, `~`, file patterns, braces and plain sums, for example `sed -n "$((n-5)),$((n+5))p" "$dir"/*.log`. Redirections such as `<file`, `>out`, `>>out`, `2>/dev/null` and `2>&1` and here-documents written to a file stay in the shell too. Two cases go to the programs: a command that could see its own output file, and words whose expansion does something, such as `$(date)`, `${x:=y}` or `$((i++))`.
+
+Behind a pipe the shell also answers `grep` with its usual options, `sed -n '/a/,/b/p'`, `cut -c`, `head`, `tail`, `sort` with `-n`, `-r` and `-u`, `uniq -c` and `cat`, in `en_US.UTF-8` as well as in C. `ls` works with files, several folders, `-t`, `-d`, `-a` and `-A`.
 
 A matching native macOS `jutils` executable can also run reads such as `jutils batch head -n 2 data.txt ::: wc -l data.txt` in the shell. JBash checks for the paired read ABI at the resolved executable on each call. Scripts, older binaries and other builds run normally. No write operation uses this library. Run `JBASH_TEST_JUTILS="$PWD/../JUtils/target/release/jutils" cargo test --release --test fusion` after building both tools to include the cross-repository checks.
 
@@ -82,7 +86,7 @@ The [Rust dispatcher](../vendor/brush-core/src/fuse.rs) inspects parsed commands
 | `grep -F TEXT FILE \| wc -l` or `grep -n TEXT FILE \| head -n 3` | One regular text file up to 8 MiB. Fixed strings or simple literal expressions, with optional line numbers. A miss gives grep status 1. |
 | `cat FILE \| wc -l` | One regular file up to 8 MiB. Counts newline bytes, including in binary input. |
 
-Use simple words, quoted literals or a double-quoted scalar such as `"$file"` or `"$1"`. The shell runs ordinary stages for terminals, active traps, tracing, redirections inside the pipeline and unsupported arguments. Large inputs to a truncating `head` stay on real pipes to preserve possible SIGPIPE behavior. [The tests](../tests/fusion.rs) use macOS kqueue to check that eligible examples actually avoid child processes.
+The shell runs ordinary stages for terminals, active traps, tracing and unsupported arguments. From 64 KiB on, input to a truncating `head` stays on real pipes to preserve possible SIGPIPE behavior. Below that the writer counts as finished, with status 0. [The tests](../tests/fusion.rs) use macOS kqueue to check that eligible examples actually avoid child processes.
 
 `grep -r` starts the `jutils` that lies next to `jbash`, in every locale. It searches with several readers and gives forms it does not know to `/usr/bin/grep`. Without that neighbor, with `--no-fuse` or under a file size limit, `/usr/bin/grep` starts directly.
 

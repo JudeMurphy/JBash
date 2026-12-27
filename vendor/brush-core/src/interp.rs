@@ -809,7 +809,7 @@ impl Execute for ast::Pipeline {
         #[cfg(target_os = "macos")]
         let fused = if shell.options().fuse_pipelines {
             let mut original = None;
-            let result = crate::fuse::run(self, shell, &params, &mut original);
+            let result = crate::fuse::run(self, shell, &params, &mut original).await;
             if result.is_none() && let Some(mut file) = original {
                 // Finish reading the original inode, even after rename or unlink.
                 use std::io::Seek as _;

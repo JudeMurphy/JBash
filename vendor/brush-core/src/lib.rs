@@ -24,6 +24,8 @@ pub mod extensions;
 pub mod functions;
 #[cfg(target_os = "macos")]
 mod fuse;
+#[cfg(target_os = "macos")]
+mod harmless;
 pub mod history;
 pub mod int_utils;
 pub mod interfaces;

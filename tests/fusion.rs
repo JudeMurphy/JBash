@@ -1,4 +1,6 @@
 //! Compare bytes, stage statuses and child creation with fusion enabled.
+#[path = "../vendor/brush-core/src/harmless.rs"]
+mod harmless;
 mod support;
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use std::{
@@ -274,7 +276,7 @@ async fn fallback_grep_uses_the_original_input_after_rename() -> io::Result<()> 
     for (bytes, filter, expected) in [
         (b"hit\0\n".to_vec(), "/usr/bin/wc -l", "       1\n"),
         (
-            [b"hit first\nhit ".as_slice(), &[b'x'; 4096]].concat(),
+            [b"hit first\nhit ".as_slice(), &[b'x'; 65536]].concat(),
             "/usr/bin/head -1",
             "1:hit first\n",
         ),
@@ -293,7 +295,8 @@ async fn fallback_grep_uses_the_original_input_after_rename() -> io::Result<()> 
             .unwrap();
         drop(params);
         assert!(result.is_success());
-        assert_eq!(shell.last_pipeline_statuses(), &[0, 0]);
+        // The program may still be writing when head has left.
+        assert!(matches!(shell.last_pipeline_statuses(), [0 | 141, 0]));
         assert!(!home.join("other").exists());
         let mut out = String::new();
         r.read_to_string(&mut out)?;
@@ -418,7 +421,7 @@ async fn bounded_fusion_avoids_children() -> io::Result<()> {
     ] {
         assert!(!forked(home, code, true).await?, "{code}");
     }
-    fs::write(home.join("src/a.rs"), "fn line\n".repeat(2000))?;
+    fs::write(home.join("src/a.rs"), "fn line\n".repeat(10000))?;
     assert!(forked(home, "grep -n fn src/a.rs | head -2", true).await?);
     Ok(())
 }
@@ -571,6 +574,199 @@ async fn common_reads_and_filter_chains_skip_children() -> io::Result<()> {
             jutils grep -nE 'bx|cx' left | rev | sort | uniq"#;
         compare(home, script, false).await?;
         assert!(!forked(home, script, true).await?);
+    }
+    Ok(())
+}
+
+// The forms agents write most. Each one started a program before.
+#[tokio::test]
+async fn words_redirections_and_substitutions_skip_children() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    fs::write(home.join("left"), "ax\nb|x\nbx\ncx\n")?;
+    fs::write(home.join("two words"), "fn one\nfn two\n")?;
+    let code = r#"d=src; f=a.rs; n=2; empty=; t='two words'
+        cat $d/$f "$d/$f" ${d}/${f} ~/left "$HOME"/left
+        sed -n "$((n-1)),$(($n + 1))p" left; head -n $(( 2*n - 1 )) left
+        cat "$t" "two"\ words 'two'" words"
+        head -n $n "$d/$f"
+        sed -n "${n}p" src/a.r[s]
+        grep -n "a\.*x\|b" left
+        grep -c "x$" left
+        wc -l < "$d/a.rs"
+        wc -l < left | cat
+        cut -c1 < left
+        cat < "$t"
+        LC_ALL=C grep -n x left
+        cat left 2>/dev/null
+        cat left 2>&1 | head -n 1 2>/dev/null
+        x=$(cat left); echo "$x"
+        x="$(head -n 1 "$t")"; echo "$x" $(wc -l < left)
+        (cd src && head -n 1 a.rs)
+        if grep -c fn src/a.rs > /dev/null; then echo found; fi
+        cat left > out; cat out
+        cat < left >> out 2>/dev/null; wc -l out
+        head -n 1 left &> out; cat out
+        cat <<'E' > out
+$x `date` \ line
+E
+        cat <<E >> "out"
+$d ${f} "quoted" 'x' \$d ${empty:-none} ${f%.rs}
+E
+        cat out
+        cat <<-E | tail -n 1 | cat
+\t\tone
+\t\ttwo $n
+\tE
+        >out <left cat; echo "$? ${PIPESTATUS[*]}"
+        cat out; cat $empty out
+        cat left > "$PWD/out"; echo "$_""#
+        .replace("\\t", "\t");
+    compare(home, &code, true).await?;
+    assert!(forked(home, &code, false).await?);
+    assert!(!forked(home, &code, true).await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn filters_and_names_in_american_english_skip_children() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    fs::write(home.join("left"), "caf\u{e9} b\nB\na\na\nz\u{e9}ro \u{2014} x\n10 a\n9 b\n")?;
+    fs::create_dir_all(home.join("d/sub"))?;
+    for name in ["b.x", "a.x", "B.y", "caf\u{e9}", ".h", "sub/z"] {
+        fs::write(home.join("d").join(name), "b\n")?;
+    }
+    fs::write(home.join("\u{e9}t\u{e9}"), "7 x\n12 y\n")?;
+    let code = r#"export LC_ALL=en_US.UTF-8
+        cat left | cut -c1-5
+        cat left | cut -c 4- | tail -n 3
+        cat left | tail -2; cat left | tail -n +3
+        cat left | grep -v a; cat left | grep -iE 'B|x$'; cat left | grep -c a
+        cat left | sort; cat left | sort -u | head -3; cat left | uniq -c
+        cat été | sort -rn; cat été | sort -n | head -n 1
+        ls; ls -1; ls -a | grep -v src; ls -d src left; ls d/*.x left
+        ls d | tail -1; ls -t d | sort; cd d; ls -A; ls *.x; cd ..
+        grep -E 'a|B' left src/a.rs; grep -A1 B left; grep -n -i b left
+        if cat left | grep -q B; then echo yes; fi
+        LC_ALL=C ls; cat left | LC_ALL=C sort | tail -3; echo "$? ${PIPESTATUS[*]}""#;
+    compare(home, code, true).await?;
+    assert!(forked(home, code, false).await?);
+    assert!(!forked(home, code, true).await?);
+    // Here the programs answer.
+    for code in [
+        "export LC_ALL=C LANG=en_US.UTF-8; cat left | sort; ls",
+        "export LC_CTYPE=en_US.UTF-8; unset LC_ALL; cat left | sort; ls; cat left | cut -c1-5",
+        "export LC_COLLATE=en_US.UTF-8; unset LC_ALL; cat left | sort; ls",
+        "export LC_ALL=de_DE.UTF-8; cat left | sort; ls",
+        "export LC_ALL=en_US.UTF-8; cat src/binary | cut -c1-5; cat src/binary | sort | wc -l",
+        "export LC_ALL=en_US.UTF-8; printf '\\303' > f; cat f | cut -c1; cat f left | tail -1",
+        "export LC_ALL=en_US.UTF-8; cat left | sort -k2; ls -l src | wc -l; ls -t left src/a.rs | wc -l",
+    ] {
+        compare(home, code, true).await?;
+    }
+    Ok(())
+}
+
+// The shell empties the output before a program reads. Everything that could see this, or
+// that changes with each look, is left to the programs.
+#[tokio::test]
+async fn outputs_that_are_read_and_other_doubts_go_to_the_programs() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    fs::write(home.join("left"), "ax\nbx\ncx\n")?;
+    let start = "printf 'a\\nb\\n' > f; rm -f g h link new hard; ln f hard; ln -s f link; ";
+    for code in [
+        "cat < f > f",
+        "head -n 1 f > hard",
+        "head -n 1 f > link",
+        "head -n 1 link > f",
+        "head -n 1 f &> f",
+        "wc -l < f > f",
+        "cat f left > ./f 2>/dev/null",
+        "head -n 1 f* > f",
+        "ls . > new; cat new",
+        "ls -1 src > src/new; cat src/new; rm src/new",
+        "stat -f %z f > f",
+        "tr a b > f < f",
+        "cat <<E > f\n$(cat f)\nE",
+        "cat <<E > f\n$((i++)) $i\nE",
+        "cat ${i:=left}; echo $i",
+        "cat $((i++)); echo $i",
+        "i=1; head -n $((i++)) f; echo $i",
+        "i='x=2'; head -n $((i)) f left; echo $x",
+        "i='j++'; head -n $((i + 1)) f; echo $j",
+        "head -n $((unset + 1)) f; head -n $((2 - -1)) left",
+        "head -n $((1)) f$((2)) f; echo $?",
+        "i=1; tail -n $((i)) left; tail -n +$((i+1)) left; cut -c$((i))-$((i+1)) left",
+        "cat f > g > h; cat g h",
+        "cat f > 'a b' $none; cat 'a b'",
+        "x='f left'; cat $x; cat \"$x\"; echo $?",
+        "x='*'; cat \"$x\"; echo $?",
+        "cat f >&-; echo $?",
+        "cat f 2>&- >g; cat g",
+        "cat f 3>g; cat g",
+        "cat f > /dev/stdout",
+        "cat no 2>/dev/null; echo $?",
+        "cat no 2>&1 | wc -l",
+        "cat f no 2>/dev/null >g; echo $?; cat g",
+        "grep x left f >/dev/null; echo $?",
+        "grep q f > g; echo $?; wc -c g",
+        "umask 077; cat f > g; stat -f %p g",
+        "cat no${BASHPID/*/x} 2>/dev/null; cat f$((RANDOM * 0)) 2>/dev/null; echo $?",
+        "cat f <<E\nx\nE",
+        "cat - <<E\nx\nE",
+        "cat <<E left\nx\nE",
+        "cat <<A <<B\na\nA\nb\nB",
+        "cat f | cat <<E\nx\nE",
+        "cat <<E 2>&1 > g; cat g\n'\"\\$x\\\\\nE",
+        "sort < left | LC_ALL=C sort -r",
+        "LC_ALL=C cat f | LC_ALL=C wc -l",
+        "cat LC_ALL=C f",
+        "set -C; cat left 2>/dev/null >| f; cat f",
+        "set -o noglob; cat f*; echo $?",
+        "shopt -s nullglob; cat no* f",
+        "f() { cat \"$@\"; }; f f left; f; echo $#",
+        "tr a b < f; tr a b",
+    ] {
+        compare(home, &format!("{start}{code}\necho; cat f"), true).await?;
+    }
+    // Only the wording of the message differs from Bash.
+    for code in [
+        "set -C; cat left > f; echo $?; cat f",
+        "set -u; cat $nothing left; echo no",
+        "shopt -s failglob; cat no*; echo $?",
+        "cat f > src; echo $?",
+        "i=08; head -n $((i)) f 2>/dev/null; echo $?",
+        "cat f > $none; echo $?",
+        "x='g h'; cat f > $x; echo $?; ls",
+        "cat f > no/such; echo $?",
+        "chmod 0 g 2>/dev/null; : > g; chmod 400 g; cat f > g; echo $?; rm -f g",
+    ] {
+        compare(home, &format!("{start}{code}"), false).await?;
+    }
+    Ok(())
+}
+
+// More than a pipe holds, with the reader in the same shell.
+#[tokio::test]
+async fn long_outputs_reach_readers_in_the_same_shell() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::write(home.join("big"), "0123456789abcde\n".repeat(1 << 16))?;
+    for code in [
+        "x=$(cat big); echo ${#x}",
+        "{ cat big; } | wc -c",
+        "f() { cat big; cat big; }; f | tail -n 1",
+        "{ cat big; echo \"$?\" >&2; } | head -n 1",
+        "cat big | { read -r l; echo \"$l\"; }; echo \"${PIPESTATUS[*]}\"",
+        "(cat big) | while read -r l; do echo \"$l\"; break; done",
+        "cat big > copy; cmp big copy; cat <<E | wc -c\n$(cat big)\nE",
+    ] {
+        compare(home, code, true).await?;
     }
     Ok(())
 }
