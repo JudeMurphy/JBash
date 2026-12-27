@@ -131,7 +131,7 @@ Speed is one half, measured [below](#how-it-compares). The other half is what an
 
 These scripts start no other program, so only the shell's own speed counts.
 
-#### [20,000 rounds of a `while` loop](bench/shell-language.json#L790)
+#### [20,000 rounds of a `while` loop](bench/shell-language.json#L814)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
@@ -145,7 +145,7 @@ These scripts start no other program, so only the shell's own speed counts.
 | Brush | 117 | 8.6 | 2.6× slower |
 | Nushell | 22 | 45 | 2.0× faster |
 
-#### [5,000 function calls](bench/shell-language.json#L1089)
+#### [5,000 function calls](bench/shell-language.json#L1113)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
@@ -159,7 +159,7 @@ These scripts start no other program, so only the shell's own speed counts.
 | Brush | 57 | 18 | 2.1× slower |
 | Nushell | 21 | 47 | 1.2× faster |
 
-#### [5,000 lines with `while read`](bench/shell-language.json#L2683)
+#### [5,000 lines with `while read`](bench/shell-language.json#L2707)
 
 | Shell | Time (ms) | Speed (per s) | vs JBash |
 |---|---:|---:|---:|
@@ -190,7 +190,7 @@ printf 'Lines containing fn: %s\n' "$(jbash -c 'grep -F fn src/main.rs | wc -l')
 ```
 
 ## Limits
-- Dash prints “ready” about 1 ms faster. macOS Bash and Ksh are level with JBash there. In very short scripts this start-up time decides. An open Dash session also answers trivial commands faster.
+- Dash prints “ready” about 1 ms faster, macOS Bash and Ksh about half a millisecond. In very short scripts this start-up time decides. An open Dash session also answers trivial commands faster.
 - Terminal output, redirections and unsupported pipelines can require external programs.
 - JBash is not a full replacement for Bash. `select` does not work, a `coproc` that does not end by itself makes the script hang, and a `RETURN` trap set inside a function does not run. Shell code in the background, such as `( … ; … ) &`, ends with the script, so `wait` for it. Namerefs, `disown`, `SECONDS=` and `RANDOM=` behave differently. `! exit 3` and `printf %d abc` return 0, some other failures return another exit code than in Bash, and error messages have other words. The [compatibility page](docs/compatibility.md) has the details. Use Bash for scripts that need these.
 
