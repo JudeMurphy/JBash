@@ -2171,6 +2171,39 @@ async fn expand_assignment_value(
     Ok(expanded)
 }
 
+/// Returns whether subscripts of a variable are numbers, also if it is no array yet.
+pub(crate) fn is_indexed(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    name: &str,
+    lookup: EnvironmentLookup,
+) -> bool {
+    shell
+        .env()
+        .get_using_policy(name, lookup)
+        .is_none_or(|variable| {
+            !matches!(
+                variable.value(),
+                ShellValue::AssociativeArray(_)
+                    | ShellValue::Unset(ShellValueUnsetType::AssociativeArray)
+            )
+        })
+}
+
+/// JBash: evaluates the subscript of an element, as in `a=([i + 1]=x)`.
+pub(crate) async fn eval_key(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    key: &mut String,
+) -> Result<(), error::Error> {
+    // `010` is 8.
+    if key.parse::<i64>().is_err() || key.len() > 1 && key.starts_with('0') {
+        *key = arithmetic::eval_subscript(shell, params, key)
+            .await?
+            .to_string();
+    }
+    Ok(())
+}
+
 #[expect(clippy::too_many_lines)]
 async fn apply_assignment(
     assignment: &ast::Assignment,
@@ -2256,23 +2289,26 @@ async fn apply_assignment(
         // associative array (in which case the subscript is used as a literal key).
         // A scalar or unset/untyped variable becomes an indexed array, so its
         // subscript still needs to be evaluated.
-        let will_be_indexed_array =
-            if let Some((_, existing_value)) = shell.env().get(variable_name) {
-                !matches!(
-                    existing_value.value(),
-                    ShellValue::AssociativeArray(_)
-                        | ShellValue::Unset(ShellValueUnsetType::AssociativeArray)
-                )
-            } else {
-                true
-            };
-
-        if will_be_indexed_array {
+        if is_indexed(shell, variable_name, EnvironmentLookup::Anywhere) {
             array_index = Some(
                 arithmetic::eval_subscript(shell, params, idx.as_str())
                     .await?
                     .to_string(),
             );
+            // There is no last element to count from.
+            if let Some(idx) = array_index.as_ref().filter(|idx| idx.starts_with('-'))
+                && !shell.env().is_set(variable_name)
+            {
+                return Err(error::ErrorKind::ArrayIndexOutOfRange(idx.clone()).into());
+            }
+        }
+    }
+
+    if let ShellValueLiteral::Array(ArrayLiteral(elements)) = &mut new_value
+        && is_indexed(shell, variable_name, EnvironmentLookup::Anywhere)
+    {
+        for key in elements.iter_mut().filter_map(|(key, _)| key.as_mut()) {
+            eval_key(shell, params, key).await?;
         }
     }
 
@@ -2358,7 +2394,7 @@ async fn apply_assignment(
     let new_value = if let Some(array_index) = array_index {
         match new_value {
             ShellValueLiteral::Scalar(s) => {
-                ShellValue::indexed_array_from_literals(ArrayLiteral(vec![(Some(array_index), s)]))
+                ShellValue::indexed_array_from_literals(ArrayLiteral(vec![(Some(array_index), s)]))?
             }
             ShellValueLiteral::Array(_) => {
                 return Err(error::ErrorKind::AssigningListToArrayMember.into());
@@ -2382,7 +2418,7 @@ async fn apply_assignment(
                 };
                 ShellValue::String(s)
             }
-            ShellValueLiteral::Array(values) => ShellValue::indexed_array_from_literals(values),
+            ShellValueLiteral::Array(values) => ShellValue::indexed_array_from_literals(values)?,
         }
     };
 

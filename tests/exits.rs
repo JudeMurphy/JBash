@@ -372,6 +372,37 @@ async fn an_invalid_subscript_ends_a_command_string() -> io::Result<()> {
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 
+/// `a=([i+1]=x)` and `declare a[i+1]=x` wrote to index 0 without a word.
+#[tokio::test]
+async fn subscripts_of_new_elements_are_expressions() -> io::Result<()> {
+    let codes = [
+        "a=([1+1]=5)",
+        "a=([i]=5 [$i+1]=6 7)",
+        "a=([i++]=5 [i++]=6)",
+        "a=([0x10]=x [010]=y [ 2 ]=z)",
+        "a=([\"1\"]=x ['2']=y [$(echo 3)]=z)",
+        "a=(1 2 3); a+=([1+0]=x [5]=y z)",
+        "a=(\"[1+1]=5\")",
+        "x='[1+1]=5'; a=($x)",
+        "declare a=([1+1]=5)",
+        "declare -a a=([i]=5 6)",
+        "declare a[1+1]=5",
+        "declare -i a=([1+1]=5+5)",
+        "typeset -a a=([1+1]=5 [i]=6)",
+        "readonly a=([1+1]=5)",
+        "f() { local a=([1+1]=5); echo ${!a[@]}; }; f",
+        "f() { local -a a=([i*2]=5); echo ${!a[@]}; }; f",
+        "a[-1]=x",
+        "a[-1]+=x",
+        "a=([1/0]=2); echo no",
+        "a=([1 2]=x); echo no",
+        "echo 'a=([1/0]=2); echo no\\necho next' >s; \"$BASH\" s",
+    ];
+    let end = "echo \"$? $i ${#a[@]} ${!a[*]}|${a[*]}\"";
+    let codes = codes.map(|code| format!("i=3; {code}\n{end}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
 /// `((1/0)) || echo wrong` ended the script.
 #[tokio::test]
 async fn a_wrong_expression_fails_only_its_command() -> io::Result<()> {
