@@ -396,6 +396,11 @@ async fn jcore_native_reads_follow_edits_and_enforce_root() {
 {"id":4,"reads":[["head","-n","1","file"]]}
 {"id":5,"reads":[["understand","src","example"]]}
 {"id":6,"reads":[["index","lines","src","hidden"],["cat","src/KeYs/a"]]}
+{"id":7,"reads":[["head","file"]]}
+{"id":"blocked","reads":[["cat","src/KeYs/a"]]}
+{"id":9,"reads":[["wc","-l","file"]]}
+{"id":10,"script":"echo latest >file"}
+{"id":11,"reads":[["cat","file"]]}
 "#;
     let data = rows(
         run(
@@ -413,6 +418,11 @@ async fn jcore_native_reads_follow_edits_and_enforce_root() {
     assert_eq!(data[4]["results"][0]["out"], "changed\n");
     assert_eq!(data[6]["results"][0]["status"], 1);
     assert_eq!(data[6]["results"][1]["status"], 2);
+    assert_eq!(data[7]["results"][0]["out"], "changed\n");
+    assert_eq!(data[8]["id"], "blocked");
+    assert_eq!(data[8]["results"][0]["status"], 2);
+    assert_eq!(data[9]["results"][0]["status"], 0);
+    assert_eq!(data[11]["results"][0]["out"], "latest\n");
     let context = &data[5]["results"][0]["context"];
     assert_eq!(context["definitions"][0]["path"], "src/lib.rs");
     assert_eq!(context["advisory"], true);

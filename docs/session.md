@@ -4,6 +4,8 @@ Use `jbash --session` when an approved runner already owns a persistent pair of 
 
 ## Protocol
 
+Up to four complete, compatible single-file `reads` requests already buffered on the pipe can share one JCore call. The shell waits for no extra input and emits one response per ID in order. A script, a plan or a partial frame ends the group. Independent one-shot `-c` invocations share no state.
+
 Launch from the trusted project root with a controlled environment. Keep `BASH_ENV` unset. Only `--no-fuse`, `--fuse`, `--jobs 1..4` and `--jcore /absolute/path/libjcore.dylib` can accompany `--session`. No socket service or global integration is installed.
 
 Send one newline-terminated UTF-8 JSON object at a time. The 64 KiB limit includes the newline. Provide an `id` and exactly one operation. Use a string ID for portability. JBash also accepts signed or unsigned 64-bit integers. Fractional, exponent and out-of-range numbers are rejected before execution with status 2 and a null ID.

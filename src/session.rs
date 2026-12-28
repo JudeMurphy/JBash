@@ -355,6 +355,51 @@ async fn plan(shell: &Shell, steps: &[Object<Step>], width: usize) -> Value {
     json!({"status":status,"results":rows})
 }
 
+// Look only at complete reads already waiting on this private pipe. A script,
+// plan, malformed frame or explicit read set ends the batch.
+fn queued_reads(
+    id: &Value,
+    reads: &[Vec<String>],
+    pending: &[u8],
+) -> Option<(Vec<Value>, Value, usize)> {
+    let compatible = |rows: &[Vec<String>]| {
+        matches!(rows, [cmd] if (2..=5).contains(&cmd.len())
+        && matches!(cmd[0].as_str(), "cat"|"head"|"tail"|"sed"|"wc"|"grep")
+        && cmd.iter().all(|s| !s.contains('\0')))
+    };
+    if !pending.contains(&b'\n') || !compatible(reads) {
+        return None;
+    }
+    let mut ids = vec![id.clone()];
+    let mut batch = reads.to_vec();
+    let mut consumed = 0;
+    for line in pending.split_inclusive(|b| *b == b'\n').take(3) {
+        if !line.ends_with(b"\n") {
+            break;
+        }
+        let Ok(Object(Request {
+            id,
+            reads: Some(mut rows),
+            script: None,
+            plan: None,
+        })) = serde_json::from_slice(line)
+        else {
+            break;
+        };
+        if !(id.is_string() || id.is_i64() || id.is_u64()) || !compatible(&rows) {
+            break;
+        }
+        ids.push(id);
+        batch.push(rows.remove(0));
+        consumed += line.len();
+    }
+    if consumed == 0 {
+        return None;
+    }
+    let request = json!({"id":0,"reads":batch});
+    (serde_json::to_vec(&request).ok()?.len() <= FRAME).then_some((ids, request, consumed))
+}
+
 pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8> {
     let mut core = Core::discover(args.jcore.as_deref())?;
     let root = shell.working_dir().to_owned();
@@ -427,9 +472,27 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
                     Some(_) if shell.working_dir() != root => {
                         failed("return to the session root for JCore reads")
                     }
-                    Some(c) => c
-                        .read(&json!({"id":id,"reads":reads}))
-                        .unwrap_or_else(failed),
+                    Some(c) => {
+                        if let Some((ids, request, consumed)) =
+                            queued_reads(&id, &reads, input.buffer())
+                            && let Ok(reply) = c.read(&request)
+                            && let Some(rows) = reply["results"].as_array()
+                            && rows.len() == ids.len()
+                        {
+                            input.consume(consumed);
+                            for (id, row) in ids.into_iter().zip(rows) {
+                                serde_json::to_writer(
+                                    &mut output,
+                                    &json!({"id":id,"results":[row]}),
+                                )?;
+                                output.write_all(b"\n")?;
+                            }
+                            output.flush()?;
+                            continue;
+                        }
+                        c.read(&json!({"id":id,"reads":reads}))
+                            .unwrap_or_else(failed)
+                    }
                     None => failed("JCore requires a trusted --jcore library at startup"),
                 },
                 _ => failed("expected exactly one of script, plan or reads"),
@@ -449,4 +512,22 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
             return Ok(shell.last_exit_status());
         }
     }
+}
+
+#[test]
+fn queued_reads_stop_at_scripts_and_incomplete_or_ambiguous_frames() {
+    let first = vec![vec!["cat".to_string(), "f".to_string()]];
+    let one = "{\"id\":2,\"reads\":[[\"head\",\"f\"]]}\n";
+    for barrier in [
+        r#"{"id":3,"script":"echo edit >f"}"#,
+        r#"{"id":3,"id":4,"reads":[["cat","f"]]}"#,
+        r#"{"id":3,"plan":[]}"#,
+        r#"{"id":3,"reads":[["git","changes"]]}"#,
+    ] {
+        let pending = format!("{one}{barrier}\n{one}");
+        let (ids, _, n) = queued_reads(&json!(1), &first, pending.as_bytes()).unwrap();
+        assert_eq!(ids, [json!(1), json!(2)]);
+        assert_eq!(n, one.len());
+    }
+    assert!(queued_reads(&json!(1), &first, one.trim_end().as_bytes()).is_none());
 }

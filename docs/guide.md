@@ -36,6 +36,8 @@ Run a trusted script with `target/release/jbash path/to/script.sh arg1 arg2`. Us
 
 ### Keep an agent shell open
 
+When JCore is loaded, JBash automatically groups up to four compatible single reads already waiting in the session. Each keeps its request ID. A script or plan ends the group. Project searches reuse verified results and reader threads inside the session.
+
 Use `--session` when a trusted runner needs the same directory, functions or variables across several approved requests. At 30 agents, [reusing a shell](benchmarks.md#persistent-agent-throughput) handled **11.67×** as many four-file checks per second as launching JBash for each request.
 
 ```sh

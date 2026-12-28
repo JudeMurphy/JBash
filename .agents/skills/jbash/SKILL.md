@@ -11,7 +11,7 @@ Use JBash for shell behavior or approved job plans. Prefer direct execution for 
 
 Reuse the approved JUtils MCP connection for file reads. Send independent reads together with `jutils_read`, related symbols with `jutils_understand` and `{"root":"src","query":["run","serve"]}`, and project literals with `jutils_search_many`. Check `isError` and every result. Request fresh reads after edits. MCP access grants no shell permissions.
 
-Without MCP, group known short reads in a single shell call such as `jbash -c 'LC_ALL=C jutils batch head -n 5 README.md ::: wc -l README.md'`. Use a private `--session` for dependent shell steps that need state when the host supports it. Keep unrelated tasks isolated. Never combine reads across writes or approval boundaries.
+Without MCP, group known short reads in a single shell call such as `jbash -c 'LC_ALL=C jutils batch head -n 5 README.md ::: wc -l README.md'`. Use a private `--session` for dependent shell steps that need state when the host supports it. JCore automatically groups up to four compatible queued single reads within that session. Use `understand` for definitions, callers, tests and nearby code in `snippets`. Keep unrelated tasks isolated. Never combine reads across writes or approval boundaries.
 
 Honor the project's trusted shell path and any explicit interpreter or shebang. Otherwise check `command -v jbash` or `"$HOME/.local/bin/jbash"`. In the JBash checkout, builds may be under `target/universal/` or `target/release/`. Substitute the selected path for `jbash` throughout. Check that executable’s `--help` before using optional flags. Two builds with the same version can support different options.
 

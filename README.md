@@ -22,7 +22,7 @@ jbash -c 'LC_ALL=C jutils batch grep -nF "## " README.md :: head -n 2 ::: wc -l 
 
 `::` filters one result and `:::` starts the next read. With matching [JUtils](https://github.com/JudeMurphy/JUtils) and JBash builds, this batch can run inside the shell with macOS `COMMAND_MODE=unix2003` or unset. If a search misses or a stage needs the full CLI, JBash hands off the whole batch before printing anything.
 
-When later steps need the same folder or variables, keep a private [`jbash --session`](docs/session.md) open for one task, project and permission scope. A session can run up to four independent jobs at once. Each JSON reply includes the exit status, output, errors and current folder. With 100 agents on an [M4 MacBook Air](docs/benchmarks.md), sessions answered **25,534 commands per second**. Starting JBash each time reached 2,129.
+When later steps need the same folder or variables, keep a private [`jbash --session`](docs/session.md) open for one task, project and permission scope. The session runs up to four independent jobs at once. With JCore it automatically groups up to four queued file reads and keeps their replies separate. Each JSON reply includes the exit status, output, errors and current folder. With 100 agents on an [M4 MacBook Air](docs/benchmarks.md), sessions answered **25,534 commands per second**. Starting JBash each time reached 2,129.
 
 Add these lines to `AGENTS.md` or `CLAUDE.md`.
 
