@@ -791,6 +791,14 @@ fn read(
     c: bool,
     original: &mut Option<fs::File>,
 ) -> Option<(u8, Vec<u8>, bool)> {
+    if let ["cat", file] = first
+        && head(second).is_some()
+    {
+        // At SHORT the head filter delegates for SIGPIPE, regardless of the remaining bytes.
+        let args = ["head", "-c", &SHORT.to_string(), file];
+        let (status, bytes) = jutils_reads::read(cwd, &args, c, original)?;
+        return Some((status, bytes, false));
+    }
     if second == ["wc", "-l"] {
         let args = match first {
             ["cat", file] => return Some((0, jutils_reads::count_lines(cwd, file)?, true)),

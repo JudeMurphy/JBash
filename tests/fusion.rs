@@ -455,6 +455,46 @@ async fn bounded_fusion_avoids_children() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn cat_before_head_does_not_buffer_the_rejected_file() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let file = home.join("log");
+    fs::write(&file, b"first\n")?;
+    let log = fs::File::options().write(true).open(file)?;
+    let code = "cat log | head -1";
+    log.set_len(65535)?;
+    assert!(!forked(home, code, true).await?);
+    compare(
+        home,
+        r#"cat log | head -2; echo "$? ${PIPESTATUS[*]}""#,
+        true,
+    )
+    .await?;
+
+    let mut peaks = Vec::new();
+    for size in [65536, 8 << 20] {
+        log.set_len(size)?;
+        assert!(forked(home, code, true).await?);
+        let mut cmd = shell(Path::new("/usr/bin/time"), home);
+        cmd.arg("-l")
+            .arg(support::jbash(env!("CARGO_BIN_EXE_jbash")))
+            .args(["-c", code]);
+        let output = run(&mut cmd, "").await?;
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"first\n");
+        let stats = String::from_utf8(output.stderr).unwrap();
+        let peak = stats
+            .lines()
+            .find_map(|s| s.strip_suffix("maximum resident set size"))
+            .unwrap();
+        peaks.push(peak.trim().parse::<u64>().unwrap());
+    }
+    // Both sizes must delegate. Allow ample startup noise but not a whole 8 MiB copy.
+    assert!(peaks[1] < peaks[0] + (4 << 20), "{peaks:?}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn concurrent_readers() -> io::Result<()> {
     let tmp = TempDir::new()?;
     let home = tmp.path();

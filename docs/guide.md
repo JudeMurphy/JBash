@@ -98,6 +98,8 @@ Line counts work across locales. The find pipeline also allows macOS `C.UTF-8` b
 
 For new optimizations, enable the compatible cases automatically. Cover the default and fallback paths in `tests/fusion.rs` and compare their output, statuses and child creation. The benchmark labels `fused` and `jbash` select fusion and `--no-fuse` respectively.
 
+For `cat file | head -5`, JBash reads at most 64 KiB to decide whether it can run the pipeline itself. At 64 KiB it hands the original pipeline to `cat` and `head` before writing anything. This keeps the upstream exit status and possible `SIGPIPE` in the hands of the programs. The limit applies to the check only. It never truncates the requested output.
+
 ### Search one file for several terms
 
 Load a small text file once and check each literal with `case`. Run this from the JBash checkout.

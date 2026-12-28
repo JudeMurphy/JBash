@@ -194,6 +194,14 @@ These scripts start no other program, so only the shell's own speed counts.
 
 Same Mac, 31 shuffled rounds, load average 49 on 32 cores. Newest versions here: Zsh 5.9.3, Dash 0.5.13.6 and Ksh 93u+m 1.0.10. macOS Zsh is 5.9. Fish was not part of these three, and Nushell not of the last one.
 
+### Previewing a large file
+
+With 30 shells each running `cat log | head -5` four times on an 8 MiB log, the group finished in **68.07 ms**, down from 180.91 ms at `1fe6cdf`. Median peak memory per shell fell from 43.86 to 5.86 MiB. Dash took 87.50 ms and macOS Bash took 92.24 ms. JBash with `--no-fuse` took 66.32 ms.
+
+One shell running the pipeline once took 5.78 ms, down from 7.54 ms. On 4 KiB files the change was between 1.3% faster and 4.1% slower across six cases. A 61-pair follow-up on the slowest small-file case measured 55.38 ms before and 55.42 ms after. For a new preview, `head -5 log` reads the file directly.
+
+[Reproduce the comparison](bench/head.py) with `python3 bench/head.py /path/to/old/jbash target/release/jbash --seed 281226`, then repeat with seed `291226`. Use `--small-control --rounds 61 --seed 301226` for the follow-up. The main results are medians of 22 shuffled rounds per case on an M3 Ultra running macOS 27.0.1, using 1, 10 and 30 clients and cached synthetic files. Each timed batch starts fresh shells. Each shell runs one or four pipelines. The timer includes process launch and waits for the last shell to exit.
+
 ## Rust and Blood
 
 We wrote no part of JBash in Blood. The largest Rust hotspot we found accounted for 3.6% of a run. Even removing its entire cost would give at most a 1.04× speedup. See the [JUtils kernel comparisons](https://github.com/JudeMurphy/JUtils#rust-and-blood) for the work we did test in Blood.
