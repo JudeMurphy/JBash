@@ -4,6 +4,8 @@ Run commands from the repository root unless a section says otherwise.
 
 ## Quick start
 
+On a new Mac, follow the [agent setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) to install the matching tools and verify JCore, skills and MCP.
+
 The release targets macOS 11 or newer. Install the Xcode Command Line Tools and rustup. [Rust 1.100.0](../rust-toolchain.toml) is pinned. Both architectures built and passed signature checks. Runtime tests used an M4 on macOS 26.6.2. Intel, earlier macOS versions and other Apple Silicon chips remain untested.
 
 Keep [JUtils](https://github.com/JudeMurphy/JUtils) beside JBash for Cargo to build the shared `JUtils/reads` library. The resulting executable runs without that checkout. A build with `MACOSX_DEPLOYMENT_TARGET=12.0` in front starts a little faster on Apple silicon, but does not run on macOS 11.

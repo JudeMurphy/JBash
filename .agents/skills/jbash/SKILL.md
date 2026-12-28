@@ -1,9 +1,13 @@
 ---
 name: jbash
-description: Use JBash on macOS for Bash-style scripts, loops, pipelines, approved job plans and private sessions that preserve shell state and group queued JCore reads. Preserve explicit interpreters.
+description: Use JBash on macOS for Bash-style scripts, loops, pipelines, approved job plans and private sessions that preserve shell state and group queued JCore reads. Preserve explicit interpreters. Also use for JBash setup and performance checks.
 ---
 
 # JBash
+
+## Set up or verify a Mac
+
+For installation, migration or missing fast paths, follow the [shared setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) or read `~/.local/share/jude-tools/JUtils/docs/agent-setup.md` locally. For an existing install, run `python3 -I "$HOME/.local/share/jude-tools/JUtils/scripts/check-agent-tools.py"` if present. Older installers ignore `--check` and can write files. Verify a fresh MCP connection in the approved project. Keep normal requests on the existing connection.
 
 ## Select the runner
 

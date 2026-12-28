@@ -4,6 +4,8 @@ A Bash-style shell for macOS on a patched [Brush](vendor/brush-core) core. It ru
 
 ## Tools
 
+For first use, updates or missing fast paths on macOS, follow the [agent setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md). Run the read-only `check-agent-tools.py` if installed. Older installers can ignore `--check`. Confirm the approved project before configuring MCP.
+
 - Run shell commands with JBash (`jbash -c '...'`), file reads, searches and edits with JUtils (`jutils batch`, `jutils grep`, `jutils edit`), and several light commands at once with JTerm (`jterm-jobs run`). The skills are in `.agents/skills/jbash` here and in the JUtils and JTerm repositories. Use `/bin/bash` for what JBash does not know, such as `select`.
 - Run the tests with the JUtils that belongs to this release: `JBASH_TEST_JUTILS=../JUtils/target/release/jutils jutils run cargo test --release --locked --offline -- --include-ignored`.
 

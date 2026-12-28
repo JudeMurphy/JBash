@@ -14,6 +14,8 @@ Count the lines in [16 files](bench/shell-results.json#L39): **JBash 9.3 ms** ·
 
 ## For AI agents
 
+**[Set up all three tools on a new Mac](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md)**. The guide covers installation, JCore, Codex and Claude Code skills, project-scoped MCP and a check for warm searches.
+
 When you know the reads up front, group them in one call. This prints the first two section headings and the line count of this README.
 
 ```sh
@@ -222,6 +224,9 @@ Startup changes gained less than 5%. We avoided reading ahead across calls to `r
 Run `python3 bench/blood.py` with JBash and JUtils on your path, or pass a JBash executable as the first argument and `--jutils PATH`. The script generates its inputs from this checkout and synthetic files, and measures one binary at a time. It never applies the patch. We tested only on Apple silicon. We did not run on Intel.
 
 ## Install
+
+For agent work, use the [combined installer and verification guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md). For a standalone CLI, follow the steps below.
+
 With rustup and the Xcode Command Line Tools, build from sibling checkouts.
 
 ```sh
