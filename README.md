@@ -225,7 +225,13 @@ Run `python3 bench/blood.py` with JBash and JUtils on your path, or pass a JBash
 
 ## Install
 
-For agent work, use the [combined installer and verification guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md). For a standalone CLI, follow the steps below.
+Follow the [combined setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) for agent work. Then verify that a private `jbash --session` can read files through JCore without an explicit library path.
+
+```sh
+python3 -I "$HOME/.local/share/jude-tools/JUtils/scripts/check-agent-tools.py"
+```
+
+### Install the standalone CLI
 
 With rustup and the Xcode Command Line Tools, build from sibling checkouts.
 
