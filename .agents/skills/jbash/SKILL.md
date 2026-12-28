@@ -9,7 +9,9 @@ description: Use JBash for Bash-style scripts, path loops, pipelines, private ag
 
 Use JBash for shell behavior or approved job plans. Prefer direct execution for a single executable when the project allows it. Use JTerm for streamed background jobs or a requested visible terminal.
 
-For approved JUtils MCP reads, use `jutils_understand` for one symbol or group independent names with `{"root":"src","query":["run","serve"]}` when the schema accepts arrays. Use `jutils_read` for mixed reads. Check `isError` and every result. Request fresh results after edits. MCP access grants no shell permissions.
+Reuse the approved JUtils MCP connection for file reads. Send independent reads together with `jutils_read`, related symbols with `jutils_understand` and `{"root":"src","query":["run","serve"]}`, and project literals with `jutils_search_many`. Check `isError` and every result. Request fresh reads after edits. MCP access grants no shell permissions.
+
+Without MCP, group known short reads in a single shell call such as `jbash -c 'LC_ALL=C jutils batch head -n 5 README.md ::: wc -l README.md'`. Use a private `--session` for dependent shell steps that need state when the host supports it. Keep unrelated tasks isolated. Never combine reads across writes or approval boundaries.
 
 Honor the project's trusted shell path and any explicit interpreter or shebang. Otherwise check `command -v jbash` or `"$HOME/.local/bin/jbash"`. In the JBash checkout, builds may be under `target/universal/` or `target/release/`. Substitute the selected path for `jbash` throughout. Check that executable’s `--help` before using optional flags. Two builds with the same version can support different options.
 
