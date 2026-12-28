@@ -14,17 +14,22 @@ Count the lines in [16 files](bench/shell-results.json#L39): **JBash 9.3 ms** ·
 
 ## For AI agents
 
-Agents send hundreds of small commands, and each one normally starts a shell and its tools again. JBash removes both costs:
+When you know the reads up front, group them in one call. This prints the first two section headings and the line count of this README.
 
-- **One command:** `jbash -c '...'` runs the common reads without starting other programs.
-- **Many commands:** a [session](docs/session.md) stays open and keeps its folder and variables. With 100 agents at once it answered **25,534 commands per second**, starting JBash each time reached 2,129 ([M4 MacBook Air](docs/benchmarks.md)).
-- **Clear answers:** a session replies in JSON with status, output, errors and current folder, and runs up to four independent jobs at once.
+```sh
+jbash -c 'LC_ALL=C jutils batch grep -nF "## " README.md :: head -n 2 ::: wc -l README.md'
+```
 
-Paste this into your `AGENTS.md` or `CLAUDE.md`:
+`::` filters one result and `:::` starts the next read. With matching [JUtils](https://github.com/JudeMurphy/JUtils) and JBash builds, this batch can run inside the shell with macOS `COMMAND_MODE=unix2003` or unset. If a search misses or a stage needs the full CLI, JBash hands off the whole batch before printing anything.
+
+When later steps need the same folder or variables, keep a private [`jbash --session`](docs/session.md) open for one task, project and permission scope. A session can run up to four independent jobs at once. Each JSON reply includes the exit status, output, errors and current folder. With 100 agents on an [M4 MacBook Air](docs/benchmarks.md), sessions answered **25,534 commands per second**. Starting JBash each time reached 2,129.
+
+Add these lines to `AGENTS.md` or `CLAUDE.md`.
 
 ```text
 Use JBash for shell commands: jbash -c '...'
-Put related reads into one call instead of several.
+Group independent reads with jutils batch. Read again after an edit.
+Use a private jbash --session when later steps need shell state.
 Fall back to the project's shell when a script needs something JBash does not support.
 ```
 
