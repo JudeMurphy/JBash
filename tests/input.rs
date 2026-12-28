@@ -153,7 +153,9 @@ async fn read_may_have_its_own_separators() -> io::Result<()> {
         r#"enable -n read; IFS=: read a <<<1; echo $?"#,
         r#"export IFS; IFS=: read a <<<1; env | grep -c ^IFS"#,
         r#"i=1; IFS=$((i+1)) read a b <<<1213; echo $a $b"#,
-        r#"IFS=~ read a b <<<x; echo $a"#,
+        // The two random home paths can disagree about whether x is a separator.
+        r#"HOME=/tmp/ax; IFS=~ read a b <<<x; echo $a"#,
+        r#"HOME=/tmp/ab; IFS=~ read a b <<<x; echo $a"#,
         r#"IFS=:a read x y <<<1a2; echo $x $y"#,
         r#"IFS=: read x y <nofile; echo $? "[$IFS]""#,
     ])

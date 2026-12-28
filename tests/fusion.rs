@@ -214,6 +214,11 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
     assert!(forked(home, code, false).await?);
     assert!(!forked(home, code, true).await?);
 
+    let mode = "export COMMAND_MODE=unix2003; grep -nF fn src/a.rs | wc -l; echo \"$? ${PIPESTATUS[*]}\"";
+    compare(home, mode, true).await?;
+    assert!(!forked(home, mode, true).await?);
+    assert!(forked(home, "export COMMAND_MODE=legacy; cat src/a.rs", true).await?);
+
     // Also exercise a real paired CLI when running the cross-repository checks.
     if let Some(exe) = std::env::var_os("JBASH_TEST_JUTILS") {
         let bin = home.join(".local/bin");
@@ -222,9 +227,15 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
         let script = r#"PATH=$HOME/.local/bin:$PATH
             jutils grep -nF fn src/a.rs
             LC_ALL=C ~/.local/bin/jutils batch head -n 2 src/a.rs ::: wc -l src/a.rs
+            export COMMAND_MODE=unix2003
+            LC_ALL=C ~/.local/bin/jutils batch grep -nF fn src/a.rs :: head -n 2 ::: cat src/a.rs :: tail -1
+            LC_ALL=C ~/.local/bin/jutils batch rg -n fn src/a.rs ::: wc -l src/a.rs
             echo "$? ${PIPESTATUS[*]} $_""#;
         compare(home, script, false).await?;
         assert!(!forked(home, script, true).await?);
+        let configured = "export RIPGREP_CONFIG_PATH=custom; ~/.local/bin/jutils batch rg -n fn src/a.rs 2>/dev/null; echo $?";
+        compare(home, configured, false).await?;
+        assert!(forked(home, configured, true).await?);
         // A miss goes to the CLI, which runs every stage and names the failed one.
         // No redirection here: it would keep the call off the in-process path.
         let miss = r#"PATH=$HOME/.local/bin:$PATH

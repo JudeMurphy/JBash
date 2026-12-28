@@ -215,7 +215,11 @@ fn allowed(pipeline: &Pipeline, shell: &Shell<impl ShellExtensions>) -> bool {
         && !opts.expand_aliases
         && !opts.enable_debugger
         && shell.traps().iter_handlers().next().is_none()
-        && !["COMMAND_MODE", "GREP_OPTIONS", "POSIXLY_CORRECT"]
+        && shell
+            .env()
+            .get("COMMAND_MODE")
+            .is_none_or(|(_, v)| v.ascii_string() == Some("unix2003"))
+        && !["GREP_OPTIONS", "POSIXLY_CORRECT"]
             .iter()
             .any(|key| shell.env().is_set(key))
 }
@@ -335,6 +339,9 @@ fn read_all<'a>(
     let opts = shell.options();
     let single = stages.len() == 1;
     let first = stages[0].as_slice();
+    if first.contains(&"rg") && shell.env().is_set("RIPGREP_CONFIG_PATH") {
+        return None;
+    }
     let second = stages.get(1).map_or(&[][..], Vec::as_slice);
     let last = stages.last()?.as_slice();
     let mut statuses = [0; 8];
