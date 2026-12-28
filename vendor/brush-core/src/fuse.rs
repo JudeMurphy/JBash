@@ -857,7 +857,14 @@ fn read(
             return Some((status, count(n), true));
         }
     }
-    jutils_reads::read(cwd, first, c, original).map(|(status, bytes)| (status, bytes, false))
+    // Stop collecting once head would require a real pipe, even for dense grep output.
+    let limit = if head(second).is_some() {
+        SHORT - 1
+    } else {
+        usize::MAX
+    };
+    jutils_reads::read_limited(cwd, first, c, original, limit)
+        .map(|(status, bytes)| (status, bytes, false))
 }
 
 fn sort(mut bytes: Vec<u8>, limit: Option<usize>) -> Option<Vec<u8>> {

@@ -100,6 +100,8 @@ For new optimizations, enable the compatible cases automatically. Cover the defa
 
 For `cat file | head -5`, JBash reads at most 64 KiB to decide whether it can run the pipeline itself. At 64 KiB it hands the original pipeline to `cat` and `head` before writing anything. This keeps the upstream exit status and possible `SIGPIPE` in the hands of the programs. The limit applies to the check only. It never truncates the requested output.
 
+For `grep -n entry log | head -5 | cut -c1-20`, the matching JUtils reader checks accumulated output after each block. At 64 KiB of matches JBash starts the original programs, keeping the open input for native grep. Sparse searches still scan to the end and can run entirely in the shell. This threshold counts match output, so a long line can take more than 64 KiB to read.
+
 For long log lines, `LC_ALL=C jbash -c 'tail -5 build.log | cut -c1-200'` takes the first 200 bytes of each selected line. The paired JUtils reader grows its blocks on long lines and selects columns directly from the captured bytes. Leave the UTF-8 locale in place when counting characters.
 
 ### Search one file for several terms

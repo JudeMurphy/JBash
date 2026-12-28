@@ -471,9 +471,36 @@ async fn cat_before_head_does_not_buffer_the_rejected_file() -> io::Result<()> {
     )
     .await?;
 
+    rejected_peaks(home, code, b"first\n", |size| log.set_len(size as u64)).await
+}
+
+#[tokio::test]
+async fn grep_before_head_does_not_buffer_all_matches() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let row = b"first 1\n";
+    let fill = |size| fs::write(home.join("log"), row.repeat(size / row.len()));
+    let code = "grep first log | head -1";
+    fill(65536 - row.len())?;
+    assert!(!forked(home, code, true).await?);
+    rejected_peaks(home, code, row, fill).await?;
+    compare(
+        home,
+        r#"set -o pipefail; grep -n first log | head -1 | cut -c1-5; echo "$? ${PIPESTATUS[*]}""#,
+        true,
+    )
+    .await
+}
+
+async fn rejected_peaks(
+    home: &Path,
+    code: &str,
+    first: &[u8],
+    fill: impl Fn(usize) -> io::Result<()>,
+) -> io::Result<()> {
     let mut peaks = Vec::new();
     for size in [65536, 8 << 20] {
-        log.set_len(size)?;
+        fill(size)?;
         assert!(forked(home, code, true).await?);
         let mut cmd = shell(Path::new("/usr/bin/time"), home);
         cmd.arg("-l")
@@ -481,7 +508,7 @@ async fn cat_before_head_does_not_buffer_the_rejected_file() -> io::Result<()> {
             .args(["-c", code]);
         let output = run(&mut cmd, "").await?;
         assert!(output.status.success());
-        assert_eq!(output.stdout, b"first\n");
+        assert_eq!(output.stdout, first);
         let stats = String::from_utf8(output.stderr).unwrap();
         let peak = stats
             .lines()

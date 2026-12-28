@@ -96,7 +96,7 @@ Supported candidates include `find -name` into `sort` with optional `head`, `fin
 
 JBash checks that the commands resolve to supported macOS tools at runtime, including inside loops. Unsupported pipelines run normally, including their side effects. File reads above 8 MiB, custom commands, traps and tracing can prevent fusion. See [exact limits](https://github.com/JudeMurphy/JBash/blob/main/docs/guide.md#fuse-read-only-pipelines).
 
-For a new preview, use `head -n 5 file` or a JUtils `head` read. In existing `cat file | head -5` pipelines, JBash checks at most 64 KiB before deciding whether to run the programs. Keep the pipeline intact when its individual exit codes matter.
+For a new preview, use `head -n 5 file` or a JUtils `head` read. In existing `cat file | head -5` pipelines, JBash checks at most 64 KiB before deciding whether to run the programs. For a direct `grep ... | head ...`, the same threshold applies to the match output. A sparse search can still read the entire file. Keep the pipeline intact when its individual exit codes matter.
 
 Save `$?` and `PIPESTATUS` in one assignment immediately after a pipeline. With `pipefail`, a grep miss can print a zero count and return 1. A missing input can also print zero while grep returns 2. Keep stderr and the exit status. With `errexit`, place expected failures in a conditional so execution can reach the status check. Check for partial effects before any retry.
 

@@ -1,8 +1,9 @@
-"""Compare cat | head or a paired JUtils preview in fresh and repeated macOS shell runs."""
+"""Compare cat, grep or a paired JUtils preview in fresh and repeated macOS shells."""
 import argparse
 import json
 import os
 import random
+import signal
 import statistics
 import tempfile
 import time
@@ -18,8 +19,13 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--seed", type=int, default=281226)
-    parser.add_argument("--jutils", type=Path,
-                        help="run jutils head -n 5 using this trusted executable in each shell")
+    command = parser.add_mutually_exclusive_group()
+    command.add_argument("--grep", choices=["dense", "sparse"],
+                         help="grep -n entry | head -5 | cut -c1-20, with all lines or only the first five matching")
+    command.add_argument("--jutils", type=Path,
+                         help="run jutils head -n 5 using this trusted executable in each shell")
+    parser.add_argument("--paired-only", action="store_true",
+                        help="limit follow-up rounds to the two supplied shells")
     parser.add_argument("--small-control", action="store_true",
                         help="only compare the two JBash builds at 30 clients, 4 KiB, four previews")
     args = parser.parse_args()
@@ -37,7 +43,11 @@ def main():
         line = b"log entry with enough text for a preview" + b"." * 23 + b"\n"
         assert len(line) == 64
         for size in (4096, 8 << 20):
-            Path(tmp, str(size)).write_bytes(line * (size // len(line)))
+            rest = line.replace(b"entry", b"other") if args.grep == "sparse" else line
+            Path(tmp, str(size)).write_bytes(line * 5 + rest * (size // len(line) - 5))
+        expected = line * 5
+        if args.grep:
+            expected = b"".join(str(n).encode() + b":" + line[:18] + b"\n" for n in range(1, 6))
 
         # Changing cwd once keeps a per-client Python fork out of the timed interval.
         stack.callback(os.chdir, os.getcwd())
@@ -45,20 +55,23 @@ def main():
 
         def measure(shell, size, repeats, ready):
             script = f"jutils head -n 5 {size}" if args.jutils else f"cat {size} | head -5"
+            if args.grep:
+                script = f"grep -n entry {size} | head -5 | cut -c1-20"
             cmd = [*shell, "-c", "; ".join([script] * repeats)]
             with open(os.devnull, "rb") as stdin, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
                 files = [(os.POSIX_SPAWN_DUP2, fd.fileno(), i) for i, fd in enumerate((stdin, out, err))]
                 ready.wait(timeout=30)
                 start = time.perf_counter_ns()
-                pid = os.posix_spawn(cmd[0], cmd, env, file_actions=files)
+                # Match a terminal launch. Python ignores SIGPIPE, changing grep's status and stderr.
+                pid = os.posix_spawn(cmd[0], cmd, env, file_actions=files, setsigdef=(signal.SIGPIPE,))
                 _, status, usage = os.wait4(pid, 0)
                 end = time.perf_counter_ns()
                 out.seek(0)
-                if status or err.tell() or out.read() != line * (5 * repeats):
+                if status or err.tell() or out.read() != expected * repeats:
                     raise RuntimeError(f"wrong result for {cmd}")
                 return start, end, usage
 
-        names = ["before", "after"] if args.small_control else list(shells)
+        names = ["before", "after"] if args.small_control or args.paired_only else list(shells)
         for size in (4096, 8 << 20):
             for clients in (1, 10, 30):
                 for repeats in (1, 4):

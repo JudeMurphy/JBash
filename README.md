@@ -202,6 +202,18 @@ One shell running the pipeline once took 5.78 ms, down from 7.54 ms. On 4 KiB fi
 
 [Reproduce the comparison with the original launcher](https://github.com/JudeMurphy/JBash/blob/62eca04534aa864acc8ee337e5466ad3ca115fe8/bench/head.py) with `python3 bench/head.py /path/to/old/jbash target/release/jbash --seed 281226`, then repeat with seed `291226`. Use `--small-control --rounds 61 --seed 301226` for the follow-up. The main results are medians of 22 shuffled rounds per case on an M3 Ultra running macOS 27.0.1, using 1, 10 and 30 clients and cached synthetic files. Each timed batch starts fresh shells. Each shell runs one or four pipelines. The timer includes process launch and waits for the last shell to exit.
 
+### Previewing frequent grep matches
+
+When every line of a cached 8 MiB log matched `grep -n entry log | head -5 | cut -c1-20`, JBash used to collect the matches before starting the programs. It now hands off to real pipes as soon as a block reaches the 64 KiB output threshold.
+
+- **1 shell** took 9.30 ms, down from 24.82 ms. Peak memory fell from 42.31 to 6.36 MiB.
+- **10 shells** took 17.51 ms, down from 35.14 ms. Median peak per shell fell from 44.11 to 6.57 MiB.
+- **30 shells** took 62.35 ms, down from 67.20 ms. Median peak per shell fell from 44.42 to 6.62 MiB.
+
+Each shell ran the pipeline four times. One preview in one shell went from 7.77 to 4.00 ms. At 30 shells with four previews, `--no-fuse` took 63.62 ms, macOS Bash 83.44 ms and Dash 83.33 ms. There was no consistent gain on 4 KiB inputs or when only the first five lines matched. In the latter case the 30-shell median went from 19.10 to 19.13 ms.
+
+[Run the benchmark](bench/head.py) with `python3 bench/head.py /path/to/old/jbash target/release/jbash --grep dense --seed 529814` and seed `247195`. Use JBash `9f15e60` with JUtils `fad4e47` for the old build. For the sparse control use `--grep sparse --rounds 7 --seed 781556` and `--grep sparse --paired-only --rounds 45 --seed 512834`. Medians across 22 dense and 52 sparse randomized pairs, from launch to last exit, on an Apple M3 Ultra with macOS 27.0.1 in the C locale. Each invocation checks stdout, stderr and exit status.
+
 ### Trimming long log lines
 
 Thirty JBash processes each ran `tail -5 log | cut -c1-200` four times on a cached 4 MiB file with four long lines. With the updated JUtils reader the group took **34.73 ms**, down from 272.31 ms with JBash `62eca04` and JUtils `17c1c11`. At 1 and 10 processes the times went from 7.45 to 4.65 ms and from 76.17 to 9.89 ms. On 4 KiB files there was no consistent gain. In five separate rounds at 30 processes the same 4 MiB task took 37.22 ms with JBash, 636.44 ms with Dash and 683.89 ms with macOS Bash.
