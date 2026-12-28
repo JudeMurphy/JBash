@@ -1,13 +1,13 @@
-"""Compare cat | head in fresh shells and repeated pipelines on macOS."""
+"""Compare cat | head or a paired JUtils preview in fresh and repeated macOS shell runs."""
 import argparse
 import json
 import os
 import random
 import statistics
-import subprocess
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Barrier
 
@@ -18,6 +18,8 @@ def main():
     parser.add_argument("after", type=Path)
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--seed", type=int, default=281226)
+    parser.add_argument("--jutils", type=Path,
+                        help="run jutils head -n 5 using this trusted executable in each shell")
     parser.add_argument("--small-control", action="store_true",
                         help="only compare the two JBash builds at 30 clients, 4 KiB, four previews")
     args = parser.parse_args()
@@ -27,25 +29,32 @@ def main():
     shells = {"before": [args.before.resolve()], "after": [args.after.resolve()],
               "native": [args.after.resolve(), "--no-fuse"],
               "bash": ["/bin/bash"], "dash": ["/bin/dash"]}
-    with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(30) as pool:
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack, ThreadPoolExecutor(30) as pool:
         env = dict(HOME=tmp, PATH="/usr/bin:/bin", LC_ALL="C", TMPDIR=tmp)
+        if args.jutils:
+            Path(tmp, "jutils").symlink_to(args.jutils.resolve(strict=True))
+            env["PATH"] = tmp + ":" + env["PATH"]
         line = b"log entry with enough text for a preview" + b"." * 23 + b"\n"
         assert len(line) == 64
         for size in (4096, 8 << 20):
             Path(tmp, str(size)).write_bytes(line * (size // len(line)))
 
+        # Changing cwd once keeps a per-client Python fork out of the timed interval.
+        stack.callback(os.chdir, os.getcwd())
+        os.chdir(tmp)
+
         def measure(shell, size, repeats, ready):
-            cmd = [*shell, "-c", "; ".join([f"cat {size} | head -5"] * repeats)]
-            with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            script = f"jutils head -n 5 {size}" if args.jutils else f"cat {size} | head -5"
+            cmd = [*shell, "-c", "; ".join([script] * repeats)]
+            with open(os.devnull, "rb") as stdin, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+                files = [(os.POSIX_SPAWN_DUP2, fd.fileno(), i) for i, fd in enumerate((stdin, out, err))]
                 ready.wait(timeout=30)
                 start = time.perf_counter_ns()
-                with subprocess.Popen(cmd, env=env, cwd=tmp, stdin=subprocess.DEVNULL,
-                                      stdout=out, stderr=err) as child:
-                    _, status, usage = os.wait4(child.pid, 0)
-                    end = time.perf_counter_ns()
-                    child.returncode = os.waitstatus_to_exitcode(status)
+                pid = os.posix_spawn(cmd[0], cmd, env, file_actions=files)
+                _, status, usage = os.wait4(pid, 0)
+                end = time.perf_counter_ns()
                 out.seek(0)
-                if child.returncode or err.tell() or out.read() != line * (5 * repeats):
+                if status or err.tell() or out.read() != line * (5 * repeats):
                     raise RuntimeError(f"wrong result for {cmd}")
                 return start, end, usage
 

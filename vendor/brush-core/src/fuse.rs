@@ -768,20 +768,61 @@ fn compatible_jutils(path: &Path) -> bool {
     {
         return false;
     }
-    let mut header = [0u8; 32768];
-    let Ok(n) = OpenOptions::new()
+    let Ok(mut file) = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
-        .and_then(|mut file| file.read(&mut header))
     else {
         return false;
     };
-    // A thin 64-bit Mach-O executable with the read ABI section.
-    &header[..4] == b"\xcf\xfa\xed\xfe"
-        && header[12..16] == 2u32.to_le_bytes()
-        && memmem::find(&header[..n], b"__jutils_read2\0\0__TEXT\0")
-            .is_some_and(|i| header[..n].get(i + 40..i + 48) == Some(1u64.to_le_bytes().as_slice()))
+    let mut header = [0u8; 32768];
+    let Ok(n) = file.read(&mut header) else {
+        return false;
+    };
+    let head = &header[..n];
+    if !head.starts_with(b"\xca\xfe\xba\xbe") {
+        return read_abi(head);
+    }
+
+    // Only the two-slice layout shipped by JUtils. Both programs must agree on the ABI.
+    use std::os::unix::fs::FileExt as _;
+    const X86_64: u32 = 0x0100_0007;
+    const ARM64: u32 = 0x0100_000c;
+    if n < 48 {
+        return false;
+    }
+    let table: [u32; 12] =
+        std::array::from_fn(|i| u32::from_be_bytes(header[4 * i..4 * i + 4].try_into().unwrap()));
+    let [_, 2, X86_64, 3, 4096, xsize, 12, ARM64, 0, arm, asize, 14] = table else {
+        return false;
+    };
+    let arm = u64::from(arm);
+    if xsize < 4096
+        || asize < 4096
+        || !arm.is_multiple_of(16384)
+        || 4096 + u64::from(xsize) > arm
+        || !file
+            .metadata()
+            .is_ok_and(|m| m.len() == arm + u64::from(asize))
+    {
+        return false;
+    }
+    let mut slice = [0u8; 4096];
+    [(4096, X86_64, 3u32), (arm, ARM64, 0)]
+        .into_iter()
+        .all(|(offset, cpu, subtype)| {
+            file.read_exact_at(&mut slice, offset).is_ok()
+                && slice[4..8] == cpu.to_le_bytes()
+                && slice[8..12] == subtype.to_le_bytes()
+                && read_abi(&slice)
+        })
+}
+
+fn read_abi(header: &[u8]) -> bool {
+    header.starts_with(b"\xcf\xfa\xed\xfe")
+        && header.get(12..16) == Some(2u32.to_le_bytes().as_slice())
+        && memmem::find(header, b"__jutils_read2\0\0__TEXT\0")
+            .is_some_and(|i| header.get(i + 40..i + 48) == Some(1u64.to_le_bytes().as_slice()))
 }
 
 fn read(

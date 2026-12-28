@@ -882,15 +882,22 @@ async fn utf8_ascii_filters_skip_children() -> io::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn scoped_jutils_locale_does_not_change_later_stages() -> io::Result<()> {
+fn paired_home(data: impl AsRef<[u8]>) -> io::Result<Option<TempDir>> {
     let Some(exe) = std::env::var_os("JBASH_TEST_JUTILS") else {
-        return Ok(());
+        return Ok(None);
     };
     let tmp = TempDir::new()?;
+    symlink(exe, tmp.path().join("jutils"))?;
+    fs::write(tmp.path().join("f"), data)?;
+    Ok(Some(tmp))
+}
+
+#[tokio::test]
+async fn scoped_jutils_locale_does_not_change_later_stages() -> io::Result<()> {
+    let Some(tmp) = paired_home(b"a\nZ\n")? else {
+        return Ok(());
+    };
     let home = tmp.path();
-    symlink(exe, home.join("jutils"))?;
-    fs::write(home.join("f"), b"a\nZ\n")?;
     let script = r#"PATH=$PWD:$PATH
         unset LC_ALL
         export LC_CTYPE=C LC_COLLATE=en_US.UTF-8
@@ -947,13 +954,10 @@ fn closed_stdio_at_shell_start_reaches_the_program() -> io::Result<()> {
 
 #[tokio::test]
 async fn inherited_lang_keeps_batch_refusals_and_exit_status() -> io::Result<()> {
-    let Some(exe) = std::env::var_os("JBASH_TEST_JUTILS") else {
+    let Some(tmp) = paired_home("a\nZ\né\n")? else {
         return Ok(());
     };
-    let tmp = TempDir::new()?;
     let home = tmp.path();
-    symlink(exe, home.join("jutils"))?;
-    fs::write(home.join("f"), "a\nZ\né\n")?;
     let code = r#"PATH=$PWD:$PATH
         unset LC_ALL
         export LANG=en_US.UTF-8 LC_CTYPE=C LC_COLLATE=C LC_NUMERIC=C
@@ -1405,6 +1409,27 @@ async fn shortcut_commands_leave_the_same_state() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn paired_jutils_stays_in_process_and_rechecks_replacements() -> io::Result<()> {
+    let Some(tmp) = paired_home("hello\nworld\n")? else {
+        return Ok(());
+    };
+    let home = tmp.path();
+    let read = "PATH=$PWD:$PATH; jutils head -n 1 f";
+    compare(home, read, false).await?;
+    assert!(!forked(home, read, true).await?);
+
+    let other = home.join("other");
+    fs::write(&other, "#!/bin/sh\necho replaced\nexit 37\n")?;
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755))?;
+    let code = format!("{read}; /bin/mv -f other jutils; jutils head -n 1 f");
+    let out = run(jbash(home).args(["-c", &code]), "").await?;
+    assert_eq!(out.status.code(), Some(37));
+    assert_eq!(out.stdout, b"hello\nreplaced\n");
+    assert!(out.stderr.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn folder_searches_use_the_jutils_next_to_the_shell() -> io::Result<()> {
     let Some(jutils) = std::env::var_os("JBASH_TEST_JUTILS") else {
         return Ok(());
@@ -1458,12 +1483,34 @@ async fn folder_searches_use_the_jutils_next_to_the_shell() -> io::Result<()> {
             );
         }
     }
-    // Half a program has the right header but cannot start, which shows who was asked.
-    let half = fs::read(&jutils)?;
-    fs::remove_file(bin.join("jutils"))?;
-    fs::write(bin.join("jutils"), &half[..half.len() / 2])?;
-    fs::set_permissions(bin.join("jutils"), fs::metadata(&program)?.permissions())?;
-    assert_ne!(ask(&program, None, line, "C").await?, native);
+    // A partial package must fall back. A partial thin executable still has its ABI header.
+    let paired = bin.join("jutils");
+    let mut image = fs::read(&jutils)?;
+    if image.starts_with(b"\xca\xfe\xba\xbe") {
+        fs::File::options()
+            .write(true)
+            .open(&paired)?
+            .set_len(image.len() as u64 / 2)?;
+        assert!(ask(&program, None, line, "C").await? == native);
+        let thin = home.join("thin");
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x86_64"
+        };
+        let status = Command::new("/usr/bin/lipo")
+            .arg(&jutils)
+            .args(["-thin", arch, "-output"])
+            .arg(&thin)
+            .status()
+            .await?;
+        assert!(status.success());
+        image = fs::read(thin)?;
+    }
+    fs::remove_file(&paired)?;
+    fs::write(&paired, &image[..image.len() / 2])?;
+    fs::set_permissions(&paired, fs::metadata(&program)?.permissions())?;
+    assert!(ask(&program, None, line, "C").await? != native);
     for (flag, code) in [
         (Some("--no-fuse"), line),
         (None, "/usr/bin/env grep -rn fn src"),

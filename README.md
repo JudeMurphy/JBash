@@ -200,7 +200,19 @@ With 30 shells each running `cat log | head -5` four times on an 8 MiB log, the 
 
 One shell running the pipeline once took 5.78 ms, down from 7.54 ms. On 4 KiB files the change was between 1.3% faster and 4.1% slower across six cases. A 61-pair follow-up on the slowest small-file case measured 55.38 ms before and 55.42 ms after. For a new preview, `head -5 log` reads the file directly.
 
-[Reproduce the comparison](bench/head.py) with `python3 bench/head.py /path/to/old/jbash target/release/jbash --seed 281226`, then repeat with seed `291226`. Use `--small-control --rounds 61 --seed 301226` for the follow-up. The main results are medians of 22 shuffled rounds per case on an M3 Ultra running macOS 27.0.1, using 1, 10 and 30 clients and cached synthetic files. Each timed batch starts fresh shells. Each shell runs one or four pipelines. The timer includes process launch and waits for the last shell to exit.
+[Reproduce the comparison with the original launcher](https://github.com/JudeMurphy/JBash/blob/62eca04534aa864acc8ee337e5466ad3ca115fe8/bench/head.py) with `python3 bench/head.py /path/to/old/jbash target/release/jbash --seed 281226`, then repeat with seed `291226`. Use `--small-control --rounds 61 --seed 301226` for the follow-up. The main results are medians of 22 shuffled rounds per case on an M3 Ultra running macOS 27.0.1, using 1, 10 and 30 clients and cached synthetic files. Each timed batch starts fresh shells. Each shell runs one or four pipelines. The timer includes process launch and waits for the last shell to exit.
+
+### Trimming long log lines
+
+Thirty JBash processes each ran `tail -5 log | cut -c1-200` four times on a cached 4 MiB file with four long lines. With the updated JUtils reader the group took **34.73 ms**, down from 272.31 ms with JBash `62eca04` and JUtils `17c1c11`. At 1 and 10 processes the times went from 7.45 to 4.65 ms and from 76.17 to 9.89 ms. On 4 KiB files there was no consistent gain. In five separate rounds at 30 processes the same 4 MiB task took 37.22 ms with JBash, 636.44 ms with Dash and 683.89 ms with macOS Bash.
+
+[Reproduce the comparison](https://github.com/JudeMurphy/JUtils/blob/main/bench/columns.py) with `python3 ../JUtils/bench/columns.py /path/to/old/jbash target/release/jbash --seed 381402` and seed `481402`. These are medians of 22 shuffled pairs on an Apple M3 Ultra running macOS 27.0.1 in the C locale, from first launch to last exit. For the separate system comparison use `--native --rounds 5 --seed 517780`.
+
+### Reading with the universal JUtils package
+
+A shell that missed the universal JUtils package started a new process for every `jutils head -n 5 log`. With four previews per shell and the same package throughout, 30 shells finished in **11.29 ms instead of 37.55 ms** on a cached 4 KiB log. The group took 2.35 ms at one shell and 4.66 ms at ten, down from 9.47 and 13.18 ms. On an 8 MiB log at 30 shells, 36.17 ms fell to 10.93 ms. The single-architecture JUtils build was already recognized and showed no consistent change.
+
+Run [the preview benchmark](bench/head.py) with `python3 bench/head.py /path/to/old/jbash target/release/jbash --jutils ../JUtils/dist/jutils --seed 711257` and seed `811257`. Both JBash builds linked the same updated reader. The baseline used the dispatcher from `62eca04`. These medians cover 22 shuffled pairs on an Apple M3 Ultra with macOS 27.0.1 in the C locale. The benchmark uses `posix_spawn` for every shell and times the whole group from first launch to last exit.
 
 ## Rust and Blood
 
