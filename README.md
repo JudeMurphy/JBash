@@ -22,7 +22,20 @@ jbash -c 'LC_ALL=C jutils batch grep -nF "## " README.md :: head -n 2 ::: wc -l 
 
 `::` filters one result and `:::` starts the next read. With matching [JUtils](https://github.com/JudeMurphy/JUtils) and JBash builds, this batch can run inside the shell with macOS `COMMAND_MODE=unix2003` or unset. If a search misses or a stage needs the full CLI, JBash hands off the whole batch before printing anything.
 
-When later steps need the same folder or variables, keep a private [`jbash --session`](docs/session.md) open for one task, project and permission scope. The session runs up to four independent jobs at once. With JCore it automatically groups up to four queued file reads and keeps their replies separate. Each JSON reply includes the exit status, output, errors and current folder. With 100 agents on an [M4 MacBook Air](docs/benchmarks.md), sessions answered **25,534 commands per second**. Starting JBash each time reached 2,129.
+When later steps need the same folder or variables, keep a private [`jbash --session`](docs/session.md) open for one task, project and permission scope. Scripts run in order and keep their shell state. A plan can run up to four independent jobs at once.
+
+With [JCore installed](docs/session.md#in-process-jutils-reads), try these two separate requests from the JBash checkout.
+
+```sh
+jbash --session <<'JSON'
+{"id":"title","reads":[["head","-n","1","README.md"]]}
+{"id":"lines","reads":[["wc","-l","README.md"]]}
+JSON
+```
+
+JBash can combine up to four compatible single-file reads already waiting on the pipe. It returns one reply per `id` in order. Check each reply for errors and each `results[].status` for success. Reads use the folder where the session started. If a script changes folders, return there before sending more reads.
+
+With 100 agents on an [M4 MacBook Air](docs/benchmarks.md), sessions answered **25,534 commands per second**. Starting JBash each time reached 2,129.
 
 Add these lines to `AGENTS.md` or `CLAUDE.md`.
 
