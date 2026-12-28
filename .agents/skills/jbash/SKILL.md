@@ -1,6 +1,6 @@
 ---
 name: jbash
-description: Use JBash for Bash-style scripts, path loops, pipelines, private agent sessions, approved parallel jobs and in-process JUtils reads on macOS when the project uses JBash or the user requests it. Preserve explicit interpreters.
+description: Use JBash on macOS for Bash-style scripts, loops, pipelines, approved job plans and private sessions that preserve shell state and group queued JCore reads. Preserve explicit interpreters.
 ---
 
 # JBash
@@ -27,11 +27,12 @@ Use the runner's shell setting when available or `-c` under a fixed shell. Retai
 
 Use [`--session`](https://github.com/JudeMurphy/JBash/blob/main/docs/session.md) only when a trusted host controls private pipes and approves each request. Start one shell per task, project and sandbox with `BASH_ENV` unset. Use `-c` for isolated commands. Close the worker when the task, permissions or trust change. Keep commands in the foreground. The host owns timeouts and cancellation.
 
-Send one JSON object at a time, up to 64 KiB including the final newline. Supply an `id` and exactly one operation. Both requests and plan steps require named fields. Match the reply by ID and check top-level errors before continuing.
+Send one JSON object per line, up to 64 KiB including the newline. Supply an `id` and exactly one operation. Both requests and plan steps require named fields. Queue independent reads together when the host drains replies concurrently. Match replies by ID, check top-level errors and wait for successful completion before sending dependent work.
 
 - Use `{"id":1,"script":"pwd"}` for complete trusted shell programs. Directory, functions, variables, options and status persist. Never interpolate untrusted data into scripts.
 - Use `{"id":2,"plan":[{"argv":["/bin/test","-f","README.md"]},{"argv":["/usr/bin/head","-n","2","README.md"],"after":[0]}]}` for approved absolute argv jobs. Omit dependencies only for independent work. Check each result and `blocked_by`. Limit concurrency with `--jobs 1` on a busy host.
-- Use `{"id":3,"reads":[["understand","src","run"]]}` for advisory source context only when the host already configured a trusted absolute `--jcore` library at launch. Return to the original directory first. JCore skips private paths and rejects direct reads inside them. Check source locations and individual statuses.
+- Use `{"id":3,"reads":[["understand","src","run"]]}` from the original session directory. JBash discovers the trusted installed JCore library automatically. Use `--jcore` only to select a trusted absolute path at startup. If JCore is unavailable, use approved JUtils reads. Respect private-path and permission refusals.
+- Check each `results[].status`. Read `results[].context.snippets` alongside definitions, callers and tests. After an edit, repeat the query in the same session with a new ID. JCore verifies file bytes before reuse. The context's `index.reused`, `index.rescanned` and `index.parsed` report reuse, text scans and new syntax parses.
 
 Inspect `status`, `pipeline`, raw stderr and diagnostic hints. Each script or job retains up to 128 KiB per stream. Decode base64 when present and check truncation flags. Plans and reads preserve the previous script's `$?`. End on `exit:true`. After a disconnect verify effects before retrying. Use standalone execution for stdin, full output, background jobs and `exec`.
 
