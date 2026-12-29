@@ -16,7 +16,19 @@ work=$(mktemp -d) && cd "$work" && python3 -I "$script" --revision 02b5b3c \
 
 ## Loops, function calls and lines
 
-[shell-language.json](shell-language.json) holds eight scripts that mostly test the shell itself, with versions, hashes and every round as wall time and CPU time in milliseconds. `commands` has the exact arguments of each shell. The order was shuffled in each of the 31 rounds, and a shell counts only if its output is the same as that of JBash. The README shows the three that other shells win. The runner is not part of this repository.
+[Language results](language-results.json) record 31 rounds with seed 42. Each sample contains elapsed and child CPU time in microseconds. The file contains 5,000 copies of `example line with spaces`, each followed by a newline. Each script must print the expected integer and a newline, exit successfully and leave stderr empty. The runner discards one warmup per shell and script.
+
+Use the setup above. The non-system executables shared a private directory on PATH, including a byte-identical copy of installed JBash. The extra directory contains `dash`, `ksh` and `zsh`. Supply the actual Dash version because it lacks a version flag. Omit `--extra-shells` to compare the nine default shells. Run outside the checkout to keep recorded results intact.
+
+```sh
+script="$PWD/bench/compare_shells.py"
+bin=/absolute/path/to/shells
+work=$(mktemp -d) && cd "$work" &&
+  PATH="$bin:$PATH" BASH5="$bin/bash" python3 -I "$script" --language \
+  --revision 22fe479 --jbash "$bin/jbash" --extra-shells "$bin" 0.5.13.6
+```
+
+The [older archive](shell-language.json) has eight workloads in milliseconds, including the source scripts used for this comparison. The new runner also covers Fish and the Nushell line loop. Nushell iterates over `open --raw lines | lines`. The POSIX-style shells use `while read -r`. This compares completed scripts, including the input method of each shell.
 
 ## What was timed
 

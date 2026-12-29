@@ -76,6 +76,10 @@ jbash -c '
 
 Command substitution strips trailing newlines. Use streaming search for large files, binary data, exact bytes or matching lines. Use native `rg --files` when discovery must respect ignore rules.
 
+## Compare shell scripts
+
+Use [the language runner](../../../bench/README.md#loops-function-calls-and-lines) with `--language` for loops, functions and line input. It measures fresh shell processes. For work already using the JUtils MCP connection, measure the actual grouped request separately. Shell startup timings do not predict MCP latency.
+
 ## Fuse approved read-only pipelines
 
 With the paired JUtils reader, ordinary single commands and compatible `jutils batch` calls can also stay in the shell. For example, `jbash -c 'grep -nF key file; head -n 2 file; wc -l file'` can run without children. Variables, file patterns, plain sums, `<file`, `>out`, `2>/dev/null` and filters such as `| sort -u` or `| grep -v x` keep it in the shell. `$(...)` in a word, or an output file that the command also reads, starts the programs. Build with a sibling JUtils checkout containing `reads/`. Install both from the same release. JBash recognizes both the native build and the paired universal JUtils package. It rechecks compatibility after replacement. Leave macOS `COMMAND_MODE=unix2003` in place. Batches with simple `rg -n key file` searches or `cat` and `grep` reads followed by `:: head` or `:: tail` can run inside JBash. A miss, Git or an unsupported filter sends the whole batch to the installed `jutils`, which runs every stage and names the miss on stderr. Write folder searches as plain `grep -rn TEXT DIR`: they start the `jutils` installed next to `jbash`, which skips private names during native recursive discovery. Use `/usr/bin/grep` explicitly when you need its exact behavior and have permission for the files.

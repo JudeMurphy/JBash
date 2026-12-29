@@ -34,7 +34,31 @@ def fixtures(root):
     }
 
 
+def language_fixtures(root):
+    (root / "lines").write_bytes(b"example line with spaces\n" * 5000)
+    return {
+        "loop": ({
+            "sh": "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $i",
+            "nu": "mut i = 0; while $i < 20000 { $i = $i + 1 }; print $i",
+            "fish": "set i 0; while test $i -lt 20000; set i (math $i + 1); end; echo $i",
+        }, b"20000\n"),
+        "calls": ({
+            "sh": "f() { x=$1; }; i=0; while [ $i -lt 5000 ]; do f $i; i=$((i+1)); done; echo $x",
+            "nu": "def f [a] { $a }; mut x = 0; for i in 0..4999 { $x = (f $i) }; print $x",
+            "fish": "function f; set -g x $argv[1]; end; set i 0; while test $i -lt 5000; "
+                    "f $i; set i (math $i + 1); end; echo $x",
+        }, b"4999\n"),
+        "lines": ({
+            "sh": "n=0; while read -r l; do n=$((n+1)); done < lines; echo $n",
+            "nu": "mut n = 0; for l in (open --raw lines | lines) { $n += 1 }; print $n",
+            "fish": "set n 0; while read -l l; set n (math $n + 1); end < lines; echo $n",
+        }, b"5000\n"),
+    }
+
+
 def command(name, steps):
+    if isinstance(steps, dict):
+        return steps.get(name, steps["sh"])
     if name == "nu":
         # Request the same external utilities instead of structured Nu commands.
         if steps == ["echo ready"]:
@@ -48,7 +72,14 @@ def main():
     parser.add_argument("--rounds", type=int, default=31)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--jbash", type=Path, default=Path.home() / ".local/bin/jbash")
+    parser.add_argument("--language", action="store_true", help="loops, function calls and line input")
+    parser.add_argument("--extra-shells", nargs=2, metavar=("BIN_DIR", "DASH_VERSION"),
+                        help="also compare dash, ksh and zsh in BIN_DIR (dash lacks --version)")
     args = parser.parse_args()
+    if args.extra_shells and not args.language:
+        parser.error("--extra-shells requires --language")
+    if args.rounds < 1:
+        parser.error("--rounds must be positive")
     shells = {
         "JBash": [str(args.jbash.resolve())],
         "bash": ["/bin/bash"], "zsh": ["/bin/zsh", "-f"],
@@ -58,8 +89,14 @@ def main():
         "fish": [shutil.which("fish"), "--no-config"],
         "nu": [shutil.which("nu"), "--no-config-file", "--no-history"],
     }
-    # An extra line, not a competitor: the same JBash without a SHELL variable.
-    shells["JBash without SHELL"] = shells["JBash"]
+    if args.language:
+        shells["brush"].extend(["--norc", "--noprofile"])
+        if args.extra_shells:
+            extra = Path(args.extra_shells[0]).resolve()
+            for name in ("dash", "ksh", "zsh"):
+                shells["extra-" + name] = [str(extra / name), *shells[name][1:]]
+    else:
+        shells["JBash without SHELL"] = shells["JBash"]
     rng = random.Random(42)
     report = {
         "utc": datetime.now(timezone.utc).isoformat(),
@@ -76,14 +113,18 @@ def main():
             if not exe or not Path(exe).is_file():
                 raise SystemExit(f"Missing {name}")
             report["sha256"][name] = hashlib.sha256(Path(exe).read_bytes()).hexdigest()
-            if name == "dash":
+            if name == "extra-dash":
+                version = args.extra_shells[1]
+            elif name == "dash":
                 version = sp.check_output(["what", exe], text=True).split("PROJECT:")[1].split()[0]
             else:
                 proc = sp.run([exe, "--version"], capture_output=True, env=env, cwd=folder)
                 version = (proc.stdout or proc.stderr).decode().strip().splitlines()[0]
             report["versions"][name] = version
-        report["versions"]["shasum"] = sp.check_output(["/usr/bin/shasum", "--version"], text=True).strip()
-        for task, (steps, expected) in fixtures(Path(folder)).items():
+        if not args.language:
+            report["versions"]["shasum"] = sp.check_output(["/usr/bin/shasum", "--version"], text=True).strip()
+        cases = language_fixtures if args.language else fixtures
+        for task, (steps, expected) in cases(Path(folder)).items():
             runs = {}
             for name, argv in shells.items():
                 runs[name] = [*argv, "-c", command(name, steps)]
@@ -92,6 +133,8 @@ def main():
                 "stdout_sha256": hashlib.sha256(expected).hexdigest(),
                 "bytes": len(expected), "rounds_us": [],
             }
+            if args.language:
+                data["fish"] = command("fish", steps)
             for i in range(args.rounds + 1):
                 order = list(shells)
                 rng.shuffle(order)
@@ -118,7 +161,8 @@ def main():
         rows = task["rounds_us"]
         block = json.dumps(rows, indent=2).replace("\n", "\n      ")
         text = text.replace(block, "[\n        " + ",\n        ".join(map(json.dumps, rows)) + "\n      ]", 1)
-    Path("shell-results.json").write_text(text + "\n")
+    output = "language-results.json" if args.language else "shell-results.json"
+    Path(output).write_text(text + "\n")
 
 
 if __name__ == "__main__":

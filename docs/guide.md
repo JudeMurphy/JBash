@@ -263,6 +263,10 @@ cargo build --locked --release
   <a href="https://github.com/JudeMurphy/JUtils">JUtils</a>
 </p>
 
+### Compare shell language performance
+
+Use [the benchmark guide](../bench/README.md#loops-function-calls-and-lines) for `compare_shells.py --language`. It checks loops, functions and file input. Add `--extra-shells BIN_DIR DASH_VERSION` to compare additional Dash, Ksh and Zsh builds alongside the macOS binaries.
+
 ### Preview benchmarks
 
 On an Apple M3 Ultra running macOS 27, compare native release binaries from 91c9e82 and this revision. Use the [preview harness](../bench/head.py) with fresh shells, cached files and LC_ALL=C. It checks output, stderr and status. Each wave starts 1, 10 or 30 clients. Wall time covers the first launch to last completion. Memory is the median across rounds of each wave's median client peak RSS.

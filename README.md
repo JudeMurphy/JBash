@@ -62,7 +62,7 @@ Speed is one half, measured [below](#how-it-compares). The other half is what an
 |**Jobs side by side**|Up to four, answers stay separate and in order|Bash has `&` and `wait`, but the output mixes. Nushell has `par-each`|
 |**Your Bash scripts**|Bash syntax, with [known gaps](#limits)|Bash runs all of them. Fish and Nushell have their own language|
 
-**Where they win:** Dash starts faster and also answers trivial commands faster in an open session. Loops that stay inside the shell are faster in [several of them](#where-other-shells-are-faster). Bash is the safe choice for a script that must behave exactly like Bash.
+**Where they win:** Dash starts faster and also answers trivial commands faster in an open session. For longer scripts, see the [loop and input comparison](#loops-functions-and-line-input). Bash is the safe choice for a script that must behave exactly like Bash.
 
 ## How it compares
 
@@ -147,52 +147,26 @@ Speed is one half, measured [below](#how-it-compares). The other half is what an
 
 [31 randomized rounds](bench/shell-results.json) per task with a warm cache. Nushell uses its external-command syntax. Every run checked exact bytes, stderr and exit status. [Reproduce the comparison](bench/README.md). Other work kept the Mac busy during this run (load average 58 on 32 cores at the start), so times are higher than on an idle Mac. All tools ran under the same conditions in shuffled order.
 
-### Where other shells are faster
+### [Loops, functions and line input](bench/language-results.json)
 
-These scripts start no other program, so only the shell's own speed counts.
+JBash finished first in all 31 rounds of each of these three scripts. The next fastest was macOS Ksh. Each time is the median in milliseconds for a fresh process, including startup.
 
-#### [20,000 rounds of a `while` loop](bench/shell-language.json#L814)
-
-| Shell | Time (ms) | Speed (per s) | vs JBash |
+|Shell|20,000 loop rounds|5,000 function calls|Read 5,000 lines|
 |---|---:|---:|---:|
-| **JBash** | **44** | **23** | Not first |
-| Bash | 57 | 17 | 1.3× slower |
-| Bash 5 | 52 | 19 | 1.2× slower |
-| macOS Zsh | 40 | 25 | 1.1× faster |
-| Zsh | 42 | 24 | tie |
-| Dash | 37 | 27 | 1.2× faster |
-| Ksh | 27 | 37 | 1.6× faster |
-| Brush | 117 | 8.6 | 2.6× slower |
-| Nushell | 22 | 45 | 2.0× faster |
+|**JBash**|**4.30**|**3.93**|**4.16**|
+|macOS Ksh|12.97|8.89|5.53|
+|Ksh 93u+m 1.0.10|18.51|13.39|10.69|
+|Nushell|14.08|13.52|11.59|
+|Dash 0.5.13.6|32.17|16.46|10.67|
+|macOS Dash|32.91|15.97|51.20|
+|macOS Zsh|30.99|27.85|53.72|
+|Zsh 5.9.3|31.78|28.81|54.24|
+|macOS Bash|45.93|22.58|17.65|
+|Bash 5.3.20|45.39|27.59|26.88|
+|Brush|97.39|43.26|71.32|
+|Fish|359.07|118.82|105.25|
 
-#### [5,000 function calls](bench/shell-language.json#L1113)
-
-| Shell | Time (ms) | Speed (per s) | vs JBash |
-|---|---:|---:|---:|
-| **JBash** | **27** | **38** | Not first |
-| Bash | 31 | 32 | 1.2× slower |
-| Bash 5 | 32 | 31 | 1.2× slower |
-| macOS Zsh | 40 | 25 | 1.5× slower |
-| Zsh | 42 | 24 | 1.6× slower |
-| Dash | 21 | 47 | 1.2× faster |
-| Ksh | 20 | 51 | 1.3× faster |
-| Brush | 57 | 18 | 2.1× slower |
-| Nushell | 21 | 47 | 1.2× faster |
-
-#### [5,000 lines with `while read`](bench/shell-language.json#L2707)
-
-| Shell | Time (ms) | Speed (per s) | vs JBash |
-|---|---:|---:|---:|
-| **JBash** | **38** | **27** | Not first |
-| Bash | 26 | 38 | 1.4× faster |
-| Bash 5 | 32 | 31 | 1.2× faster |
-| macOS Zsh | 36 | 27 | tie |
-| Zsh | 38 | 26 | tie |
-| Dash | 13 | 76 | 2.9× faster |
-| Ksh | 18 | 56 | 2.1× faster |
-| Brush | 56 | 18 | 1.5× slower |
-
-Same Mac, 31 shuffled rounds, load average 49 on 32 cores. Newest versions here: Zsh 5.9.3, Dash 0.5.13.6 and Ksh 93u+m 1.0.10. macOS Zsh is 5.9. Fish was not part of these three, and Nushell not of the last one.
+Apple M3 Ultra, macOS 27.0.1, JBash `22fe479`. [Reproduce the comparison](bench/README.md#loops-function-calls-and-lines). Each shell used a fresh process and warm files. Fish and Nushell used their own syntax. The [older measurements](bench/shell-language.json) used a different build and system load. These results do not measure a change between releases.
 
 ### Previewing a large file
 
