@@ -30,6 +30,19 @@ work=$(mktemp -d) && cd "$work" &&
 
 The [older archive](shell-language.json) has eight workloads in milliseconds, including the source scripts used for this comparison. The new runner also covers Fish and the Nushell line loop. Nushell iterates over `open --raw lines | lines`. The POSIX-style shells use `while read -r`. This compares completed scripts, including the input method of each shell.
 
+## First five search hits
+
+The baseline used the installed JBash `a3271f7` built with JUtils `931d639`. Build the new shell with the reader from JUtils `d8d9c93`. The test points both shells at the same JUtils executable from `84981a3`, so changes to standalone CLI speed cannot account for the difference.
+
+```sh
+python3 -I bench/head.py "$BEFORE" "$AFTER" --rg-head "$JUTILS" --rounds 21 --seed 291953
+python3 -I bench/head.py "$BEFORE" "$AFTER" --rg-head "$JUTILS" --rg-cut --rounds 13 --seed 291956
+```
+
+Each shuffled group starts 1, 10 or 30 clients. Each client runs one or four previews on 4 KiB or 8 MiB of cached 64-byte lines. Every line matches `entry|warning`. The runner verifies exact stdout, empty stderr and status zero before reporting wall time for the group and per-process resources. The second command also selects the first 20 bytes per line.
+
+On an Apple M3 Ultra with macOS 27.0.1 in the C locale, JBash beat the previous build in 251 of 252 pairs without the column filter. With that filter, four searches at 30 clients went from 46.667 to 12.963 ms on 4 KiB and 50.925 to 18.037 ms on 8 MiB. The fastest external command in these groups was macOS `grep -En -m 5` under Dash. `rg_max` uses ripgrep 16 with the same limit. Both can stop at the fifth match. `native` runs JBash with `--no-fuse`.
+
 ## JUtils path in a variable
 
 Build JBash at `5a1e215` and at the revision under test with the same sibling JUtils `931d639`. Put both native executables in one directory and pass their paths in that order.

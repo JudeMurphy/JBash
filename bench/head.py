@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import random
+import shutil
 import signal
 import statistics
 import tempfile
@@ -28,6 +29,9 @@ def main():
                          help="store this trusted jutils path in a shell variable and read five lines")
     command.add_argument("--tail-cut", type=Path,
                          help="run jutils batch tail -5 FILE :: cut -c1-20 with this trusted executable")
+    command.add_argument("--rg-head", type=Path,
+                         help="compare JUtils batch rg -n 'entry|warning' FILE :: head -5 with native tools")
+    parser.add_argument("--rg-cut", action="store_true", help="also cut the first 20 bytes after --rg-head")
     command.add_argument("--wide", action="store_true",
                          help="tail -5 FILE | cut -c1-20 on four wide lines")
     command.add_argument("--utilities", action="store_true",
@@ -45,13 +49,20 @@ def main():
               "bash": ["/bin/bash"], "dash": ["/bin/dash"]}
     if args.variable:
         shells.update(ksh=["/bin/ksh"], zsh=["/bin/zsh", "-f"], dash_head=["/bin/dash"])
+    if args.rg_cut and not args.rg_head:
+        parser.error("--rg-cut requires --rg-head")
+    if args.rg_head:
+        shells.update(zsh=["/bin/zsh", "-f"], ksh=["/bin/ksh"], rg=["/bin/dash"],
+                      rg_max=["/bin/dash"], grep_max=["/bin/dash"])
     if args.utilities:
         shells["zsh"] = ["/bin/zsh", "-f"]
         del shells["native"]
     wide = args.wide or args.utilities
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack, ThreadPoolExecutor(30) as pool:
         env = dict(HOME=tmp, PATH="/usr/bin:/bin", LC_ALL="C", TMPDIR=tmp)
-        if cli := args.jutils or args.tail_cut or args.variable:
+        if args.rg_head:
+            Path(tmp, "rg").symlink_to(Path(shutil.which("rg") or "rg").resolve(strict=True))
+        if cli := args.jutils or args.tail_cut or args.variable or args.rg_head:
             Path(tmp, "jutils").symlink_to(cli.resolve(strict=True))
             env["PATH"] = tmp + ":" + env["PATH"]
         line = b"log entry with enough text for a preview" + b"." * 23 + b"\n"
@@ -67,6 +78,10 @@ def main():
         if args.grep:
             expected = b"".join(str(n).encode() + b":" + line[:18] + b"\n" for n in range(1, 6))
 
+        if args.rg_head:
+            row = line[:18] + b"\n" if args.rg_cut else line
+            expected = b"".join(str(n).encode() + b":" + row for n in range(1, 6))
+
         # Changing cwd once keeps a per-client Python fork out of the timed interval.
         stack.callback(os.chdir, os.getcwd())
         os.chdir(tmp)
@@ -74,7 +89,20 @@ def main():
         def measure(name, size, repeats, ready):
             shell = shells[name]
             script = f"jutils head -n 5 {size}" if args.jutils else f"cat {size} | head -5"
-            if args.tail_cut:
+            if args.rg_head:
+                if name in ("before", "after", "native"):
+                    script = f"jutils batch rg -n 'entry|warning' {size} :: head -5"
+                    if args.rg_cut:
+                        script += " :: cut -c1-20"
+                else:
+                    source = "rg -n" if name.startswith("rg") else "grep -En"
+                    if name.endswith("_max"):
+                        script = f"{source} -m 5 'entry|warning' {size}"
+                    else:
+                        script = f"{source} 'entry|warning' {size} | head -5"
+                    if args.rg_cut:
+                        script += " | cut -c1-20"
+            elif args.tail_cut:
                 script = f"jutils batch tail -5 {size} :: cut -c1-20"
             elif wide:
                 script = f"tail -5 {size} | cut -c1-20"

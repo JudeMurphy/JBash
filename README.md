@@ -168,6 +168,12 @@ JBash finished first in all 31 rounds of each of these three scripts. The next f
 
 Apple M3 Ultra, macOS 27.0.1, JBash `22fe479`. [Reproduce the comparison](bench/README.md#loops-function-calls-and-lines). Each shell used a fresh process and warm files. Fish and Nushell used their own syntax. The [older measurements](bench/shell-language.json) used a different build and system load. These results do not measure a change between releases.
 
+### Previewing search results
+
+Run `LC_ALL=C jutils batch rg -n 'entry|warning' log :: head -5` for the first five numbered hits. A matching JUtils build lets JBash handle this inside the shell. It still checks for binary data after the fifth hit.
+
+With 30 fresh shells each running four searches on a cached 4 KiB file, median time fell from 46.887 to **12.106 ms**. Dash with macOS `grep -En -m 5` took 28.503 ms. On an 8 MiB file JBash took **18.399 ms**, down from 52.637 ms. For one shell doing one search of that larger file, Dash and grep finished sooner at 2.291 ms versus 2.488 ms for JBash. [Reproduce the 21 shuffled rounds](bench/README.md#first-five-search-hits).
+
 ### Reusing a JUtils path
 
 Scripts can set `u=~/.local/bin/jutils` and run `LC_ALL=C "$u" head -n 5 log` without launching another program for each supported read. JBash checks the executable each time.
