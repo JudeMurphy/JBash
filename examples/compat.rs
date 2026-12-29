@@ -14,12 +14,16 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::{ExitCode, Output},
+    time::{Duration, Instant},
 };
 use support::{TempDir, run, shell};
 use winnow_args::Args;
 
 #[derive(Args)]
 struct Options {
+    /// Set SHELL=/bin/zsh for all children, as in a typical macOS login.
+    #[arg(long)]
+    with_shell: bool,
     /// Compare automatic fusion instead of the --no-fuse control.
     #[arg(long)]
     fuse: bool,
@@ -32,6 +36,9 @@ struct Options {
     /// Number of concurrent pairs, each running one instance of both shells.
     #[arg(long)]
     jobs: Option<usize>,
+    /// Time this many shuffled pairs per case in sequence and emit JSON lines.
+    #[arg(long)]
+    timings: Option<usize>,
 }
 
 #[derive(Default)]
@@ -270,22 +277,98 @@ fn snapshot(home: &Path, dir: &Path, files: &mut Files) -> io::Result<()> {
     Ok(())
 }
 
-async fn check(exe: &Path, c: &Case, disable_fusion: bool) -> io::Result<(Output, Files)> {
+type Observation = (Output, Files);
+
+async fn check(
+    exe: &Path,
+    c: &Case,
+    disable_fusion: bool,
+    with_shell: bool,
+) -> io::Result<(Observation, Duration)> {
     let home = TempDir::new()?;
     if let Some((name, data)) = &c.file {
         fs::write(home.path().join(name), data)?;
     }
     let mut cmd = shell(exe, home.path());
+    if with_shell {
+        cmd.env("SHELL", "/bin/zsh");
+    }
     if let Some((key, value)) = c.env {
         cmd.env(key, value);
     }
     if disable_fusion {
         cmd.arg("--no-fuse");
     }
-    let output = run(cmd.args(&c.args), c.stdin).await?;
+    cmd.args(&c.args);
+    let start = Instant::now();
+    let output = run(&mut cmd, c.stdin).await?;
+    let elapsed = start.elapsed();
     let mut files = Files::new();
     snapshot(home.path(), home.path(), &mut files)?;
-    Ok((output, files))
+    Ok(((output, files), elapsed))
+}
+
+async fn timings(
+    cases: impl Iterator<Item = Case>,
+    bash: &Path,
+    jbash: &Path,
+    fuse: bool,
+    with_shell: bool,
+    repeats: usize,
+) -> io::Result<ExitCode> {
+    let mut rng = Seed::new(42);
+    for (index, case) in cases.enumerate() {
+        for i in 0..=repeats {
+            let oracle = check(bash, &case, false, with_shell);
+            let candidate = check(jbash, &case, !fuse, with_shell);
+            let bash_first = rng.below(2) == 0;
+            let ((expected, a), (actual, b)) = if bash_first {
+                (oracle.await?, candidate.await?)
+            } else {
+                let second = candidate.await?;
+                (oracle.await?, second)
+            };
+            if expected != actual {
+                return Err(io::Error::other(format!(
+                    "{} differs at pair {i}",
+                    case.label
+                )));
+            }
+            // The warmup must agree too. Do not include fixture setup or file checks in either time.
+            if i != 0 {
+                let row = serde_json::json!({
+                    "index": index, "case": case.label, "pair": i, "bash_first": bash_first,
+                    "bash_ns": a.as_nanos(), "jbash_ns": b.as_nanos(),
+                    "fuse": fuse, "with_shell": with_shell,
+                });
+                println!("{row}");
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[tokio::test]
+async fn timing_checks_the_warmup_and_the_shell_environment() {
+    let bash = Path::new("/bin/bash");
+    let c = case("login", &["-c", "printf '%s' \"$SHELL\""]);
+    let ((output, _), _) = check(bash, &c, false, true).await.unwrap();
+    assert_eq!(output.stdout, b"/bin/zsh");
+    let mismatch = timings(
+        [c].into_iter(),
+        bash,
+        Path::new("/usr/bin/false"),
+        true,
+        true,
+        1,
+    )
+    .await;
+    assert!(
+        mismatch
+            .unwrap_err()
+            .to_string()
+            .contains("login differs at pair 0")
+    );
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -310,13 +393,24 @@ async fn main() -> io::Result<ExitCode> {
             "--jobs accepts one to eight concurrent pairs",
         ));
     }
-    let mut results = stream::iter(cases.into_iter().chain(generated(fuzz)))
+    let cases = cases.into_iter().chain(generated(fuzz));
+    if let Some(n) = options.timings {
+        if n == 0 || options.jobs.is_some_and(|jobs| jobs != 1) {
+            return Err(io::Error::other(
+                "--timings needs a positive count and a single pair at a time",
+            ));
+        }
+        return timings(cases, &bash, &jbash, options.fuse, options.with_shell, n).await;
+    }
+    let mut results = stream::iter(cases)
         .map(|c| {
             let (bash, jbash) = (&bash, &jbash);
             async move {
-                let (expected, actual) =
-                    tokio::join!(check(bash, &c, false), check(jbash, &c, !options.fuse));
-                if matches!((&expected, &actual), (Ok(a), Ok(b)) if a == b) {
+                let (expected, actual) = tokio::join!(
+                    check(bash, &c, false, options.with_shell),
+                    check(jbash, &c, !options.fuse, options.with_shell)
+                );
+                if matches!((&expected, &actual), (Ok((a, _)), Ok((b, _))) if a == b) {
                     true
                 } else {
                     eprintln!(

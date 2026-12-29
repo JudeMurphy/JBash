@@ -214,7 +214,8 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
     assert!(forked(home, code, false).await?);
     assert!(!forked(home, code, true).await?);
 
-    let mode = "export COMMAND_MODE=unix2003; grep -nF fn src/a.rs | wc -l; echo \"$? ${PIPESTATUS[*]}\"";
+    let mode =
+        "export COMMAND_MODE=unix2003; grep -nF fn src/a.rs | wc -l; echo \"$? ${PIPESTATUS[*]}\"";
     compare(home, mode, true).await?;
     assert!(!forked(home, mode, true).await?);
     assert!(forked(home, "export COMMAND_MODE=legacy; cat src/a.rs", true).await?);
@@ -238,11 +239,16 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
         compare(home, preview, true).await?;
         assert!(forked(home, preview, false).await?);
         assert!(!forked(home, preview, true).await?);
+        let mut log = b"E12: early\n".to_vec();
+        log.extend_from_slice(&b"normal row here\n".repeat(1 << 16));
+        log.extend_from_slice(b"W17: late");
+        fs::write(home.join("checks"), log)?;
         let hits = r#"u=~/.local/bin/jutils
             LC_ALL=C "$u" batch rg -n 'fn|abc' src/a.rs :: head -2 ::: rg -nF fn src/a.rs :: head -n 3 :: cut -c1-4
             LC_ALL=C "$u" batch rg -nF fn src/a.rs :: cut -c1-4 ::: rg -n 'fn|abc' src/a.rs :: cut -c1-3 :: head -1
             LC_ALL=C "$u" batch rg -n 'fn|abc' src/a.rs :: tail -2 ::: rg -nF fn src/a.rs :: tail -1 :: cut -c1-3
             LC_ALL=C "$u" batch rg '^fn' src/a.rs :: cut -c1-3 :: tail -n 2
+            LC_ALL=C "$u" batch rg -n 'early|unknown' checks :: tail -5 ::: rg -n '^[EW][0-9]+:' checks :: tail -2
             echo "$? ${PIPESTATUS[*]} $_""#;
         compare(home, hits, true).await?;
         assert!(forked(home, hits, false).await?);
@@ -256,7 +262,8 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
         ] {
             compare(home, code, true).await?;
         }
-        let configured = "RIPGREP_CONFIG_PATH=custom; ~/.local/bin/jutils batch rg -n fn src/a.rs :: head -1";
+        let configured =
+            "RIPGREP_CONFIG_PATH=custom; ~/.local/bin/jutils batch rg -n fn src/a.rs :: head -1";
         assert!(forked(home, configured, true).await?);
         // Bash 5.3 keeps the last argument from before the pipeline. macOS Bash 3.2 clears it.
         let piped = r#"set -o pipefail; ~/.local/bin/jutils batch tail -2 src/a.rs :: cut -c1-1 | wc -c
@@ -535,7 +542,10 @@ async fn cat_before_head_does_not_buffer_the_rejected_file() -> io::Result<()> {
     )
     .await?;
 
-    bounded_peaks(home, code, b"first\n", true, |size| log.set_len(size as u64)).await
+    bounded_peaks(home, code, b"first\n", true, |size| {
+        log.set_len(size as u64)
+    })
+    .await
 }
 
 #[tokio::test]
@@ -662,6 +672,47 @@ fn read_only_stdout_preserves_tool_errors_and_errexit() -> io::Result<()> {
         let control = invoke(false)?;
         assert_eq!(control.status.code(), Some(status));
         assert_eq!(invoke(true)?, control, "{code}");
+    }
+    Ok(())
+}
+
+/// Restoring the inherited mask cannot deliver USR1, even when it arrives before startup.
+#[tokio::test]
+async fn a_blocked_signal_does_not_stall_a_new_job() -> io::Result<()> {
+    use nix::sys::signal::{SigSet, Signal};
+    let mut blocked = SigSet::empty();
+    blocked.add(Signal::SIGUSR1);
+    for job in [
+        r#"read -r x <&5; echo "$x"; :"#,
+        "exec /usr/bin/head -n 1 <&5",
+    ] {
+        let code = format!(
+            r#"mkfifo p || exit 1; exec 5<>p
+            for i in {{1..6}}; do
+                ( {job} ) & pid=$!
+                kill -USR1 "$pid" || exit 2
+                echo "$i" >&5
+                wait "$pid" || exit 3
+            done"#
+        );
+        for mode in ["bash", "--no-fuse", "--fuse"] {
+            let home = TempDir::new()?;
+            let mut cmd = if mode == "bash" {
+                shell(Path::new("/bin/bash"), home.path())
+            } else {
+                let mut cmd = jbash(home.path());
+                cmd.arg(mode);
+                cmd
+            };
+            // SAFETY: pthread_sigmask only changes the child's signal mask.
+            unsafe { cmd.pre_exec(move || blocked.thread_block().map_err(io::Error::from)) };
+            let result = run(cmd.args(["-c", &code]), "").await?;
+            assert!(
+                result.status.success() && result.stderr.is_empty(),
+                "{mode}: {result:?}"
+            );
+            assert_eq!(result.stdout, b"1\n2\n3\n4\n5\n6\n", "{mode}: {job}");
+        }
     }
     Ok(())
 }
@@ -828,7 +879,10 @@ async fn filters_and_names_in_american_english_skip_children() -> io::Result<()>
     let tmp = TempDir::new()?;
     let home = tmp.path();
     tree(home)?;
-    fs::write(home.join("left"), "caf\u{e9} b\nB\na\na\nz\u{e9}ro \u{2014} x\n10 a\n9 b\n")?;
+    fs::write(
+        home.join("left"),
+        "caf\u{e9} b\nB\na\na\nz\u{e9}ro \u{2014} x\n10 a\n9 b\n",
+    )?;
     fs::create_dir_all(home.join("d/sub"))?;
     for name in ["b.x", "a.x", "B.y", "caf\u{e9}", ".h", "sub/z"] {
         fs::write(home.join("d").join(name), "b\n")?;
@@ -1171,7 +1225,12 @@ async fn cat_relays_drain_only_after_all_stages_are_checked() -> io::Result<()> 
     let code = "cat src/binary | cat | cat | wc -l";
     compare(home, code, true).await?;
     assert!(!forked(home, code, true).await?);
-    compare(home, "cat(){ echo override; }; cat src/binary | cat | wc -l", true).await?;
+    compare(
+        home,
+        "cat(){ echo override; }; cat src/binary | cat | wc -l",
+        true,
+    )
+    .await?;
     Ok(())
 }
 
@@ -1190,7 +1249,9 @@ async fn literal_here_document_preserves_expansion_boundaries() -> io::Result<()
 #[tokio::test]
 async fn literal_writers_preserve_subshell_state_and_overrides() -> io::Result<()> {
     let tmp = TempDir::new()?;
-    compare(tmp.path(), r#"
+    compare(
+        tmp.path(),
+        r#"
         false; s=$(printf ready); echo "$s $?"
         (echo ok); (printf done); echo " $?"
         echo "$(echo word) $(printf '%s' 'two words')"
@@ -1199,7 +1260,10 @@ async fn literal_writers_preserve_subshell_state_and_overrides() -> io::Result<(
         x=$(printf ignored); echo "$x $?"
         (printf ignored); echo "$?"
         (echo redirected) >file; cat file
-    "#, true).await
+    "#,
+        true,
+    )
+    .await
 }
 
 #[test]
@@ -1239,7 +1303,10 @@ fn subshell_writers_keep_broken_pipes_silent() -> io::Result<()> {
             .args(["-c", &script])
             .stdout(writer)
             .output()?;
-        assert!(out.status.success() && out.stderr.is_empty(), "{name}: {out:?}");
+        assert!(
+            out.status.success() && out.stderr.is_empty(),
+            "{name}: {out:?}"
+        );
     }
     Ok(())
 }
@@ -1293,6 +1360,26 @@ async fn here_documents_may_end_with_the_command() -> io::Result<()> {
         assert_eq!(checked.status.success(), bash.status.success(), "{code}");
     }
     Ok(())
+}
+
+/// Rosetta can give an x86_64 executable an 8 MiB main stack despite its linker flag.
+#[test]
+fn a_small_initial_stack_is_replaced_only_once() -> io::Result<()> {
+    use brush_core::background::with_shell_stack;
+    use std::thread::{self, Builder};
+    Builder::new()
+        .stack_size(8 << 20)
+        .spawn(|| {
+            let initial = thread::current().id();
+            with_shell_stack(move || {
+                // Signals and EOF must have the same owner, even under Rosetta.
+                assert_eq!(initial, thread::current().id());
+                assert_eq!(with_shell_stack(|| thread::current().id())?, initial);
+                Ok(())
+            })?
+        })?
+        .join()
+        .unwrap()
 }
 
 /// Functions nest as deep as scripts for Bash need, on every thread that runs them.

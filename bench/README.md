@@ -81,6 +81,30 @@ JBash had the fastest median in 11 of 12 rows. With a single 8 MiB read and 30 c
 
 In a follow-up we kept only the two JBash builds and Dash running mawk on 8 MiB at 30 clients. To repeat it, keep `before`, `after` and `mawk` in `names` and restrict the timed loops to this file size and client count. Use 41 rounds and seed 293095. With one pipeline, JBash took 24.96 ms and Dash with mawk took 30.62 ms. JBash finished first between them in 32 of 41 pairs. With four pipelines the times were 37.00 and 71.37 ms, with 41 wins. The single-pipeline ranking changed between runs.
 
+## Four searches per shell
+
+Use a warm 8 MiB log with a matching code at the start of every 4,096th row. Each fresh shell runs four `jutils batch rg -n '^[EW][0-9]+:' log :: tail -5` commands. The script checks output bytes, stderr and exit status before recording time. Put native JBash `355d558` and JUtils `f1c206d` in `$OLD`.
+
+Group medians in milliseconds on an M3 Ultra with macOS 27.0.1, 17 shuffled rounds. The three Bash controls ran the same commands with the new JUtils. The local GNU build used `-O3 -g0`. The command below reproduces the two JBash workloads and includes a small file control.
+
+| Shells | Previous pair | New pair | macOS Bash 3.2 | GNU 5.3.20 | Local GNU 5.3.20 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 61.03 | 10.92 | 26.55 | 29.59 | 27.54 |
+| 10 | 64.38 | 13.45 | 31.43 | 34.72 | 32.54 |
+| 30 | 96.89 | 26.71 | 59.56 | 61.99 | 59.29 |
+
+At 30 shells, CPU per shell fell from 68.13 ms to 14.05 ms. Median peak resident memory rose from 5.30 to 5.47 MiB. The gain depends on the file size and pattern. A separate paired run showed no consistent gain on 4 KiB files.
+
+```sh
+python3 -I bench/head.py "$OLD/jbash" target/release/jbash --before-jutils "$OLD/jutils" --rg-tail ../JUtils/target/release/jutils --hits codes --large-mib 8 --paired-only --seed 297702 --rounds 17
+```
+
+For the compatibility check, build the `compat` example in release mode. Run the command again without `--fuse` for the external control. The runner compares status, both output streams and the filesystem in separate temporary directories. Use `--jobs 1 --timings 5 --with-shell` for per-case timings in shuffled order with a login-style SHELL variable.
+
+```sh
+target/release/examples/compat --bash "$GNU_BASH" --fuse --fuzz 1024
+```
+
 ## Last five search hits
 
 Build with a sibling JUtils checkout and keep the native JBash `748ffd8` and JUtils `6e3ce3a` executables together in `$OLD`. The comparison used an Apple M3 Ultra with macOS 27.0.1, a warm cache and `LC_ALL=C`. Put ripgrep 16, mawk 1.3.4 (20261228), `gtail` from GNU coreutils 9.13 and `uu-tail` from uutils 0.13.0 on PATH to include them.

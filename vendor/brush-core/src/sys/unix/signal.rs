@@ -29,8 +29,19 @@ pub fn kill_process(
     pid: sys::process::ProcessId,
     signal: traps::TrapSignal,
 ) -> Result<(), error::Error> {
-    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), real_signal(signal)?)
-        .map_err(|_errno| error::ErrorKind::FailedToSendSignal)?;
+    let signal = real_signal(signal)?;
+    let pid = nix::unistd::Pid::from_raw(pid);
+    // A trap for kill $BASHPID must run before the next command, even if the
+    // waiting thread could also receive the signal.
+    #[cfg(target_os = "macos")]
+    if pid == nix::unistd::getpid()
+        && super::pending::TRAP_SIGNALS.contains(&signal)
+        && super::fork::has_initial_stack()
+    {
+        return nix::sys::signal::raise(signal)
+            .map_err(|_| error::ErrorKind::FailedToSendSignal.into());
+    }
+    nix::sys::signal::kill(pid, signal).map_err(|_| error::ErrorKind::FailedToSendSignal)?;
 
     Ok(())
 }

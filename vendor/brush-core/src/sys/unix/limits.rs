@@ -36,8 +36,7 @@ fn masks() -> MutexGuard<'static, Vec<mode_t>> {
     masks
 }
 
-/// What a shell changed for itself. In the main shell that's the stack limit at most: it changes
-/// the process.
+/// Limits changed in a subshell. The main shell changes the process itself.
 #[derive(Clone, Default)]
 pub struct Limits {
     /// How many of [`MASKS`] there were when the subshell started, or 0 in the main shell.
@@ -96,8 +95,12 @@ impl Limits {
 
     /// Changes a limit.
     pub fn set(&mut self, resource: c_int, limit: rlimit) -> io::Result<()> {
-        // Darwin refuses the stack limit in a process with a large main stack, such as JBash.
-        if self.masks == 0 && resource != libc::RLIMIT_STACK as c_int {
+        if self.masks == 0 {
+            // Inherit the limit even across jobs that fork on a different thread.
+            #[cfg(target_os = "macos")]
+            if resource == libc::RLIMIT_STACK as c_int {
+                return super::fork::on_initial_stack(move || setrlimit(resource, limit));
+            }
             return setrlimit(resource, limit);
         }
         let mut resources = self.resources.clone();
@@ -105,17 +108,29 @@ impl Limits {
         let before = self.get(resource)?;
         resources.push((resource, before));
         // Only the system knows what it allows, and it may choose another value.
-        let limit = in_child(|| {
-            for (resource, limit) in &resources {
-                setrlimit(*resource, *limit)?;
-            }
-            setrlimit(resource, limit)?;
-            getrlimit(resource)
-        })?;
-        resources.pop();
-        resources.push((resource, limit));
-        self.resources = resources;
+        let probe = move || {
+            in_child(|| {
+                for (resource, limit) in &resources {
+                    setrlimit(*resource, *limit)?;
+                }
+                setrlimit(resource, limit)?;
+                getrlimit(resource)
+            })
+        };
+        #[cfg(target_os = "macos")]
+        let probe = || super::fork::on_initial_stack(probe);
+        let limit = probe()?;
+        self.resources.retain(|own| own.0 != resource);
+        self.resources.push((resource, limit));
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn needs_initial_stack(&self) -> bool {
+        self.resources
+            .iter()
+            .any(|own| own.0 == libc::RLIMIT_STACK as c_int)
+            && super::fork::has_initial_stack()
     }
 
     /// Returns whether files that the shell writes may grow as large as those of the process.
@@ -159,14 +174,9 @@ impl Limits {
                 if let Some((mask, _)) = mask {
                     libc::umask(mask);
                 }
-                self.resources.iter().try_for_each(|(resource, limit)| {
-                    let result = setrlimit(*resource, *limit);
-                    // After `exec` this is still the process that Darwin refuses it.
-                    if *resource == libc::RLIMIT_STACK as c_int {
-                        return Ok(());
-                    }
-                    result
-                })
+                self.resources
+                    .iter()
+                    .try_for_each(|(resource, limit)| setrlimit(*resource, *limit))
             });
         }
     }

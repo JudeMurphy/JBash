@@ -5,13 +5,14 @@
 //! new thread with a runtime of its own.
 
 use std::{
+    cell::RefCell,
     io::Write as _,
     os::{
         fd::{AsRawFd as _, OwnedFd, RawFd},
         unix::{net::UnixStream, process::ExitStatusExt as _},
     },
     process::Output,
-    sync::{Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
 };
 
 use nix::{
@@ -22,7 +23,7 @@ use nix::{
 
 use crate::{ExecutionResult, error, processes::ChildProcess, sys};
 
-/// Room for deep functions, like the main thread's.
+/// Deep functions need about 50 KiB per call. Only touched pages use memory.
 const STACK: usize = 256 << 20;
 
 /// The two ends of the socket by which tokio's signal handler wakes its runtimes.
@@ -76,19 +77,35 @@ pub(crate) fn is_possible() -> bool {
 ///
 /// # Arguments
 ///
-/// * `prepare` - Called first in the new process. Returns the code, which returns the status
-///   with which the process ends.
-pub(crate) fn start<F>(
-    prepare: impl FnOnce() -> Result<F, error::Error>,
+/// * `job` - Only the child takes this. The caller needs it back if fork fails.
+/// * `prepare` - Called first in the new process.
+pub(crate) fn start<J: Send + 'static, F>(
+    job: &mut Option<J>,
+    prepare: impl FnOnce(J) -> Result<F, error::Error> + Send + 'static,
 ) -> Result<ChildProcess, error::Error>
 where
     F: Future<Output = u8> + Send + 'static,
 {
-    // Before the process starts, so that its end isn't missed.
-    let mut ended = sys::signal::chld_signal_listener()?;
+    let ended = sys::signal::chld_signal_listener()?;
     let _ = std::io::stdout().flush();
     let held = sys::tasks::hold_runtime().ok_or(error::ErrorKind::ChildCreationFailure)?;
     crate::background::shell_id();
+    // The child needs an initial stack of its own for subsequent ulimit calls.
+    let mut state = job.take();
+    let (result, state) = on_initial_stack(move || {
+        let pid =
+            fork_here(|| prepare(state.take().ok_or(error::ErrorKind::ChildCreationFailure)?));
+        (pid, state)
+    });
+    *job = state;
+    drop(held);
+    let pid = result?;
+    wait_for_child(pid, ended)
+}
+
+fn fork_here<F: Future<Output = u8> + Send + 'static>(
+    prepare: impl FnOnce() -> Result<F, error::Error>,
+) -> Result<i32, error::Error> {
     // On Darwin sigprocmask would be for all threads.
     let mut mask = SigSet::empty();
     pthread_sigmask(
@@ -107,11 +124,17 @@ where
         unsafe { libc::_exit(status.into()) };
     }
     let failed = Errno::last();
-    drop(held);
     pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&mask), None)?;
     if pid < 0 {
         return Err(failed.into());
     }
+    Ok(pid)
+}
+
+fn wait_for_child(
+    pid: i32,
+    mut ended: tokio::signal::unix::Signal,
+) -> Result<ChildProcess, error::Error> {
     let exited = async move {
         loop {
             let mut status = 0;
@@ -146,33 +169,17 @@ where
         let code = prepare()?;
         // The new thread takes this mask along.
         pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(mask), None)?;
-        let (only, is_only) = std::sync::mpsc::channel();
-        let thread = std::thread::Builder::new()
-            .stack_size(STACK)
-            .spawn(move || {
-                let runtime = with_processes(|| {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .thread_stack_size(STACK)
-                        .build()
-                })?;
-                let _ = is_only.recv();
-                let status = runtime.block_on(code);
-                runtime.shutdown_background();
-                std::io::Result::Ok(status)
+        Ok(on_worker(move || {
+            let runtime = with_processes(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .thread_stack_size(STACK)
+                    .build()
             })?;
-        // Darwin gives a signal to one thread. One that this thread had would be lost when the new
-        // one replaces the process with a program.
-        loop {
-            pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(&SigSet::all()), None)?;
-            if !is_signal_pending() {
-                break;
-            }
-            // It came just before that.
-            pthread_sigmask(SigmaskHow::SIG_SETMASK, Some(mask), None)?;
-        }
-        let _ = only.send(());
-        Ok(thread)
+            let status = runtime.block_on(code);
+            runtime.shutdown_background();
+            std::io::Result::Ok(status)
+        })?)
     };
     match started().map(std::thread::JoinHandle::join) {
         Ok(Ok(Ok(status))) => status,
@@ -182,11 +189,202 @@ where
     }
 }
 
-/// Returns whether this thread has a signal that it blocks.
-fn is_signal_pending() -> bool {
+type Request = Box<dyn FnOnce() + Send>;
+scoped_tls::scoped_thread_local!(static PARENT: corosensei::Yielder<(), Request>);
+
+/// Grow the stack without moving the interpreter off the signal-receiving thread.
+/// Darwin needs the original stack for stack limits and forking shell jobs.
+///
+/// # Arguments
+///
+/// * `run` - Starts the shell before any runtime exists.
+pub fn with_shell_stack<T: Send + 'static>(
+    run: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<T> {
+    use corosensei::{Coroutine, CoroutineResult, stack::DefaultStack};
+    if PARENT.is_set() {
+        return Ok(run());
+    }
+    let mut shell = Coroutine::with_stack(DefaultStack::new(STACK)?, move |parent, ()| {
+        PARENT.set(parent, run)
+    });
+    loop {
+        match shell.resume(()) {
+            CoroutineResult::Yield(call) => call(),
+            CoroutineResult::Return(result) => return Ok(result),
+        }
+    }
+}
+
+fn on_worker<T: Send + 'static>(
+    run: impl FnOnce() -> T + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<T>> {
+    let job = Arc::new(Handoff::default());
+    let worker = Arc::clone(&job);
+    let mask = SigSet::thread_get_mask()?;
+    let mut parked = mask;
+    parked.add(nix::sys::signal::Signal::SIGCONT);
+    for sig in super::pending::TRAP_SIGNALS {
+        parked.add(sig);
+    }
+    let thread = std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            let _done = Worker(Arc::clone(&worker));
+            WORKER.set(Some(worker));
+            let result = run();
+            WORKER.set(None);
+            result
+        })?;
+    job.serve(mask, parked);
+    mask.thread_set_mask()?;
+    Ok(thread)
+}
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Running,
+    Call(Request),
+    Done,
+}
+
+// A channel receive can park on a libdispatch semaphore inherited across fork.
+#[derive(Default)]
+struct Handoff {
+    caller: Mutex<()>,
+    phase: Mutex<Phase>,
+    changed: Condvar,
+}
+
+impl Handoff {
+    fn set(&self, phase: Phase) {
+        *self.phase.lock().unwrap_or_else(PoisonError::into_inner) = phase;
+        self.changed.notify_one();
+    }
+
+    fn wait(&self, until: fn(&Phase) -> bool) -> MutexGuard<'_, Phase> {
+        let current = self.phase.lock().unwrap_or_else(PoisonError::into_inner);
+        self.changed
+            .wait_while(current, |phase| !until(phase))
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn serve(&self, mask: SigSet, parked: SigSet) {
+        loop {
+            let mut phase = self.wait(|p| !matches!(p, Phase::Running));
+            let Phase::Call(call) = std::mem::take(&mut *phase) else {
+                return;
+            };
+            // Keep the worker waiting until its result is ready, even on a spurious wake.
+            // A fork or exec must inherit the shell's original mask.
+            mask.thread_set_mask().expect("restore caller mask");
+            call();
+            if EXIT_ARMED.get() {
+                parked.thread_set_mask().expect("mask parked thread");
+            }
+            self.changed.notify_one();
+        }
+    }
+}
+
+struct Worker(Arc<Handoff>);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.0.set(Phase::Done);
+    }
+}
+
+thread_local! {
+    static WORKER: RefCell<Option<Arc<Handoff>>> = const { RefCell::new(None) };
+    static EXIT_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Only a job with EXIT cleanup needs its read interrupted on the worker.
+/// Otherwise the initial thread must accept termination even during a spawn.
+pub(super) fn exit_handler(armed: bool) {
+    if WORKER.with_borrow(Option::is_some) {
+        on_initial_stack(move || EXIT_ARMED.set(armed));
+    }
+}
+
+/// Pipeline and substitution threads share the interpreter's initial stack.
+pub(crate) fn share_stack<T>(run: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let job = WORKER.with_borrow(Clone::clone);
+    move || {
+        WORKER.set(job);
+        let result = run();
+        WORKER.set(None);
+        result
+    }
+}
+
+pub(super) fn has_initial_stack() -> bool {
+    PARENT.is_set() || WORKER.with_borrow(Option::is_some)
+}
+
+/// Darwin checks the caller's stack pointer when reducing RLIMIT_STACK. Both the
+/// probe and any child that sets the limit must start from the initial thread.
+pub(crate) fn on_initial_stack<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+    WORKER.with_borrow(|worker| {
+        if worker.is_none() && !PARENT.is_set() {
+            return call();
+        }
+        let result = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&result);
+        let request: Request = Box::new(move || {
+            let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);
+        });
+        if let Some(job) = worker {
+            let _caller = job.caller.lock().unwrap_or_else(PoisonError::into_inner);
+            job.set(Phase::Call(request));
+            drop(job.wait(|p| matches!(p, Phase::Running)));
+        } else {
+            PARENT.with(|parent| parent.suspend(request));
+        }
+        result
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .expect("the initial thread returned a result")
+            .unwrap_or_else(|e| std::panic::resume_unwind(e))
+    })
+}
+
+/// During exec only the thread replacing the process can receive signals.
+pub(crate) fn during_exec(
+    exec: impl FnOnce() -> std::io::Error + Send + 'static,
+) -> std::io::Error {
+    if PARENT.is_set() || !has_initial_stack() {
+        return on_initial_stack(exec);
+    }
+    let run = || -> nix::Result<_> {
+        let mask = SigSet::thread_get_mask()?;
+        loop {
+            SigSet::all().thread_set_mask()?;
+            match is_signal_pending(&mask) {
+                Ok(false) => break,
+                pending => {
+                    mask.thread_set_mask()?;
+                    pending?;
+                }
+            }
+        }
+        let failed = on_initial_stack(exec);
+        mask.thread_set_mask()?;
+        Ok(failed)
+    };
+    run().unwrap_or_else(Into::into)
+}
+
+/// Signals already blocked by the caller can't be drained by restoring its mask.
+fn is_signal_pending(mask: &SigSet) -> nix::Result<bool> {
     let mut pending = 0;
     // SAFETY: this only writes the set, which is a number here.
-    unsafe { libc::sigpending(&raw mut pending) == 0 && pending != 0 }
+    Errno::result(unsafe { libc::sigpending(&raw mut pending) })?;
+    Ok(pending & !*mask.as_ref() != 0)
 }
 
 fn cannot_start(err: &dyn std::fmt::Display) -> u8 {

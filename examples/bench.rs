@@ -35,6 +35,9 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 #[derive(Args)]
 struct Options {
+    /// Set SHELL=/bin/zsh for all children, as in a typical macOS login.
+    #[arg(long)]
+    with_shell: bool,
     /// Report aggregate wall and CPU time across measured batches.
     #[arg(long)]
     resources: bool,
@@ -186,6 +189,9 @@ async fn prepare(args: &Options, home: &Path) -> io::Result<Vec<Vec<Task>>> {
                 cmd.arg("--fuse");
             }
             cmd.args(&case.args).env("ZDOTDIR", home);
+            if args.with_shell {
+                cmd.env("SHELL", "/bin/zsh");
+            }
             if name != "first-launch" {
                 let out = support::finish(cmd.spawn()?, 10).await.map_err(|err| {
                     io::Error::new(
@@ -538,6 +544,31 @@ mod tests {
             );
         }
         assert!(Options::parse_from(["--cases", "unknown"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn shell_environment_is_explicit_for_every_competitor() {
+        for enabled in [false, true] {
+            let mut args =
+                Options::parse_from(["--cases", "warm", "--shells", "mac-bash", "dash"]).unwrap();
+            args.with_shell = enabled;
+            let home = support::TempDir::new().unwrap();
+            for task in prepare(&args, home.path())
+                .await
+                .unwrap()
+                .into_iter()
+                .flatten()
+            {
+                let value = task
+                    .env
+                    .iter()
+                    .find(|v| v.as_bytes().starts_with(b"SHELL="));
+                assert_eq!(
+                    value.map(|s| s.as_bytes()),
+                    enabled.then_some(b"SHELL=/bin/zsh".as_slice())
+                );
+            }
+        }
     }
 
     #[test]

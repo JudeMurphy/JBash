@@ -662,10 +662,8 @@ fn start_process<SE: extensions::ShellExtensions>(
     job: &mut Option<(ast::AndOrList, Shell<SE>, ExecutionParameters)>,
     background: bool,
 ) -> Option<crate::processes::ChildProcess> {
-    let started = sys::unix::fork::start(|| {
+    let started = sys::unix::fork::start(job, move |(mut list, mut shell, mut params)| {
         // Only the new process gets here.
-        let (mut list, mut shell, mut params) =
-            job.take().ok_or(error::ErrorKind::ChildCreationFailure)?;
         shell.traps_mut().own_process = true;
         let mut files = openfiles::Unshared::default();
         files.unshare(shell.open_files_mut())?;
@@ -726,6 +724,14 @@ pub(crate) fn needs_process(list: &ast::CompoundList) -> bool {
             }
             _ => return false,
         };
+        // A pipeline thread cannot lower Darwin's stack limit for its children.
+        if command
+            .word_or_name
+            .as_ref()
+            .is_some_and(|name| name.value == "ulimit")
+        {
+            return true;
+        }
         let args = command.suffix.iter().flat_map(|suffix| &suffix.0);
         command
             .word_or_name

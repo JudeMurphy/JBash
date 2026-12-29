@@ -44,6 +44,50 @@ pub fn poll_for_input(file: &OpenFile, timeout: Duration) -> std::io::Result<boo
     poll_fd_for_input(fd, deadline)
 }
 
+/// Wait for pipe input or an EXIT signal, even if it arrives just before poll.
+///
+/// # Errors
+/// Returns the error from borrowing or polling the input descriptor.
+#[cfg(target_os = "macos")]
+pub fn wait_for_read(file: &OpenFile, deadline: Option<Instant>) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd as _;
+    let wake = super::pending::wake_fd();
+    if wake < 0 {
+        return match deadline {
+            Some(end) => poll_for_input(file, end.saturating_duration_since(Instant::now())),
+            None => Ok(true),
+        };
+    }
+    let input = file
+        .try_borrow_as_fd()
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let watch = |fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let mut fds = [watch(input.as_raw_fd()), watch(wake)];
+    loop {
+        if super::pending::ending() {
+            return Ok(false);
+        }
+        let ms = deadline.map_or(-1, |end| {
+            i32::try_from(end.saturating_duration_since(Instant::now()).as_millis())
+                .unwrap_or(i32::MAX)
+        });
+        // SAFETY: both entries are initialized and writable for this synchronous call.
+        match unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) } {
+            -1 => {
+                let err = std::io::Error::last_os_error();
+                if err.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(err);
+                }
+            }
+            n => return Ok(n != 0 && fds[1].revents == 0),
+        }
+    }
+}
+
 /// Polls a file descriptor for input readability with a deadline.
 ///
 /// Returns `Ok(true)` if data is available, `Ok(false)` if deadline passed.

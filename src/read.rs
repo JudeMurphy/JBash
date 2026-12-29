@@ -178,7 +178,7 @@ fn input(
     ctx: &ExecutionContext<'_, DefaultShellExtensions>,
     options: &Options<'_>,
 ) -> Option<(OpenFile, SFlag)> {
-    let file = ctx.try_fd(options.fd.into())?;
+    let file = ctx.try_fd(options.fd)?;
     if matches!(file, OpenFile::Stream(_)) {
         return None;
     }
@@ -299,10 +299,7 @@ impl<'a> Options<'a> {
         let mut block = [0; 4096];
         let mut size = if seekable { 512 } else { 1 };
         let status = 'status: loop {
-            if waits
-                && let Some(deadline) = deadline
-                && !poll_for_input(&file, deadline.saturating_duration_since(Instant::now()))?
-            {
+            if waits && !brush_core::sys::poll::wait_for_read(&file, deadline)? {
                 break 142;
             }
             let count = match file.read(&mut block[..size]) {

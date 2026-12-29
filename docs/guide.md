@@ -108,7 +108,7 @@ For long lines, use `u=~/.local/bin/jutils` and `LC_ALL=C "$u" tail -5 build.log
 
 For one CLI batch use `LC_ALL=C "$u" batch tail -5 build.log :: cut -c1-200`. In an approved JCore or JUtils MCP read send `["preview","tail","5","200","build.log"]`. This returns a byte preview. If the boundary splits a UTF-8 character, decode `out_hex`.
 
-To cap every match, use `LC_ALL=C "$u" batch rg -n 'error|warning' build.log :: cut -c1-200`. Use `:: head -5` or `:: tail -5` before or after the cut to keep the first or last five hits. The byte limit includes the number and colon. In a UTF-8 locale, CLI `cut -c` counts characters. The equivalent bounded JCore or MCP read is `["preview","rg","200","-n","-m","5","error|warning","log"]` for the first five hits in `log`. For the last five send `["preview","rg","200","-n","tail","5","error|warning","build.log"]`. Check for status 1 on a miss. The CLI delegates misses or ambiguous input before output.
+To cap every match, use `LC_ALL=C "$u" batch rg -n 'error|warning' build.log :: cut -c1-200`. Use `:: head -5` or `:: tail -5` before or after the cut to keep the first or last five hits. The byte limit includes the number and colon. In a UTF-8 locale, CLI `cut -c` counts characters. The equivalent bounded JCore or MCP read is `["preview","rg","200","-n","-m","5","error|warning","log"]` for the first five hits in `log`. For the last five send `["preview","rg","200","-n","tail","5","error|warning","build.log"]`. Check for status 1 on a miss. JBash delegates a batch that misses or has ambiguous input before writing output. Files over 8 MiB go to the matching JUtils CLI. For large logs the reader can locate the last matches near EOF, skip earlier matching and still validate the entire input.
 
 ### Search one file for several terms
 
@@ -125,6 +125,16 @@ target/release/jbash -c '
 ```
 
 The result lists `fn main(` and `fn run(` in query order. Quoting `"$term"` keeps pattern characters literal. The [log benchmark](benchmarks.md#single-session) uses this loop with 64 hits and 64 misses. For matching lines, binary data or files too large to hold in a shell variable, use a streaming search such as `grep -F`.
+
+### Signals and stack limits
+
+JBash runs the main interpreter on a larger guarded stack on the original thread. A signal that ends the shell during `read` can run the EXIT trap even if the writer stays open. When the sender closes the pipe immediately after the signal, the trap still sees the status from before the interrupted read. An ordinary EOF without a signal still fails the read.
+
+On macOS, JBash returns to the initial stack for process creation and stack limit changes. Use `ulimit -s` to inspect the limit inherited by external programs. The interpreter's own stack is separate.
+
+### Waiting for a background job
+
+In a standalone script, save `pid=$!` just after `&`. If you need to stop that job, send `kill "$pid"` and check `wait "$pid"`. A successful `kill` only confirms that the signal was sent. When the default TERM action ends the job, `wait` returns 143. A trap or a blocked signal can change that outcome. The tests cover immediate termination while a subshell starts a command and a blocked USR1 inherited from the caller.
 
 ### Stopping a coprocess
 

@@ -7,7 +7,7 @@ use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction
 use std::{
     collections::HashMap,
     io::PipeReader,
-    os::fd::IntoRawFd as _,
+    os::fd::{AsRawFd as _, IntoRawFd as _},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering},
@@ -28,21 +28,34 @@ static ENDING: AtomicI32 = AtomicI32::new(0);
 /// Closed by the signal handler, which wakes the reader.
 static WRITER: AtomicI32 = AtomicI32::new(-1);
 static READER: Mutex<Option<PipeReader>> = Mutex::new(None);
+static WAKE: AtomicI32 = AtomicI32::new(-1);
+
+/// Only the interpreter may wait on its EXIT notification alongside stdin.
+pub(super) fn wake_fd() -> i32 {
+    // SAFETY: pthread_self always identifies this thread.
+    if SHELL_THREAD.load(Ordering::Relaxed) == unsafe { nix::libc::pthread_self() } {
+        WAKE.load(Ordering::Relaxed)
+    } else {
+        -1
+    }
+}
 static ARMED: futures::task::AtomicWaker = futures::task::AtomicWaker::new();
 
 extern "C" fn end(sig: i32) {
-    ENDING.store(sig, Ordering::Relaxed);
-    let writer = WRITER.swap(-1, Ordering::Relaxed);
     let shell = SHELL_THREAD.load(Ordering::Relaxed);
     // SAFETY: these calls are async-signal-safe, the descriptor is ours, and the shell's
     // thread lives as long as the process.
     unsafe {
-        if writer >= 0 {
-            nix::libc::close(writer);
-        }
-        // Interrupts a builtin that is blocked in a read.
+        // Only the shell thread may wake the EXIT handler. Publishing before forwarding
+        // can interrupt the handler's own wait with a second copy of the same signal.
         if nix::libc::pthread_self() != shell {
             nix::libc::pthread_kill(shell, sig);
+            return;
+        }
+        ENDING.store(sig, Ordering::Relaxed);
+        let writer = WRITER.swap(-1, Ordering::Relaxed);
+        if writer >= 0 {
+            nix::libc::close(writer);
         }
     }
 }
@@ -75,6 +88,7 @@ pub(crate) async fn ended() -> i32 {
     }
     // From here on a signal ends the shell at once, as it does without a handler.
     WATCHED.store(false, Ordering::Relaxed);
+    WAKE.store(-1, Ordering::Relaxed);
     ENDING.swap(0, Ordering::Relaxed)
 }
 
@@ -84,6 +98,7 @@ pub(crate) fn forget() {
     ENDING.store(0, Ordering::Relaxed);
     WATCHED.store(false, Ordering::Relaxed);
     WRITER.store(-1, Ordering::Relaxed);
+    WAKE.store(-1, Ordering::Relaxed);
     *READER.lock().unwrap_or_else(PoisonError::into_inner) = None;
     ARMED.take();
 }
@@ -102,6 +117,7 @@ pub(crate) fn ignore_interrupts() -> nix::Result<()> {
 fn arm() -> Result<(), error::Error> {
     if WRITER.load(Ordering::Relaxed) < 0 && ENDING.load(Ordering::Relaxed) == 0 {
         let (reader, writer) = crate::sys::pipes::pipe()?;
+        WAKE.store(reader.as_raw_fd(), Ordering::Relaxed);
         WRITER.store(writer.into_raw_fd(), Ordering::Relaxed);
         *READER.lock().unwrap_or_else(PoisonError::into_inner) = Some(reader);
         ARMED.wake();
@@ -109,8 +125,12 @@ fn arm() -> Result<(), error::Error> {
     Ok(())
 }
 
-pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> {
+pub(super) const TRAP_SIGNALS: [Signal; 7] = {
     use Signal::*;
+    [SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM, SIGQUIT]
+};
+
+pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> {
     // Like Bash, clean up before a signal ends the shell.
     let cleans_up = WATCHED.load(Ordering::Relaxed)
         && traps
@@ -119,8 +139,12 @@ pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> 
     if cleans_up {
         arm()?;
     }
-    for sig in [SIGHUP, SIGINT, SIGTERM, SIGUSR1, SIGUSR2, SIGALRM, SIGQUIT] {
-        let ends = cleans_up && sig != SIGQUIT;
+    super::fork::exit_handler(cleans_up);
+    // Darwin can leave a stopped worker in its syscall with TERM pending until
+    // another signal interrupts it. Catch CONT so resumption is such an event.
+    extern "C" fn resume(_: i32) {}
+    for sig in TRAP_SIGNALS.into_iter().chain([Signal::SIGCONT]) {
+        let ends = cleans_up && sig != Signal::SIGQUIT;
         let handler = traps.own_handler(TrapSignal::Signal(sig));
         let action = if let Some(handler) = handler {
             let disposition = if handler.command.is_empty() {
@@ -130,7 +154,12 @@ pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> 
             };
             SigAction::new(disposition, SaFlags::SA_RESTART, SigSet::empty())
         } else if ends {
-            SigAction::new(SigHandler::Handler(end), SaFlags::empty(), SigSet::empty())
+            let callback = if sig == Signal::SIGCONT { resume } else { end };
+            SigAction::new(
+                SigHandler::Handler(callback),
+                SaFlags::empty(),
+                SigSet::empty(),
+            )
         } else if let Some(saved) = traps.saved.get(&sig) {
             *saved
         } else {

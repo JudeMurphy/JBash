@@ -10,6 +10,8 @@
 
 [All 12 shells · M3 Ultra · Bash 5.3.20 · 31 rounds per script](bench/results.md#loops-functions-and-line-input)
 
+[30 shells running four searches each](bench/README.md#four-searches-per-shell) finished in **26.71 ms** with JBash and JUtils, down from 96.89 ms on the previous pair. That’s **3.6× faster** on an 8 MiB log.
+
 ## Install
 
 macOS · Apple Silicon or Intel · Xcode Command Line Tools · [rustup](https://rustup.rs/) · Python 3.9+

@@ -11,6 +11,8 @@ For installation, migration or missing fast paths, follow the [shared setup guid
 
 ## Select the runner
 
+For cancellation, signal the shell and collect its exit status. Closing stdin alone gives `read` an EOF and can let the script continue. See [signals and stack limits](../../../docs/guide.md#signals-and-stack-limits).
+
 Use JBash for shell behavior or approved job plans. For an existing script with a simple external `coproc`, keep its pipe handling and collect the job status with `wait`. Prefer direct execution for a single executable when the project allows it. Use JTerm for streamed background jobs or a requested visible terminal.
 
 Reuse the approved JUtils MCP connection for file reads. Send independent reads together with `jutils_read`, related symbols with `jutils_understand` and `{"root":"src","query":["run","serve"]}`, and project literals with `jutils_search_many`. Check `isError` and every result. Request fresh reads after edits. MCP access grants no shell permissions.
@@ -19,7 +21,7 @@ In an existing shell script, keep `u=~/.local/bin/jutils` and use `LC_ALL=C "$u"
 
 For a byte preview use `["preview","tail","5","200","log"]` in an approved JUtils MCP or JCore read. If the script needs both stage statuses, use `LC_ALL=C "$u" tail -5 log | LC_ALL=C "$u" cut -c1-200`. Either form can also select `head`. Leave the second command in a UTF-8 locale to count characters.
 
-For five errors or warnings, use `LC_ALL=C ~/.local/bin/jutils batch rg -n 'error|warning' log :: head -5`. Use `:: tail -5` for the last five. Add `:: cut -c1-200` before or after either stage for up to 200 bytes per line. Omit head or tail for every match. Eligible reads stay in JBash and check through EOF. In JCore or the approved JUtils MCP connection, send `["preview","rg","200","-n","-m","5","error|warning","log"]` for the first five prefixes or `["preview","rg","200","-n","tail","5","error|warning","log"]` for the last five (1 to 128). Use `["rg","-n","-m","5","error|warning","log"]` for complete first hits.
+For five errors or warnings, use `LC_ALL=C ~/.local/bin/jutils batch rg -n 'error|warning' log :: head -5`. Use `:: tail -5` for the last five. Add `:: cut -c1-200` before or after either stage for up to 200 bytes per line. Omit head or tail for every match. Eligible files up to 8 MiB can stay in JBash. For larger logs use the same batch. JUtils can find the last matches near EOF and still check the whole file. In JCore or the approved JUtils MCP connection, send `["preview","rg","200","-n","-m","5","error|warning","log"]` for the first five prefixes or `["preview","rg","200","-n","tail","5","error|warning","log"]` for the last five (1 to 128). Use `["rg","-n","-m","5","error|warning","log"]` for complete first hits.
 
 Without MCP, group known short reads in a single shell call such as `jbash -c 'LC_ALL=C jutils batch head -n 5 README.md ::: wc -l README.md'`. Use a private `--session` for dependent shell steps that need state when the host supports it. JCore automatically groups up to four compatible queued single reads within that session. Use `understand` for definitions, callers, tests and nearby code in `snippets`. Keep unrelated tasks isolated. Never combine reads across writes or approval boundaries.
 
@@ -30,6 +32,7 @@ Use the runner's shell setting when available or `-c` under a fixed shell. Retai
 ## Know what differs from Bash
 
 - A job started with `&` goes on after a `-c` command or script has ended, as in Bash, and `$!` is its process ID. Whoever reads the output waits for every process that still holds it, so give a job that is to stay `>FILE 2>&1`. Don't start it inside a pipeline: there the script waits for it.
+- In standalone scripts save `pid=$!` immediately after `&`. Check `wait "$pid"` for the outcome. A successful `kill` alone cannot confirm termination. The default TERM action gives status 143.
 - Use `/bin/bash` for `select`, it is a syntax error here.
 - `SECONDS=`, `RANDOM=`, namerefs, `disown`, `printf '%(…)T'`, and `RETURN` or `DEBUG` traps behave differently. The [compatibility page](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md) has the rest.
 

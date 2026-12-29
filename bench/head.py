@@ -39,6 +39,8 @@ def main():
     parser.add_argument("--cut-first", action="store_true", help="cut before head or tail in the --rg-cut batch")
     parser.add_argument("--before-jutils", type=Path, help="pair the old shell with its own JUtils")
     parser.add_argument("--large-mib", type=int, choices=(4, 8), default=8, help="size of the larger input")
+    parser.add_argument("--hits", choices=("all", "early", "sparse", "codes"), default="all",
+                        help="--rg-tail hits on every row, only row one, or every 4096 rows (codes uses ^[EW][0-9]+:)")
     command.add_argument("--wide", action="store_true",
                          help="tail -5 FILE | cut -c1-20 on four wide lines")
     command.add_argument("--utilities", action="store_true",
@@ -63,6 +65,9 @@ def main():
         parser.error("--cut-first requires --rg-cut")
     if args.before_jutils and not search:
         parser.error("--before-jutils requires --rg-head or --rg-tail")
+    if args.hits != "all" and not args.rg_tail:
+        parser.error("--hits needs --rg-tail")
+    pattern = "^[EW][0-9]+:" if args.hits == "codes" else "entry|warning"
     if search:
         shells.update(zsh=["/bin/zsh", "-f"], ksh=["/bin/ksh"], rg=["/bin/dash"])
         if args.rg_head:
@@ -110,10 +115,18 @@ def main():
             env = dict(env, PATH=str(Path(tmp, "after")) + ":" + env["PATH"])
         line = b"log entry with enough text for a preview" + b"." * 23 + b"\n"
         assert len(line) == 64
+        miss = line.replace(b"entry", b"other")
+        if args.hits == "codes":
+            line = b"E12:" + line[4:]
         sizes = (4096, args.large_mib << 20)
         for size in sizes:
-            rest = line.replace(b"entry", b"other") if args.grep == "sparse" else line
-            if wide:
+            rest = miss if args.grep == "sparse" else line
+            if args.hits == "early":
+                payload = line + miss * (size // len(line) - 1)
+            elif args.hits in ("sparse", "codes"):
+                block = line + miss * 4095
+                payload = block * (size // len(block)) + block[:size % len(block)]
+            elif wide:
                 payload = (line[:-1].ljust(size // 4 - 1, b".") + b"\n") * 4
             else:
                 payload = line * 5 + rest * (size // len(line) - 5)
@@ -132,7 +145,7 @@ def main():
             if search:
                 end = "tail -5" if args.rg_tail else "head -5"
                 if name in ("before", "after", "native"):
-                    script = f"jutils batch rg -n 'entry|warning' {size}"
+                    script = f"jutils batch rg -n '{pattern}' {size}"
                     cut = " :: cut -c1-20" if args.rg_cut else ""
                     end = " :: " + end
                     script += cut + end if args.cut_first else end + cut
@@ -141,7 +154,7 @@ def main():
                         value = 'r[k] ":" a[k]'
                         if args.rg_cut:
                             value = f"substr({value},1,20)"
-                        program = ('/entry|warning/{r[j+0]=NR;a[j+0]=$0;if(++j==5){j=0;full=1}} '
+                        program = ('/' + pattern + '/{r[j+0]=NR;a[j+0]=$0;if(++j==5){j=0;full=1}} '
                                    'END{n=full?5:j;for(i=0;i<n;i++){k=full?(i+j)%5:i;print ' + value + '}}')
                     else:
                         value = 'substr(NR ":" $0,1,20)' if args.rg_cut else 'NR ":" $0'
@@ -154,7 +167,7 @@ def main():
                     if name.endswith("_max"):
                         script = f"{source} -m 5 'entry|warning' {size}"
                     else:
-                        script = f"{source} 'entry|warning' {size} | {end}"
+                        script = f"{source} '{pattern}' {size} | {end}"
                     if args.rg_cut:
                         script += " | cut -c1-20"
             elif args.tail_cut:
@@ -197,8 +210,10 @@ def main():
         names = ["before", "after"] if args.small_control or args.paired_only else list(shells)
         for size in sizes:
             if search:
-                first = size // len(line) - 4 if args.rg_tail else 1
-                hits = (f"{n}:".encode() + line for n in range(first, first + 5))
+                rows = size // len(line)
+                step = {"early": rows, "sparse": 4096, "codes": 4096}.get(args.hits, 1)
+                numbers = range(1, rows + 1, step)[-5:] if args.rg_tail else range(1, 6)
+                hits = (f"{n}:".encode() + line for n in numbers)
                 expected = b"".join(row[:20] + b"\n" if args.rg_cut else row for row in hits)
             for clients in (1, 10, 30):
                 for repeats in (1, 4):
@@ -211,7 +226,7 @@ def main():
                                     for _ in range(clients)]
                             start, end, usage = zip(*(job.result() for job in jobs))
                             print(json.dumps(dict(
-                                size=size, clients=clients, pipelines=repeats, trial=trial, shell=name,
+                                size=size, clients=clients, pipelines=repeats, trial=trial, shell=name, hits=args.hits,
                                 wall_ms=(max(end) - min(start)) / 1e6,
                                 cpu_ms=sum(u.ru_utime + u.ru_stime for u in usage) * 1000 / clients,
                                 rss_mib=statistics.median(u.ru_maxrss for u in usage) / (1 << 20),

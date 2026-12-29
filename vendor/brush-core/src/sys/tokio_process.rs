@@ -51,6 +51,18 @@ impl Drop for Starting {
 ///
 /// * `command` - The process to start.
 pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
+    #[cfg(target_os = "macos")]
+    if command.limits.needs_initial_stack() {
+        let runtime = tokio::runtime::Handle::current();
+        return super::unix::fork::on_initial_stack(move || {
+            let _entered = runtime.enter();
+            spawn_here(command)
+        });
+    }
+    spawn_here(command)
+}
+
+fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     let process_group = command.process_group;
     // See `CreateOptions::kill_external_commands_on_drop` (false for ordinary shells).
     let kill_on_drop = command.kill_on_drop;

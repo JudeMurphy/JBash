@@ -12,6 +12,9 @@ use crate::openfiles;
 /// Replaces the current process with `command`. Returns only if that fails, with
 /// the reason why.
 pub(crate) fn exec(mut command: std::process::Command) -> std::io::Error {
+    #[cfg(target_os = "macos")]
+    return super::fork::during_exec(move || CommandExt::exec(&mut command));
+    #[cfg(not(target_os = "macos"))]
     CommandExt::exec(&mut command)
 }
 

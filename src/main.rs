@@ -20,7 +20,7 @@ use std::{
     process::ExitCode,
 };
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 fn main() -> ExitCode {
     // Never evaluate startup code or import functions with elevated credentials.
@@ -98,6 +98,10 @@ fn run(args: cli::Args) -> Result<u8> {
             _ => (),
         }
     }
+    brush_core::background::with_shell_stack(move || interpret(args, setup))?
+}
+
+fn interpret(args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     if !args.interactive && !args.flags.is_empty() {
         let mut opts = brush_core::options::RuntimeOptions {
             posix_mode: args.posix,
@@ -130,7 +134,7 @@ fn run(args: cli::Args) -> Result<u8> {
     let build = || {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            // Room for deep functions in subshells and pipelines, like the main thread's.
+            // Room for deep functions in subshells and pipelines.
             .thread_stack_size(256 << 20)
             .build()
     };

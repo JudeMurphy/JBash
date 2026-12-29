@@ -245,6 +245,52 @@ async fn exec_ends_a_subshell() -> io::Result<()> {
     .await
 }
 
+/// Signal before closing the writer. EOF must not replace the preceding command's status.
+#[tokio::test]
+async fn termination_before_eof_preserves_the_exit_status() -> io::Result<()> {
+    use tokio::io::AsyncReadExt as _;
+    let tmp = TempDir::new()?;
+    for signal in [Signal::SIGTERM, Signal::SIGHUP, Signal::SIGINT] {
+        for (stop, close, read) in [
+            (false, true, "read -r x"),
+            (true, true, "read -r x"),
+            (true, false, "read -r x"),
+            (false, false, "read -t 30 -r x"),
+        ] {
+            let script = format!("trap 'echo bye $?' EXIT; printf R; {read}");
+            let mut child = jbash(tmp.path()).args(["-c", &script]).spawn()?;
+            let mut stdout = child.stdout.take().unwrap();
+            assert_eq!(
+                timeout(Duration::from_secs(3), stdout.read_u8()).await??,
+                b'R'
+            );
+            let pid = Pid::from_raw(child.id().unwrap() as i32);
+            if stop {
+                use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+                kill(pid, Signal::SIGSTOP)?;
+                assert_eq!(
+                    waitpid(pid, Some(WaitPidFlag::WUNTRACED))?,
+                    WaitStatus::Stopped(pid, Signal::SIGSTOP)
+                );
+            }
+            kill(pid, signal)?;
+            let writer = child.stdin.take();
+            // Keep the writer open across wait_with_output for the interrupt-only controls.
+            let _held = writer.filter(|_| !close);
+            if stop {
+                kill(pid, Signal::SIGCONT)?;
+            }
+            let out = finish(child, 3).await?;
+            let mut log = Vec::new();
+            stdout.read_to_end(&mut log).await?;
+            assert_eq!(out.status.signal(), Some(signal as i32), "{signal}");
+            assert!(out.stderr.is_empty(), "{out:?}");
+            assert_eq!(log, b"bye 0\n", "{signal}");
+        }
+    }
+    Ok(())
+}
+
 /// The cleanup of a script has to run when somebody ends the script.
 #[tokio::test]
 async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
@@ -402,6 +448,21 @@ async fn ulimit_takes_what_bash_takes() -> io::Result<()> {
     .await
 }
 
+/// The translated shell runs on a worker. Darwin validates stack limits on the initial stack.
+#[tokio::test]
+async fn a_smaller_stack_limit_reaches_spawn_and_exec() -> io::Result<()> {
+    like_bash(&[
+        "ulimit -Ss 1024 && ulimit -s && sh -c 'ulimit -s' && exec sh -c 'ulimit -s'",
+        "ulimit -s 512 && (ulimit -Ss 256 && sh -c 'ulimit -s'); ulimit -s",
+        "ulimit -s 1024; { sh -c 'ulimit -s'; echo $?; } & wait $!",
+        "ulimit -s 1024 && { sh -c 'ulimit -s'; echo $?; } & p=$!; wait $p",
+        "(ulimit -s 1024 && sh -c 'ulimit -s') | cat; echo \"$? ${PIPESTATUS[*]}\"",
+        "ulimit -s 1024; (exec sh -c 'ulimit -s') & wait $!",
+        "ulimit -s 1024; x=$(sh -c 'ulimit -s'); echo \"$x\"",
+    ])
+    .await
+}
+
 /// A program that starts while another job makes a pipe must not get that pipe. The job would
 /// wait for the end of its input until the program ends.
 #[tokio::test]
@@ -438,6 +499,18 @@ async fn a_subshell_has_signals_of_its_own() -> io::Result<()> {
         (
             "(kill -USR1 $BASHPID; echo no) | cat; echo ${PIPESTATUS[*]}",
             "158 0\n",
+            0,
+        ),
+        // Each self-signal must run its handler before the following command.
+        (
+            "(trap 'printf s' USR2; for i in {1..8}; do kill -USR2 $BASHPID; printf x; done) & wait $!",
+            "sxsxsxsxsxsxsxsx",
+            0,
+        ),
+        // A job forked inside a substitution may have inherited the parent's blocked thread.
+        (
+            "x=$( (echo ready >file) & wait $!; echo $? ); echo $x; cat file",
+            "0\nready\n",
             0,
         ),
         (

@@ -186,12 +186,15 @@ where
 {
     let apart = APART.get();
     let working = Working::new();
-    let handle = tokio::task::spawn_blocking(move || {
+    let run = move || {
         let _working = working;
         BLOCKING.set(true);
         APART.set(apart);
         tokio::runtime::Handle::current().block_on(future)
-    });
+    };
+    #[cfg(target_os = "macos")]
+    let run = super::unix::fork::share_stack(run);
+    let handle = tokio::task::spawn_blocking(run);
     let task = TaskHandle::from_future(handle.map(|r| r.map_err(join_error)));
     std::future::ready(task)
 }
@@ -212,22 +215,23 @@ where
 
     let working = Working::new();
     let (sender, receiver) = tokio::sync::oneshot::channel();
-    let thread = std::thread::Builder::new()
-        .stack_size(STACK)
-        .spawn(move || {
-            let _working = working;
-            APART.set(true);
-            let output = tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .thread_stack_size(STACK)
-                .build()
-                .map(|runtime| {
-                    let output = runtime.block_on(future);
-                    runtime.shutdown_background();
-                    output
-                });
-            let _ = sender.send(output);
-        });
+    let run = move || {
+        let _working = working;
+        APART.set(true);
+        let output = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .thread_stack_size(STACK)
+            .build()
+            .map(|runtime| {
+                let output = runtime.block_on(future);
+                runtime.shutdown_background();
+                output
+            });
+        let _ = sender.send(output);
+    };
+    #[cfg(target_os = "macos")]
+    let run = super::unix::fork::share_stack(run);
+    let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);
     TaskHandle::from_future(async move {
         thread?;
         match receiver.await {

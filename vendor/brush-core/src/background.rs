@@ -12,7 +12,7 @@ use brush_parser::ast;
 use futures::task::AtomicWaker;
 
 #[cfg(target_os = "macos")]
-pub use crate::sys::unix::fork::with_processes;
+pub use crate::sys::unix::fork::{with_processes, with_shell_stack};
 use crate::{error, sys::process::ProcessId, traps::TrapSignal};
 
 /// Above every process ID: Darwin ends at 99,999 and Linux at 4,194,304.

@@ -39,38 +39,37 @@ impl<SE: ShellExtensions> Builtin<SE> for Kill {
         let mut stderr = ctx.stderr();
         let mut signal = Some(TrapSignal::try_from("TERM")?);
         let mut rest = self.0.as_slice();
-        while let [option, after @ ..] = rest {
-            let Some(option) = option.strip_prefix('-').filter(|o| !o.is_empty()) else {
-                break;
-            };
+        if let [option, after @ ..] = rest
+            && let Some(option) = option.strip_prefix('-').filter(|o| !o.is_empty())
+        {
             rest = after;
-            let name = match option {
-                "-" => break,
-                "l" | "L" => return list(&ctx, rest),
-                "s" | "n" => {
-                    let [name, after @ ..] = rest else {
-                        writeln!(stderr, "kill: -{option}: option requires an argument")?;
-                        return Ok(ExecutionResult::general_error());
-                    };
-                    rest = after;
-                    name
+            if option != "-" {
+                let name = match option {
+                    "l" | "L" => return list(&ctx, rest),
+                    "s" | "n" => {
+                        let [name, after @ ..] = rest else {
+                            writeln!(stderr, "kill: -{option}: option requires an argument")?;
+                            return Ok(ExecutionResult::general_error());
+                        };
+                        rest = after;
+                        name
+                    }
+                    _ => decode(option)
+                        .is_none()
+                        .then(|| option.strip_prefix(['s', 'n']))
+                        .flatten()
+                        .unwrap_or(option),
+                };
+                let Some(decoded) = decode(name) else {
+                    writeln!(stderr, "kill: {name}: invalid signal specification")?;
+                    return Ok(ExecutionResult::general_error());
+                };
+                signal = decoded;
+                // Whatever comes after the signal is a target, `-1234` too: a process group.
+                if rest.first().is_some_and(|next| next == "--") {
+                    rest = &rest[1..];
                 }
-                _ => decode(option)
-                    .is_none()
-                    .then(|| option.strip_prefix(['s', 'n']))
-                    .flatten()
-                    .unwrap_or(option),
-            };
-            let Some(decoded) = decode(name) else {
-                writeln!(stderr, "kill: {name}: invalid signal specification")?;
-                return Ok(ExecutionResult::general_error());
-            };
-            signal = decoded;
-            // Whatever comes after the signal is a target, `-1234` too: a process group.
-            if rest.first().is_some_and(|next| next == "--") {
-                rest = &rest[1..];
             }
-            break;
         }
         if rest.is_empty() {
             writeln!(stderr, "kill: usage: {USAGE}")?;
