@@ -24,6 +24,12 @@ def main():
                          help="grep -n entry | head -5 | cut -c1-20, with all lines or only the first five matching")
     command.add_argument("--jutils", type=Path,
                          help="run jutils head -n 5 using this trusted executable in each shell")
+    command.add_argument("--tail-cut", type=Path,
+                         help="run jutils batch tail -5 FILE :: cut -c1-20 with this trusted executable")
+    command.add_argument("--wide", action="store_true",
+                         help="tail -5 FILE | cut -c1-20 on four wide lines")
+    command.add_argument("--utilities", action="store_true",
+                         help="compare JUtils batch executables on the wide case against native shell pipelines")
     parser.add_argument("--paired-only", action="store_true",
                         help="limit follow-up rounds to the two supplied shells")
     parser.add_argument("--small-control", action="store_true",
@@ -35,17 +41,25 @@ def main():
     shells = {"before": [args.before.resolve()], "after": [args.after.resolve()],
               "native": [args.after.resolve(), "--no-fuse"],
               "bash": ["/bin/bash"], "dash": ["/bin/dash"]}
+    if args.utilities:
+        shells["zsh"] = ["/bin/zsh", "-f"]
+        del shells["native"]
+    wide = args.wide or args.utilities
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack, ThreadPoolExecutor(30) as pool:
         env = dict(HOME=tmp, PATH="/usr/bin:/bin", LC_ALL="C", TMPDIR=tmp)
-        if args.jutils:
-            Path(tmp, "jutils").symlink_to(args.jutils.resolve(strict=True))
+        if cli := args.jutils or args.tail_cut:
+            Path(tmp, "jutils").symlink_to(cli.resolve(strict=True))
             env["PATH"] = tmp + ":" + env["PATH"]
         line = b"log entry with enough text for a preview" + b"." * 23 + b"\n"
         assert len(line) == 64
         for size in (4096, 8 << 20):
             rest = line.replace(b"entry", b"other") if args.grep == "sparse" else line
-            Path(tmp, str(size)).write_bytes(line * 5 + rest * (size // len(line) - 5))
-        expected = line * 5
+            if wide:
+                payload = (line[:-1].ljust(size // 4 - 1, b".") + b"\n") * 4
+            else:
+                payload = line * 5 + rest * (size // len(line) - 5)
+            Path(tmp, str(size)).write_bytes(payload)
+        expected = (line[:20] + b"\n" if args.tail_cut or wide else line) * (4 if wide else 5)
         if args.grep:
             expected = b"".join(str(n).encode() + b":" + line[:18] + b"\n" for n in range(1, 6))
 
@@ -55,9 +69,17 @@ def main():
 
         def measure(shell, size, repeats, ready):
             script = f"jutils head -n 5 {size}" if args.jutils else f"cat {size} | head -5"
-            if args.grep:
+            if args.tail_cut:
+                script = f"jutils batch tail -5 {size} :: cut -c1-20"
+            elif wide:
+                script = f"tail -5 {size} | cut -c1-20"
+            elif args.grep:
                 script = f"grep -n entry {size} | head -5 | cut -c1-20"
-            cmd = [*shell, "-c", "; ".join([script] * repeats)]
+            if args.utilities and shell in (shells["before"], shells["after"]):
+                stage = ["tail", "-5", str(size), "::", "cut", "-c1-20"]
+                cmd = [*shell, "batch", *((stage + [":::"]) * repeats)[:-1]]
+            else:
+                cmd = [*shell, "-c", "; ".join([script] * repeats)]
             with open(os.devnull, "rb") as stdin, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
                 files = [(os.POSIX_SPAWN_DUP2, fd.fileno(), i) for i, fd in enumerate((stdin, out, err))]
                 ready.wait(timeout=30)

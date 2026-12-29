@@ -74,3 +74,9 @@ The builtin name inventory matches the 61 names returned by GNU Bash's `compgen 
 6. Parse errors, missing commands and bad options have status checks outside the exact comparison set. Exact diagnostic spelling, quoting and line numbers are not generally compatible.
 
 [Native checks](../tests/native.rs) include 10,000 seeded parse inputs and every possible byte in every position at lengths 1, 31, 32, 33, 63, 64, 65 and 97, plus empty input. [System tests](../tests/system.rs) include 150 pipeline and descriptor cycles under a limit of 64 open files, 30 isolated concurrent processes, a real pseudo-terminal, startup selection, invalid input and cancellation. Neither test set establishes security against arbitrary input.
+
+### Wide log previews
+
+For `tail -5 log | cut -c1-20`, the same reader that selects a prefix in an approved CLI batch can now supply both pipeline stages. Both must succeed before JBash accepts the result. The filter uses its own locale. A leading `LC_ALL=C` on the first command alone does not set the locale of the second command.
+
+The tests compare output, exit status and pipeline status with ordinary execution. In `set -o pipefail; jutils batch tail -2 log :: cut -c1-1 | wc -c` GNU Bash 5.3 and JBash keep `pipefail` in `$_`. macOS Bash 3.2 clears it.

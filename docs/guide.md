@@ -102,7 +102,7 @@ For `cat file | head -5`, JBash reads at most 64 KiB to decide whether it can ru
 
 For `grep -n entry log | head -5 | cut -c1-20`, the matching JUtils reader checks accumulated output after each block. At 64 KiB of matches JBash starts the original programs, keeping the open input for native grep. Sparse searches still scan to the end and can run entirely in the shell. This threshold counts match output, so a long line can take more than 64 KiB to read.
 
-For long log lines, `LC_ALL=C jbash -c 'tail -5 build.log | cut -c1-200'` takes the first 200 bytes of each selected line. The paired JUtils reader grows its blocks on long lines and selects columns directly from the captured bytes. Leave the UTF-8 locale in place when counting characters.
+For long log lines, `LC_ALL=C jbash -c 'tail -5 build.log | cut -c1-200'` takes the first 200 bytes of each selected line. The paired JUtils reader handles both `head` and `tail` followed by `cut -c1-N`. It keeps the requested prefix across blocks, including for `jutils batch tail -5 build.log :: cut -c1-200`. The shell still delegates files over 8 MiB and ambiguous input before writing any bytes. Leave the UTF-8 locale in place when counting characters.
 
 ### Search one file for several terms
 
@@ -262,3 +262,15 @@ cargo build --locked --release
   <strong>JBash</strong> ·
   <a href="https://github.com/JudeMurphy/JUtils">JUtils</a>
 </p>
+
+### Preview benchmarks
+
+On an Apple M3 Ultra running macOS 27, compare native release binaries from 91c9e82 and this revision. Use the [preview harness](../bench/head.py) with fresh shells, cached files and LC_ALL=C. It checks output, stderr and status. Each wave starts 1, 10 or 30 clients. Wall time covers the first launch to last completion. Memory is the median across rounds of each wave's median client peak RSS.
+
+```sh
+python3 -I bench/head.py BEFORE AFTER --wide --paired-only --rounds 31 --seed 291120
+python3 -I bench/head.py BEFORE AFTER --wide --rounds 3 --seed 291110
+python3 -I bench/head.py BEFORE AFTER --tail-cut /absolute/path/to/jutils --rounds 21 --seed 291112
+```
+
+The first two runs use four equal lines. In the separate three-round comparison, one client reading 8 MiB four times took 7.45 ms in JBash and 515.24 ms in macOS Dash with native utilities. The last run uses 64-byte lines with the same JUtils executable in all shells. Four batches on the 8 MiB file were faster in 21 of 21 pairs at each concurrency level. Neither test measures cold disk reads or complete agent tasks.

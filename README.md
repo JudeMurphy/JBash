@@ -196,6 +196,10 @@ Same Mac, 31 shuffled rounds, load average 49 on 32 cores. Newest versions here:
 
 ### Previewing a large file
 
+With 30 clients each running `tail -5 log | cut -c1-20` four times on an 8 MiB file with four long lines, median wall time fell from **44.50 to 36.42 ms**. Median peak RSS per client fell from **43.34 to 5.45 MiB**. One client went from 8.73 to 6.04 ms. Both improved in all 31 pairs. The 4 KiB control was a tie.
+
+With ordinary 64-byte lines, four `jutils batch tail -5 log :: cut -c1-20` previews in one shell took **3.78 ms** instead of 13.89 ms. The same JUtils executable under macOS Dash took 16.40 ms. [How to reproduce both tests](docs/guide.md#preview-benchmarks).
+
 With 30 shells each running `cat log | head -5` four times on an 8 MiB log, the group finished in **68.07 ms**, down from 180.91 ms at `1fe6cdf`. Median peak memory per shell fell from 43.86 to 5.86 MiB. Dash took 87.50 ms and macOS Bash took 92.24 ms. JBash with `--no-fuse` took 66.32 ms.
 
 One shell running the pipeline once took 5.78 ms, down from 7.54 ms. On 4 KiB files the change was between 1.3% faster and 4.1% slower across six cases. A 61-pair follow-up on the slowest small-file case measured 55.38 ms before and 55.42 ms after. For a new preview, `head -5 log` reads the file directly.

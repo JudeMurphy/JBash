@@ -458,9 +458,19 @@ fn read_all<'a>(
             {
                 return None;
             }
-            let (status, mut bytes, counted) = if let Some(input) = input {
+            let (status, mut bytes, paired) = if let Some(input) = input {
                 let (status, bytes) = from_input(input, first, c)?;
                 (status, bytes, false)
+            } else if matches!(first[0], "head" | "tail")
+                && matches!(second, ["cut", flag] if flag.starts_with("-c1-"))
+            {
+                let bytes = jutils_reads::preview(
+                    shell.working_dir(),
+                    first,
+                    second,
+                    shell_c || scoped[1],
+                )?;
+                (0, bytes, true)
             } else if single
                 && !opts.read_commands_from_stdin
                 && matches!(
@@ -499,7 +509,7 @@ fn read_all<'a>(
                 completed = Some((name, arg));
                 bytes
             } else {
-                for (index, stage) in stages.iter().enumerate().skip(if counted { 2 } else { 1 }) {
+                for (index, stage) in stages.iter().enumerate().skip(if paired { 2 } else { 1 }) {
                     if let Some(limit) = head(stage) {
                         if bytes.len() >= SHORT {
                             return None;

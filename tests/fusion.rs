@@ -233,6 +233,17 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
             echo "$? ${PIPESTATUS[*]} $_""#;
         compare(home, script, false).await?;
         assert!(!forked(home, script, true).await?);
+        let preview = r#"LC_ALL=C ~/.local/bin/jutils batch tail -2 src/a.rs :: cut -c1-3 ::: head -n 1 src/a.rs :: cut -c1-2
+            echo "$? ${PIPESTATUS[*]} $_""#;
+        compare(home, preview, true).await?;
+        assert!(forked(home, preview, false).await?);
+        assert!(!forked(home, preview, true).await?);
+        // Bash 5.3 keeps the last argument from before the pipeline. macOS Bash 3.2 clears it.
+        let piped = r#"set -o pipefail; ~/.local/bin/jutils batch tail -2 src/a.rs :: cut -c1-1 | wc -c
+            echo "$? ${PIPESTATUS[*]} $_""#;
+        compare(home, piped, false).await?;
+        let result = run(jbash(home).args(["-c", piped]), "").await?;
+        assert_eq!(result.stdout, b"       4\n0 0 0 pipefail\n");
         let configured = "export RIPGREP_CONFIG_PATH=custom; ~/.local/bin/jutils batch rg -n fn src/a.rs 2>/dev/null; echo $?";
         compare(home, configured, false).await?;
         assert!(forked(home, configured, true).await?);
@@ -471,7 +482,7 @@ async fn cat_before_head_does_not_buffer_the_rejected_file() -> io::Result<()> {
     )
     .await?;
 
-    rejected_peaks(home, code, b"first\n", |size| log.set_len(size as u64)).await
+    bounded_peaks(home, code, b"first\n", true, |size| log.set_len(size as u64)).await
 }
 
 #[tokio::test]
@@ -483,7 +494,7 @@ async fn grep_before_head_does_not_buffer_all_matches() -> io::Result<()> {
     let code = "grep first log | head -1";
     fill(65536 - row.len())?;
     assert!(!forked(home, code, true).await?);
-    rejected_peaks(home, code, row, fill).await?;
+    bounded_peaks(home, code, row, true, fill).await?;
     compare(
         home,
         r#"set -o pipefail; grep -n first log | head -1 | cut -c1-5; echo "$? ${PIPESTATUS[*]}""#,
@@ -492,16 +503,34 @@ async fn grep_before_head_does_not_buffer_all_matches() -> io::Result<()> {
     .await
 }
 
-async fn rejected_peaks(
+#[tokio::test]
+async fn wide_tail_preview_keeps_only_the_requested_columns() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let fill = |size| fs::write(home.join("log"), vec![b'x'; size]);
+    let expected = b"xxx\n";
+    bounded_peaks(home, "tail -5 log | cut -c1-3", expected, false, fill).await?;
+    if let Some(exe) = std::env::var_os("JBASH_TEST_JUTILS") {
+        let bin = home.join(".local/bin");
+        fs::create_dir_all(&bin)?;
+        symlink(exe, bin.join("jutils"))?;
+        let batch = "~/.local/bin/jutils batch tail -5 log :: cut -c1-3";
+        bounded_peaks(home, batch, expected, false, fill).await?;
+    }
+    Ok(())
+}
+
+async fn bounded_peaks(
     home: &Path,
     code: &str,
     first: &[u8],
+    delegates: bool,
     fill: impl Fn(usize) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut peaks = Vec::new();
     for size in [65536, 8 << 20] {
         fill(size)?;
-        assert!(forked(home, code, true).await?);
+        assert_eq!(forked(home, code, true).await?, delegates, "{code}");
         let mut cmd = shell(Path::new("/usr/bin/time"), home);
         cmd.arg("-l")
             .arg(support::jbash(env!("CARGO_BIN_EXE_jbash")))
@@ -516,7 +545,7 @@ async fn rejected_peaks(
             .unwrap();
         peaks.push(peak.trim().parse::<u64>().unwrap());
     }
-    // Both sizes must delegate. Allow ample startup noise but not a whole 8 MiB copy.
+    // Allow ample startup noise but not a whole 8 MiB copy.
     assert!(peaks[1] < peaks[0] + (4 << 20), "{peaks:?}");
     Ok(())
 }

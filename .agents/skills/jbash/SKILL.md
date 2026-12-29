@@ -100,7 +100,7 @@ For a new preview, use `head -n 5 file` or a JUtils `head` read. In existing `ca
 
 Save `$?` and `PIPESTATUS` in one assignment immediately after a pipeline. With `pipefail`, a grep miss can print a zero count and return 1. A missing input can also print zero while grep returns 2. Keep stderr and the exit status. With `errexit`, place expected failures in a conditional so execution can reach the status check. Check for partial effects before any retry.
 
-To limit wide output in an existing pipeline, use `tail -5 build.log | cut -c1-200`. With `LC_ALL=C` the positions count bytes. Keep a UTF-8 locale when you need characters.
+To limit wide output use `tail -5 build.log | cut -c1-200` for individual stage statuses or `jutils batch tail -5 build.log :: cut -c1-200` for one batch status. Matching builds keep eligible head and tail previews inside JBash. Use the approved MCP connection for short reads. Its argv arrays do not accept `::`. With `LC_ALL=C` the positions count bytes. Keep a UTF-8 locale when you need characters.
 
 ## Compatibility checks
 
