@@ -17,6 +17,8 @@ Reuse the approved JUtils MCP connection for file reads. Send independent reads 
 
 In an existing shell script, keep `u=~/.local/bin/jutils` and use `LC_ALL=C "$u" head -n 5 FILE`. JBash checks the executable on each read and can run compatible reads inside the shell. Keep MCP requests as argument lists such as `["head","-n","5","FILE"]`. Shell variables belong in the script.
 
+For a byte preview use `["preview","tail","5","200","log"]` in an approved JUtils MCP or JCore read. If the script needs both stage statuses, use `LC_ALL=C "$u" tail -5 log | LC_ALL=C "$u" cut -c1-200`. Either form can also select `head`. Leave the second command in a UTF-8 locale to count characters.
+
 For the first five errors or warnings in one log, use `LC_ALL=C ~/.local/bin/jutils batch rg -n 'error|warning' log :: head -5`. Append `:: cut -c1-200` to cap each line at 200 bytes. Eligible reads stay inside JBash and still check the file through EOF. In JCore or the approved JUtils MCP connection, send `["rg","-n","-m","5","error|warning","log"]` without the CLI filters.
 
 Without MCP, group known short reads in a single shell call such as `jbash -c 'LC_ALL=C jutils batch head -n 5 README.md ::: wc -l README.md'`. Use a private `--session` for dependent shell steps that need state when the host supports it. JCore automatically groups up to four compatible queued single reads within that session. Use `understand` for definitions, callers, tests and nearby code in `snippets`. Keep unrelated tasks isolated. Never combine reads across writes or approval boundaries.

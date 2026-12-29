@@ -30,6 +30,57 @@ work=$(mktemp -d) && cd "$work" &&
 
 The [older archive](shell-language.json) has eight workloads in milliseconds, including the source scripts used for this comparison. The new runner also covers Fish and the Nushell line loop. Nushell iterates over `open --raw lines | lines`. The POSIX-style shells use `while read -r`. This compares completed scripts, including the input method of each shell.
 
+## Explicit JUtils pipelines
+
+Use JBash `1d36747` for `BEFORE`, the new release for `AFTER` and one matching new `jutils` binary for both. JBash builds include the sibling JUtils reader. The old shell included JUtils `d8d9c93`. To include extra competitors, put `gtail`, `gcut`, `uu-tail`, `uu-cut` and `mawk` on PATH.
+
+```sh
+python3 -I bench/head.py "$BEFORE" "$AFTER" --pipe-cut "$JUTILS" --rounds 7 --seed 293081
+python3 -I bench/head.py "$BEFORE" "$AFTER" --pipe-cut "$JUTILS" --rounds 31 --paired-only --seed 293082
+```
+
+Each fresh JBash runs `LC_ALL=C jutils tail -5 FILE | LC_ALL=C jutils cut -c1-20` once or four times. The control uses the new shell with `--no-fuse`. macOS Bash, Dash, ksh and zsh run `tail` and `cut`. Dash also runs the additional programs. The mawk command stores five prefixes in a ring. All inputs have four newline-terminated records in the C locale. Each run checks stdout, empty stderr and exit status.
+
+Median times on an Apple M3 Ultra running macOS 27.0.1, with other work on the machine. Time is measured from the first start until the last client finishes. CPU is mean time per client in each group. RSS is median peak resident memory across clients. Each result is the median of 31 rounds.
+
+| File | Clients | Pipelines each | Previous ms | New ms | CPU ms, previous → new | RSS MiB, previous → new | Wins of 31 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 4 KiB | 1 | 1 | 3.525 | 3.410 | 2.634 → 2.496 | 5.00 → 4.98 | 17 |
+| 4 KiB | 1 | 4 | 3.785 | 3.855 | 3.048 → 2.967 | 5.13 → 5.09 | 14 |
+| 4 KiB | 10 | 1 | 9.114 | 8.810 | 2.889 → 2.886 | 5.00 → 5.00 | 21 |
+| 4 KiB | 10 | 4 | 11.098 | 11.589 | 4.040 → 4.161 | 5.13 → 5.09 | 16 |
+| 4 KiB | 30 | 1 | 24.644 | 24.691 | 2.836 → 2.855 | 5.00 → 5.00 | 14 |
+| 4 KiB | 30 | 4 | 27.510 | 26.229 | 4.451 → 4.320 | 5.13 → 5.09 | 19 |
+| 8 MiB | 1 | 1 | 5.479 | 4.002 | 4.486 → 3.118 | 15.20 → 5.19 | 31 |
+| 8 MiB | 1 | 4 | 11.978 | 6.145 | 10.757 → 5.120 | 39.50 → 5.30 | 31 |
+| 8 MiB | 10 | 1 | 14.575 | 13.516 | 5.751 → 3.725 | 15.21 → 5.20 | 23 |
+| 8 MiB | 10 | 4 | 34.317 | 17.340 | 16.653 → 7.423 | 43.52 → 5.54 | 31 |
+| 8 MiB | 30 | 1 | 35.958 | 29.046 | 5.364 → 3.548 | 15.20 → 5.19 | 27 |
+| 8 MiB | 30 | 4 | 68.668 | 40.569 | 19.610 → 7.513 | 43.53 → 5.50 | 30 |
+
+For the 8 MiB file, the update reduced elapsed time in 173 of 186 pairs. CPU time and median peak RSS per client fell in all 186. The 4 KiB control showed no consistent change, with 101 wins in 186 pairs. The shell can now recognize the pair when the script explicitly names JUtils. It keeps just the requested bytes while preserving both pipeline statuses. For the executable check, JBash reads a 4 KiB header and still checks both slices of a universal build.
+
+The separate seven-round comparison includes GNU coreutils 9.13, uutils 0.13.0 and mawk 1.3.4-20261228. Times below are group medians in milliseconds. Shells with native tools use macOS commands.
+
+| File | Clients | Pipelines each | JBash | Fastest rival | Rival time | macOS Bash | macOS Dash |
+|---|---:|---:|---:|---|---:|---:|---:|
+| 4 KiB | 1 | 1 | 3.703 | Dash + mawk | 6.001 | 12.53 | 7.35 |
+| 4 KiB | 1 | 4 | 3.801 | Dash + mawk | 16.832 | 24.86 | 19.84 |
+| 4 KiB | 10 | 1 | 7.484 | Dash + mawk | 8.673 | 15.85 | 12.94 |
+| 4 KiB | 10 | 4 | 8.986 | Dash + mawk | 24.253 | 37.29 | 30.18 |
+| 4 KiB | 30 | 1 | 19.902 | Dash + mawk | 23.374 | 35.21 | 25.13 |
+| 4 KiB | 30 | 4 | 26.076 | Dash + mawk | 54.390 | 79.18 | 69.22 |
+| 8 MiB | 1 | 1 | 3.848 | Dash + mawk | 5.964 | 134.91 | 133.60 |
+| 8 MiB | 1 | 4 | 6.363 | Dash + mawk | 23.165 | 554.76 | 538.78 |
+| 8 MiB | 10 | 1 | 11.790 | Dash + mawk | 14.161 | 227.37 | 231.92 |
+| 8 MiB | 10 | 4 | 17.725 | Dash + mawk | 46.867 | 858.67 | 877.96 |
+| 8 MiB | 30 | 1 | 36.547 | Dash + mawk | 34.567 | 457.58 | 485.06 |
+| 8 MiB | 30 | 4 | 34.128 | Dash + mawk | 76.527 | 1562.25 | 1565.64 |
+
+JBash had the fastest median in 11 of 12 rows. With a single 8 MiB read and 30 clients, Dash running mawk finished in 34.57 ms and JBash in 36.55 ms. JBash used 3.80 ms of CPU per client against 5.62 ms in that row. The control for 30 clients running four 8 MiB pipelines each took 989.60 ms with `--no-fuse` and 34.13 ms with fusion. All programs produced the same output. Compare programs within a run because the load on this shared Mac varied.
+
+In a follow-up we kept only the two JBash builds and Dash running mawk on 8 MiB at 30 clients. To repeat it, keep `before`, `after` and `mawk` in `names` and restrict the timed loops to this file size and client count. Use 41 rounds and seed 293095. With one pipeline, JBash took 24.96 ms and Dash with mawk took 30.62 ms. JBash finished first between them in 32 of 41 pairs. With four pipelines the times were 37.00 and 71.37 ms, with 41 wins. The single-pipeline ranking changed between runs.
+
 ## First five search hits
 
 The baseline used the installed JBash `a3271f7` built with JUtils `931d639`. Build the new shell with the reader from JUtils `d8d9c93`. The test points both shells at the same JUtils executable from `84981a3`, so changes to standalone CLI speed cannot account for the difference.

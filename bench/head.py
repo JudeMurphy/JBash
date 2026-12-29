@@ -27,6 +27,8 @@ def main():
                          help="run jutils head -n 5 using this trusted executable in each shell")
     command.add_argument("--variable", type=Path,
                          help="store this trusted jutils path in a shell variable and read five lines")
+    command.add_argument("--pipe-cut", type=Path,
+                         help="run jutils tail -5 FILE | jutils cut -c1-20 on four wide lines")
     command.add_argument("--tail-cut", type=Path,
                          help="run jutils batch tail -5 FILE :: cut -c1-20 with this trusted executable")
     command.add_argument("--rg-head", type=Path,
@@ -57,13 +59,25 @@ def main():
     if args.utilities:
         shells["zsh"] = ["/bin/zsh", "-f"]
         del shells["native"]
-    wide = args.wide or args.utilities
+    peers = {}
+    if args.pipe_cut:
+        shells.update(ksh=["/bin/ksh"], zsh=["/bin/zsh", "-f"])
+        for prefix in ("g", "uu-"):
+            if shutil.which(prefix + "tail") and shutil.which(prefix + "cut"):
+                peers[prefix + "cut"] = prefix + "tail -5 {size} | " + prefix + "cut -c1-20"
+        if shutil.which("mawk"):
+            peers["mawk"] = "mawk '{a[NR%5]=substr($0,1,20)} END{for(i=NR>5?NR-4:1;i<=NR;i++) print a[i%5]}' {size}"
+        shells.update((name, ["/bin/dash"]) for name in peers)
+    wide = args.wide or args.utilities or args.pipe_cut
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack, ThreadPoolExecutor(30) as pool:
         env = dict(HOME=tmp, PATH="/usr/bin:/bin", LC_ALL="C", TMPDIR=tmp)
         if args.rg_head:
             Path(tmp, "rg").symlink_to(Path(shutil.which("rg") or "rg").resolve(strict=True))
-        if cli := args.jutils or args.tail_cut or args.variable or args.rg_head:
+        if cli := args.jutils or args.tail_cut or args.variable or args.rg_head or args.pipe_cut:
             Path(tmp, "jutils").symlink_to(cli.resolve(strict=True))
+            for name in peers:
+                for program in ([name] if name == "mawk" else [name, name[:-3] + "tail"]):
+                    Path(tmp, program).symlink_to(Path(shutil.which(program)).absolute())
             env["PATH"] = tmp + ":" + env["PATH"]
         line = b"log entry with enough text for a preview" + b"." * 23 + b"\n"
         assert len(line) == 64
@@ -104,6 +118,10 @@ def main():
                         script += " | cut -c1-20"
             elif args.tail_cut:
                 script = f"jutils batch tail -5 {size} :: cut -c1-20"
+            elif name in peers:
+                script = peers[name].replace("{size}", str(size))
+            elif args.pipe_cut and name in ("before", "after", "native"):
+                script = f"LC_ALL=C jutils tail -5 {size} | LC_ALL=C jutils cut -c1-20"
             elif wide:
                 script = f"tail -5 {size} | cut -c1-20"
             elif args.grep:

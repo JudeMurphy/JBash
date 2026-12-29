@@ -461,15 +461,16 @@ fn read_all<'a>(
             {
                 return None;
             }
+            let source = first.strip_prefix(&["jutils"]).unwrap_or(first);
             let (status, mut bytes, paired) = if let Some(input) = input {
                 let (status, bytes) = from_input(input, first, c)?;
                 (status, bytes, false)
-            } else if matches!(first[0], "head" | "tail")
+            } else if matches!(source, ["head" | "tail", ..])
                 && matches!(second, ["cut", flag] if flag.starts_with("-c1-"))
             {
                 let bytes = jutils_reads::preview(
                     shell.working_dir(),
-                    first,
+                    source,
                     second,
                     shell_c || scoped[1],
                 )?;
@@ -804,7 +805,8 @@ fn compatible_jutils(path: &Path) -> bool {
     else {
         return false;
     };
-    let mut header = [0u8; 32768];
+    // Both packaged slices already have to identify themselves in their first 4 KiB.
+    let mut header = [0u8; 4096];
     let Ok(n) = file.read(&mut header) else {
         return false;
     };

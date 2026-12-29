@@ -564,6 +564,23 @@ async fn wide_tail_preview_keeps_only_the_requested_columns() -> io::Result<()> 
         symlink(exe, bin.join("jutils"))?;
         let batch = "~/.local/bin/jutils batch tail -5 log :: cut -c1-3";
         bounded_peaks(home, batch, expected, false, fill).await?;
+        for tool in ["head", "tail"] {
+            let pipe = format!(
+                r#"u=~/.local/bin/jutils; LC_ALL=C "$u" {tool} -5 log | LC_ALL=C "$u" cut -c1-3"#
+            );
+            bounded_peaks(home, &pipe, expected, false, fill).await?;
+        }
+        fs::write(home.join("log"), "éclair\n家族\na")?;
+        compare(
+            home,
+            r#"export LC_ALL=en_US.UTF-8
+               LC_ALL=C ~/.local/bin/jutils tail -n 3 log | cut -c1-2
+               echo "$? ${PIPESTATUS[*]}"
+               ~/.local/bin/jutils head -3 log | LC_ALL=C ~/.local/bin/jutils cut -c1-2
+               echo "$? ${PIPESTATUS[*]}""#,
+            true,
+        )
+        .await?;
     }
     Ok(())
 }

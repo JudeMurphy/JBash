@@ -24,6 +24,8 @@ jbash -c 'LC_ALL=C jutils batch grep -nF "## " README.md :: head -n 2 ::: wc -l 
 
 `::` filters one result and `:::` starts the next read. With matching [JUtils](https://github.com/JudeMurphy/JUtils) and JBash builds, this batch can run inside the shell with macOS `COMMAND_MODE=unix2003` or unset. If a search misses or a stage needs the full CLI, JBash hands off the whole batch before printing anything.
 
+To see up to 200 bytes from the start of each of the last five lines, run `LC_ALL=C jutils tail -5 log | LC_ALL=C jutils cut -c1-200`. Set the locale on both commands for byte positions. With matching binaries, JBash can keep the pipeline in the shell and still report both entries in `PIPESTATUS`. Use the UTF-8 locale for character positions.
+
 When later steps need the same folder or variables, keep a private [`jbash --session`](docs/session.md) open for one task, project and permission scope. Scripts run in order and keep their shell state. A plan can run up to four independent jobs at once.
 
 With [JCore installed](docs/session.md#in-process-jutils-reads), try these two separate requests from the JBash checkout.
@@ -205,6 +207,10 @@ When every line of a cached 8 MiB log matched `grep -n entry log | head -5 | cut
 Each shell ran the pipeline four times. One preview in one shell went from 7.77 to 4.00 ms. At 30 shells with four previews, `--no-fuse` took 63.62 ms, macOS Bash 83.44 ms and Dash 83.33 ms. There was no consistent gain on 4 KiB inputs or when only the first five lines matched. In the latter case the 30-shell median went from 19.10 to 19.13 ms.
 
 [Run the benchmark](bench/head.py) with `python3 bench/head.py /path/to/old/jbash target/release/jbash --grep dense --seed 529814` and seed `247195`. Use JBash `9f15e60` with JUtils `fad4e47` for the old build. For the sparse control use `--grep sparse --rounds 7 --seed 781556` and `--grep sparse --paired-only --rounds 45 --seed 512834`. Medians across 22 dense and 52 sparse randomized pairs, from launch to last exit, on an Apple M3 Ultra with macOS 27.0.1 in the C locale. Each invocation checks stdout, stderr and exit status.
+
+### Explicit JUtils pipelines
+
+On an 8 MiB file with four long lines, 30 JBash processes each ran `LC_ALL=C jutils tail -5 log | LC_ALL=C jutils cut -c1-20` four times. Median peak memory fell from **43.53 to 5.50 MiB per client**. The group finished in **40.57 ms**, down from 68.67 ms at `1d36747`. CPU time per client fell from 19.61 to 7.51 ms. The 4 KiB control showed no consistent change. [Reproduce the 31 paired rounds and compare other shells](bench/README.md#explicit-jutils-pipelines).
 
 ### Trimming long log lines
 

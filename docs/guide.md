@@ -104,7 +104,9 @@ For `cat file | head -5`, JBash reads at most 64 KiB to decide whether it can ru
 
 For `grep -n entry log | head -5 | cut -c1-20`, the matching JUtils reader checks accumulated output after each block. At 64 KiB of matches JBash starts the original programs, keeping the open input for native grep. Sparse searches still scan to the end and can run entirely in the shell. This threshold counts match output, so a long line can take more than 64 KiB to read.
 
-For long log lines, `LC_ALL=C jbash -c 'tail -5 build.log | cut -c1-200'` takes the first 200 bytes of each selected line. The paired JUtils reader handles both `head` and `tail` followed by `cut -c1-N`. It keeps the requested prefix across blocks, including for `jutils batch tail -5 build.log :: cut -c1-200`. The shell still delegates files over 8 MiB and ambiguous input before writing any bytes. Leave the UTF-8 locale in place when counting characters.
+For long lines, use `u=~/.local/bin/jutils` and `LC_ALL=C "$u" tail -5 build.log | LC_ALL=C "$u" cut -c1-200`. JBash keeps just the selected columns, even when the script names JUtils explicitly. The same rule applies to `head`. A pipeline retains both entries in `PIPESTATUS`. The locale on `cut` determines whether columns count bytes or characters. The shell still delegates files over 8 MiB and ambiguous inputs before writing any bytes.
+
+For one CLI batch use `LC_ALL=C "$u" batch tail -5 build.log :: cut -c1-200`. In an approved JCore or JUtils MCP read send `["preview","tail","5","200","build.log"]`. This returns a byte preview. If the boundary splits a UTF-8 character, decode `out_hex`.
 
 ### Search one file for several terms
 
