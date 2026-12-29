@@ -33,8 +33,10 @@ def main():
                          help="run jutils batch tail -5 FILE :: cut -c1-20 with this trusted executable")
     command.add_argument("--rg-head", type=Path,
                          help="compare JUtils batch rg -n 'entry|warning' FILE :: head -5 with native tools")
-    parser.add_argument("--rg-cut", action="store_true", help="also cut the first 20 bytes after --rg-head")
-    parser.add_argument("--cut-first", action="store_true", help="cut before head in the --rg-cut batch")
+    command.add_argument("--rg-tail", type=Path,
+                         help="keep the last five matching lines in the search comparison")
+    parser.add_argument("--rg-cut", action="store_true", help="also cut the first 20 bytes in a search preview")
+    parser.add_argument("--cut-first", action="store_true", help="cut before head or tail in the --rg-cut batch")
     parser.add_argument("--before-jutils", type=Path, help="pair the old shell with its own JUtils")
     parser.add_argument("--large-mib", type=int, choices=(4, 8), default=8, help="size of the larger input")
     command.add_argument("--wide", action="store_true",
@@ -54,15 +56,17 @@ def main():
               "bash": ["/bin/bash"], "dash": ["/bin/dash"]}
     if args.variable:
         shells.update(ksh=["/bin/ksh"], zsh=["/bin/zsh", "-f"], dash_head=["/bin/dash"])
-    if args.rg_cut and not args.rg_head:
-        parser.error("--rg-cut requires --rg-head")
+    search = args.rg_head or args.rg_tail
+    if args.rg_cut and not search:
+        parser.error("--rg-cut requires --rg-head or --rg-tail")
     if args.cut_first and not args.rg_cut:
         parser.error("--cut-first requires --rg-cut")
-    if args.before_jutils and not args.rg_head:
-        parser.error("--before-jutils requires --rg-head")
-    if args.rg_head:
-        shells.update(zsh=["/bin/zsh", "-f"], ksh=["/bin/ksh"], rg=["/bin/dash"],
-                      rg_max=["/bin/dash"], grep_max=["/bin/dash"])
+    if args.before_jutils and not search:
+        parser.error("--before-jutils requires --rg-head or --rg-tail")
+    if search:
+        shells.update(zsh=["/bin/zsh", "-f"], ksh=["/bin/ksh"], rg=["/bin/dash"])
+        if args.rg_head:
+            shells.update(rg_max=["/bin/dash"], grep_max=["/bin/dash"])
     if args.utilities:
         shells["zsh"] = ["/bin/zsh", "-f"]
         del shells["native"]
@@ -78,14 +82,19 @@ def main():
     wide = args.wide or args.utilities or args.pipe_cut
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack, ThreadPoolExecutor(30) as pool:
         env = dict(HOME=tmp, PATH="/usr/bin:/bin", LC_ALL="C", TMPDIR=tmp)
-        if args.rg_head:
+        if search:
             Path(tmp, "rg").symlink_to(Path(shutil.which("rg") or "rg").resolve(strict=True))
-            if args.rg_cut:
+            if args.rg_tail:
+                for tail in ("gtail", "uu-tail"):
+                    if path := shutil.which(tail):
+                        Path(tmp, tail).symlink_to(Path(path).absolute())
+                        shells["rg_" + tail] = ["/bin/dash"]
+            if args.rg_cut or args.rg_tail:
                 shells["awk"] = ["/bin/dash"]
                 if mawk := shutil.which("mawk"):
                     Path(tmp, "mawk").symlink_to(Path(mawk).absolute())
                     shells["mawk"] = ["/bin/dash"]
-        if cli := args.jutils or args.tail_cut or args.variable or args.rg_head or args.pipe_cut:
+        if cli := args.jutils or args.tail_cut or args.variable or search or args.pipe_cut:
             Path(tmp, "jutils").symlink_to(cli.resolve(strict=True))
             for name in peers:
                 for program in ([name] if name == "mawk" else [name, name[:-3] + "tail"]):
@@ -93,7 +102,7 @@ def main():
             env["PATH"] = tmp + ":" + env["PATH"]
         old_env = env
         if args.before_jutils:
-            for dirname, tool in [("before", args.before_jutils), ("after", args.rg_head)]:
+            for dirname, tool in [("before", args.before_jutils), ("after", search)]:
                 directory = Path(tmp, dirname)
                 directory.mkdir()
                 (directory / "jutils").symlink_to(tool.resolve(strict=True))
@@ -113,10 +122,6 @@ def main():
         if args.grep:
             expected = b"".join(str(n).encode() + b":" + line[:18] + b"\n" for n in range(1, 6))
 
-        if args.rg_head:
-            row = line[:18] + b"\n" if args.rg_cut else line
-            expected = b"".join(str(n).encode() + b":" + row for n in range(1, 6))
-
         # Changing cwd once keeps a per-client Python fork out of the timed interval.
         stack.callback(os.chdir, os.getcwd())
         os.chdir(tmp)
@@ -124,20 +129,32 @@ def main():
         def measure(name, size, repeats, ready):
             shell = shells[name]
             script = f"jutils head -n 5 {size}" if args.jutils else f"cat {size} | head -5"
-            if args.rg_head:
+            if search:
+                end = "tail -5" if args.rg_tail else "head -5"
                 if name in ("before", "after", "native"):
                     script = f"jutils batch rg -n 'entry|warning' {size}"
                     cut = " :: cut -c1-20" if args.rg_cut else ""
-                    head = " :: head -5"
-                    script += cut + head if args.cut_first else head + cut
+                    end = " :: " + end
+                    script += cut + end if args.cut_first else end + cut
                 elif name in ("awk", "mawk"):
-                    script = name + """ '/entry|warning/{print substr(NR ":" $0,1,20); if (++n == 5) exit}' """ + str(size)
+                    if args.rg_tail:
+                        value = 'r[k] ":" a[k]'
+                        if args.rg_cut:
+                            value = f"substr({value},1,20)"
+                        program = ('/entry|warning/{r[j+0]=NR;a[j+0]=$0;if(++j==5){j=0;full=1}} '
+                                   'END{n=full?5:j;for(i=0;i<n;i++){k=full?(i+j)%5:i;print ' + value + '}}')
+                    else:
+                        value = 'substr(NR ":" $0,1,20)' if args.rg_cut else 'NR ":" $0'
+                        program = "/entry|warning/{print " + value + "; if (++n == 5) exit}"
+                    script = f"{name} '{program}' {size}"
                 else:
                     source = "rg -n" if name.startswith("rg") else "grep -En"
+                    if name in ("rg_gtail", "rg_uu-tail"):
+                        end = name[3:] + " -5"
                     if name.endswith("_max"):
                         script = f"{source} -m 5 'entry|warning' {size}"
                     else:
-                        script = f"{source} 'entry|warning' {size} | head -5"
+                        script = f"{source} 'entry|warning' {size} | {end}"
                     if args.rg_cut:
                         script += " | cut -c1-20"
             elif args.tail_cut:
@@ -179,6 +196,10 @@ def main():
 
         names = ["before", "after"] if args.small_control or args.paired_only else list(shells)
         for size in sizes:
+            if search:
+                first = size // len(line) - 4 if args.rg_tail else 1
+                hits = (f"{n}:".encode() + line for n in range(first, first + 5))
+                expected = b"".join(row[:20] + b"\n" if args.rg_cut else row for row in hits)
             for clients in (1, 10, 30):
                 for repeats in (1, 4):
                     if args.small_control and (size, clients, repeats) != (4096, 30, 4):

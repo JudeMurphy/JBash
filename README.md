@@ -176,6 +176,12 @@ Run `LC_ALL=C jutils batch rg -n 'entry|warning' log :: head -5` for the first f
 
 With 30 fresh shells each running four searches on a cached 4 KiB file, median time fell from 46.887 to **12.106 ms**. Dash with macOS `grep -En -m 5` took 28.503 ms. On an 8 MiB file JBash took **18.399 ms**, down from 52.637 ms. For one shell doing one search of that larger file, Dash and grep finished sooner at 2.291 ms versus 2.488 ms for JBash. [Reproduce the 21 shuffled rounds](bench/README.md#first-five-search-hits).
 
+### Last five search hits
+
+Run `LC_ALL=C jutils batch rg -n 'entry|warning' log :: cut -c1-20 :: tail -5`. A matching JBash and JUtils can do this in the shell. They keep the last five matches in file order, check the whole file and return a nonzero status on a miss.
+
+With 30 fresh shells running four searches each on a warm 4 MiB log, the group finished in **15.37 ms**, down from 60.50 ms. The new pair with `--no-fuse` took 36.12 ms. Dash with mawk took 70.72 ms. On a 4 KiB log the same workload took 15.91 ms, down from 49.98 ms. For just one 4 KiB search per shell, Dash with awk was faster at 11.71 ms versus 12.38 ms. [Reproduce the 13 shuffled rounds](bench/README.md#last-five-search-hits).
+
 ### Clip each hit before selecting five
 
 Run `LC_ALL=C jutils batch rg -n 'entry|warning' log :: cut -c1-20 :: head -5`. With a matching JUtils, JBash keeps just the requested prefixes in the shell. The command now returns success for five real matches in an 8 MiB log where the previous build printed them and reported a miss.

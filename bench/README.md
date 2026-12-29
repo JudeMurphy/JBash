@@ -81,6 +81,38 @@ JBash had the fastest median in 11 of 12 rows. With a single 8 MiB read and 30 c
 
 In a follow-up we kept only the two JBash builds and Dash running mawk on 8 MiB at 30 clients. To repeat it, keep `before`, `after` and `mawk` in `names` and restrict the timed loops to this file size and client count. Use 41 rounds and seed 293095. With one pipeline, JBash took 24.96 ms and Dash with mawk took 30.62 ms. JBash finished first between them in 32 of 41 pairs. With four pipelines the times were 37.00 and 71.37 ms, with 41 wins. The single-pipeline ranking changed between runs.
 
+## Last five search hits
+
+Build with a sibling JUtils checkout and keep the native JBash `748ffd8` and JUtils `6e3ce3a` executables together in `$OLD`. The comparison used an Apple M3 Ultra with macOS 27.0.1, a warm cache and `LC_ALL=C`. Put ripgrep 16, mawk 1.3.4 (20261228), `gtail` from GNU coreutils 9.13 and `uu-tail` from uutils 0.13.0 on PATH to include them.
+
+```sh
+python3 -I bench/head.py "$OLD/jbash" target/release/jbash --before-jutils "$OLD/jutils" --rg-tail ../JUtils/target/release/jutils --large-mib 4 --rg-cut --cut-first --seed 296068 --rounds 13
+python3 -I bench/head.py "$OLD/jbash" target/release/jbash --before-jutils "$OLD/jutils" --rg-tail ../JUtils/target/release/jutils --large-mib 4 --rg-cut --cut-first --paired-only --seed 296041 --rounds 25
+```
+
+Each fresh shell runs one or four searches on a file of 64-byte lines containing `entry`. Each result has the last five numbered hits of `entry|warning`, limited to 20 bytes per line including the number and colon. The JBash pairs use `jutils batch` with cut before tail. Native pipelines place tail first and cut only five hits. `--no-fuse` runs the new executable as a child. The ripgrep pipelines try macOS, GNU and uutils tail. The awk commands keep a five-row buffer and format only the last five hits. Every shell must exit successfully with exact stdout and no stderr.
+
+Group medians in milliseconds across 13 shuffled rounds. The other shell column shows the lowest median among the external commands tested for that row.
+
+| File | Shells | Searches each | Before | After | New with --no-fuse | Fastest other shell | Other ms |
+|---|---:|---:|---:|---:|---:|---|---:|
+| 4 KiB | 1 | 1 | 5.314 | 2.835 | 5.067 | Dash + awk | 3.435 |
+| 4 KiB | 1 | 4 | 13.020 | 3.134 | 12.372 | Dash + awk | 12.439 |
+| 4 KiB | 10 | 1 | 7.889 | 5.412 | 7.830 | Dash + awk | 5.573 |
+| 4 KiB | 10 | 4 | 16.454 | 6.141 | 15.005 | Dash + awk | 15.760 |
+| 4 KiB | 30 | 1 | 18.940 | 12.382 | 17.347 | Dash + awk | 11.707 |
+| 4 KiB | 30 | 4 | 49.977 | 15.905 | 39.073 | Dash + awk | 35.816 |
+| 4 MiB | 1 | 1 | 10.473 | 3.392 | 5.719 | Dash + mawk | 11.132 |
+| 4 MiB | 1 | 4 | 32.946 | 4.762 | 14.751 | Dash + mawk | 43.464 |
+| 4 MiB | 10 | 1 | 13.727 | 5.642 | 8.181 | Dash + mawk | 13.185 |
+| 4 MiB | 10 | 4 | 39.722 | 7.748 | 17.351 | Dash + mawk | 46.800 |
+| 4 MiB | 30 | 1 | 24.772 | 11.753 | 16.457 | Dash + mawk | 23.913 |
+| 4 MiB | 30 | 4 | 60.503 | 15.368 | 36.124 | Dash + mawk | 70.717 |
+
+The new pair beat the earlier pair in 155 of 156 trials. Dash with awk had the lower median for 30 shells running one 4 KiB search each. With 30 shells and four 4 MiB searches each, median CPU time per shell fell from 39.69 to 5.74 ms. Median peak RSS per shell fell from 19.53 to 5.41 MiB. These figures come from `wait4` for each shell, so RSS does not sum a pipeline’s processes.
+
+The second command ran only the two JBash pairs with another seed. The new pair won 300 of 300 trials. The group of 30 shells running four searches each on the 4 MiB file went from 78.42 to 18.40 ms in this repeat. Concurrent load varied between runs.
+
 ## Clip numbered matches before head
 
 Use JBash `ddc35b4` built beside JUtils `081c3e6` for the baseline. Put the matching native executables in `$OLD`. Build each checkout under test with `cargo build --release --locked` with JUtils first. Both shells run the same command with their respective JUtils.
