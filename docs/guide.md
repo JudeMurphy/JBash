@@ -108,6 +108,8 @@ For long lines, use `u=~/.local/bin/jutils` and `LC_ALL=C "$u" tail -5 build.log
 
 For one CLI batch use `LC_ALL=C "$u" batch tail -5 build.log :: cut -c1-200`. In an approved JCore or JUtils MCP read send `["preview","tail","5","200","build.log"]`. This returns a byte preview. If the boundary splits a UTF-8 character, decode `out_hex`.
 
+To cap every match, use `LC_ALL=C "$u" batch rg -n 'error|warning' build.log :: cut -c1-200`. For five hits add `:: head -5` before or after the cut. The byte limit includes the number and colon. In a UTF-8 locale, CLI `cut -c` counts characters. The equivalent bounded JCore or MCP read is `["preview","rg","200","-n","-m","5","error|warning","log"]` with the file name changed to `build.log`. Check for status 1 on a miss. The CLI delegates misses or ambiguous input before output.
+
 ### Search one file for several terms
 
 Load a small text file once and check each literal with `case`. Run this from the JBash checkout.

@@ -34,6 +34,9 @@ def main():
     command.add_argument("--rg-head", type=Path,
                          help="compare JUtils batch rg -n 'entry|warning' FILE :: head -5 with native tools")
     parser.add_argument("--rg-cut", action="store_true", help="also cut the first 20 bytes after --rg-head")
+    parser.add_argument("--cut-first", action="store_true", help="cut before head in the --rg-cut batch")
+    parser.add_argument("--before-jutils", type=Path, help="pair the old shell with its own JUtils")
+    parser.add_argument("--large-mib", type=int, choices=(4, 8), default=8, help="size of the larger input")
     command.add_argument("--wide", action="store_true",
                          help="tail -5 FILE | cut -c1-20 on four wide lines")
     command.add_argument("--utilities", action="store_true",
@@ -53,6 +56,10 @@ def main():
         shells.update(ksh=["/bin/ksh"], zsh=["/bin/zsh", "-f"], dash_head=["/bin/dash"])
     if args.rg_cut and not args.rg_head:
         parser.error("--rg-cut requires --rg-head")
+    if args.cut_first and not args.rg_cut:
+        parser.error("--cut-first requires --rg-cut")
+    if args.before_jutils and not args.rg_head:
+        parser.error("--before-jutils requires --rg-head")
     if args.rg_head:
         shells.update(zsh=["/bin/zsh", "-f"], ksh=["/bin/ksh"], rg=["/bin/dash"],
                       rg_max=["/bin/dash"], grep_max=["/bin/dash"])
@@ -73,15 +80,29 @@ def main():
         env = dict(HOME=tmp, PATH="/usr/bin:/bin", LC_ALL="C", TMPDIR=tmp)
         if args.rg_head:
             Path(tmp, "rg").symlink_to(Path(shutil.which("rg") or "rg").resolve(strict=True))
+            if args.rg_cut:
+                shells["awk"] = ["/bin/dash"]
+                if mawk := shutil.which("mawk"):
+                    Path(tmp, "mawk").symlink_to(Path(mawk).absolute())
+                    shells["mawk"] = ["/bin/dash"]
         if cli := args.jutils or args.tail_cut or args.variable or args.rg_head or args.pipe_cut:
             Path(tmp, "jutils").symlink_to(cli.resolve(strict=True))
             for name in peers:
                 for program in ([name] if name == "mawk" else [name, name[:-3] + "tail"]):
                     Path(tmp, program).symlink_to(Path(shutil.which(program)).absolute())
             env["PATH"] = tmp + ":" + env["PATH"]
+        old_env = env
+        if args.before_jutils:
+            for dirname, tool in [("before", args.before_jutils), ("after", args.rg_head)]:
+                directory = Path(tmp, dirname)
+                directory.mkdir()
+                (directory / "jutils").symlink_to(tool.resolve(strict=True))
+            old_env = dict(env, PATH=str(Path(tmp, "before")) + ":" + env["PATH"])
+            env = dict(env, PATH=str(Path(tmp, "after")) + ":" + env["PATH"])
         line = b"log entry with enough text for a preview" + b"." * 23 + b"\n"
         assert len(line) == 64
-        for size in (4096, 8 << 20):
+        sizes = (4096, args.large_mib << 20)
+        for size in sizes:
             rest = line.replace(b"entry", b"other") if args.grep == "sparse" else line
             if wide:
                 payload = (line[:-1].ljust(size // 4 - 1, b".") + b"\n") * 4
@@ -105,9 +126,12 @@ def main():
             script = f"jutils head -n 5 {size}" if args.jutils else f"cat {size} | head -5"
             if args.rg_head:
                 if name in ("before", "after", "native"):
-                    script = f"jutils batch rg -n 'entry|warning' {size} :: head -5"
-                    if args.rg_cut:
-                        script += " :: cut -c1-20"
+                    script = f"jutils batch rg -n 'entry|warning' {size}"
+                    cut = " :: cut -c1-20" if args.rg_cut else ""
+                    head = " :: head -5"
+                    script += cut + head if args.cut_first else head + cut
+                elif name in ("awk", "mawk"):
+                    script = name + """ '/entry|warning/{print substr(NR ":" $0,1,20); if (++n == 5) exit}' """ + str(size)
                 else:
                     source = "rg -n" if name.startswith("rg") else "grep -En"
                     if name.endswith("_max"):
@@ -142,16 +166,19 @@ def main():
                 ready.wait(timeout=30)
                 start = time.perf_counter_ns()
                 # Match a terminal launch. Python ignores SIGPIPE, changing grep's status and stderr.
-                pid = os.posix_spawn(cmd[0], cmd, env, file_actions=files, setsigdef=(signal.SIGPIPE,))
+                pid = os.posix_spawn(cmd[0], cmd, old_env if name == "before" else env,
+                                     file_actions=files, setsigdef=(signal.SIGPIPE,))
                 _, status, usage = os.wait4(pid, 0)
                 end = time.perf_counter_ns()
                 out.seek(0)
                 if status or err.tell() or out.read() != expected * repeats:
-                    raise RuntimeError(f"wrong result for {cmd}")
+                    err.seek(0)
+                    raise RuntimeError(f"wrong result for {cmd}, exit {os.waitstatus_to_exitcode(status)}, "
+                                       f"stderr {err.read(200)!r}")
                 return start, end, usage
 
         names = ["before", "after"] if args.small_control or args.paired_only else list(shells)
-        for size in (4096, 8 << 20):
+        for size in sizes:
             for clients in (1, 10, 30):
                 for repeats in (1, 4):
                     if args.small_control and (size, clients, repeats) != (4096, 30, 4):

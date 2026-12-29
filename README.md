@@ -176,6 +176,12 @@ Run `LC_ALL=C jutils batch rg -n 'entry|warning' log :: head -5` for the first f
 
 With 30 fresh shells each running four searches on a cached 4 KiB file, median time fell from 46.887 to **12.106 ms**. Dash with macOS `grep -En -m 5` took 28.503 ms. On an 8 MiB file JBash took **18.399 ms**, down from 52.637 ms. For one shell doing one search of that larger file, Dash and grep finished sooner at 2.291 ms versus 2.488 ms for JBash. [Reproduce the 21 shuffled rounds](bench/README.md#first-five-search-hits).
 
+### Clip each hit before selecting five
+
+Run `LC_ALL=C jutils batch rg -n 'entry|warning' log :: cut -c1-20 :: head -5`. With a matching JUtils, JBash keeps just the requested prefixes in the shell. The command now returns success for five real matches in an 8 MiB log where the previous build printed them and reported a miss.
+
+With four searches per shell on a cached **4 MiB** log, median time fell from 29.98 to **3.74 ms** for one shell and from 61.27 to **15.15 ms** for 30. Dash with macOS awk took 10.38 and 29.36 ms. For a single search by one shell, awk finished in 2.48 ms and JBash in 2.59 ms. [Reproduce the 11 shuffled rounds](bench/README.md#clip-numbered-matches-before-head).
+
 ### Reusing a JUtils path
 
 Scripts can set `u=~/.local/bin/jutils` and run `LC_ALL=C "$u" head -n 5 log` without launching another program for each supported read. JBash checks the executable each time.

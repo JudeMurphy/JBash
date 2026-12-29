@@ -240,6 +240,7 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
         assert!(!forked(home, preview, true).await?);
         let hits = r#"u=~/.local/bin/jutils
             LC_ALL=C "$u" batch rg -n 'fn|abc' src/a.rs :: head -2 ::: rg -nF fn src/a.rs :: head -n 3 :: cut -c1-4
+            LC_ALL=C "$u" batch rg -nF fn src/a.rs :: cut -c1-4 ::: rg -n 'fn|abc' src/a.rs :: cut -c1-3 :: head -1
             echo "$? ${PIPESTATUS[*]} $_""#;
         compare(home, hits, true).await?;
         assert!(forked(home, hits, false).await?);
@@ -248,6 +249,7 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
             "LC_ALL=C ~/.local/bin/jutils batch rg -n miss src/a.rs :: head -5 ::: head -1 src/a.rs",
             "LC_ALL=C ~/.local/bin/jutils batch rg -n fn src//a.rs :: head -1",
             "export RIPGREP_CONFIG_PATH=custom; ~/.local/bin/jutils batch rg -n fn src/a.rs :: head -1",
+            "LC_ALL=C ~/.local/bin/jutils batch rg -n miss src/a.rs :: cut -c1-3 :: head -1",
         ] {
             compare(home, code, true).await?;
         }
