@@ -195,7 +195,10 @@ pub(crate) async fn run(
         }
     }
     if let Some((name, arg)) = results.completed {
-        let _ = shell.resolve_external_command(name);
+        // Only a bare command name belongs in the PATH cache.
+        if name == commands[0].1 {
+            let _ = shell.resolve_external_command(name);
+        }
         shell.update_last_arg_variable(Some(arg));
     }
     Some(results.statuses)
@@ -571,6 +574,22 @@ fn stage<'a>(
         return None;
     };
     let name = cmd.word_or_name.as_ref()?.value.as_str();
+    // Only $var or "$var" holding an absolute JUtils path. The literal path
+    // check below also rules out whitespace and glob patterns before fusion.
+    let name = if name.starts_with(['$', '"']) {
+        let quoted = name.strip_prefix('"').and_then(|s| s.strip_suffix('"'));
+        let var = quoted.unwrap_or(name).strip_prefix('$')?;
+        let path = expansion::string_parameter(shell, var)?;
+        if !path.starts_with('/')
+            || !path.ends_with("/jutils")
+            || (quoted.is_none() && shell.ifs() != " \t\n")
+        {
+            return None;
+        }
+        path
+    } else {
+        name
+    };
     let (tool, expected) = match name {
         "find" | "/usr/bin/find" => ("find", "/usr/bin/find"),
         "sort" | "/usr/bin/sort" => ("sort", "/usr/bin/sort"),

@@ -33,5 +33,46 @@ fn phone_tables_compare_every_rival() {
         }
         rows += 1;
     }
-    assert_eq!(rows, 5 * 9 + 9 + 9 + 8);
+    assert_eq!(rows, 5 * 9);
+    // The language table now puts all three script medians on one row per shell.
+    let data: serde_json::Value =
+        serde_json::from_str(include_str!("../bench/language-results.json")).unwrap();
+    let (_, table) = include_str!("../README.md")
+        .split_once("|Shell|20,000 loop rounds|5,000 function calls|Read 5,000 lines|\n")
+        .unwrap();
+    let mut lines = table.lines().skip(1);
+    for (label, key) in [
+        ("JBash", "JBash"),
+        ("macOS Ksh", "ksh"),
+        ("Ksh 93u+m 1.0.10", "extra-ksh"),
+        ("Nushell", "nu"),
+        ("Dash 0.5.13.6", "extra-dash"),
+        ("macOS Dash", "dash"),
+        ("macOS Zsh", "zsh"),
+        ("Zsh 5.9.3", "extra-zsh"),
+        ("macOS Bash", "bash"),
+        ("Bash 5.3.20", "bash5"),
+        ("Brush", "brush"),
+        ("Fish", "fish"),
+    ] {
+        let line = lines.next().unwrap();
+        let mut cells = line
+            .trim_matches('|')
+            .split('|')
+            .map(|s| s.trim_matches('*'));
+        assert_eq!(cells.next(), Some(label));
+        for task in ["loop", "calls", "lines"] {
+            let rounds = data["tasks"][task]["rounds_us"].as_array().unwrap();
+            assert_eq!(rounds.len(), 31);
+            let mut times: Vec<_> = rounds.iter().map(|r| r[key][0].as_u64().unwrap()).collect();
+            times.sort_unstable();
+            let ms: f64 = cells.next().unwrap().parse().expect(line);
+            assert!(
+                (ms * 1000.0 - times[15] as f64).abs() <= 5.0,
+                "{label} {task}"
+            );
+        }
+        assert!(cells.next().is_none());
+    }
+    assert_eq!(lines.next(), Some(""));
 }

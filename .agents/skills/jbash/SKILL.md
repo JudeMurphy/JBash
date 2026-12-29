@@ -11,9 +11,11 @@ For installation, migration or missing fast paths, follow the [shared setup guid
 
 ## Select the runner
 
-Use JBash for shell behavior or approved job plans. Prefer direct execution for a single executable when the project allows it. Use JTerm for streamed background jobs or a requested visible terminal.
+Use JBash for shell behavior or approved job plans. For an existing script with a simple external `coproc`, keep its pipe handling and collect the job status with `wait`. Prefer direct execution for a single executable when the project allows it. Use JTerm for streamed background jobs or a requested visible terminal.
 
 Reuse the approved JUtils MCP connection for file reads. Send independent reads together with `jutils_read`, related symbols with `jutils_understand` and `{"root":"src","query":["run","serve"]}`, and project literals with `jutils_search_many`. Check `isError` and every result. Request fresh reads after edits. MCP access grants no shell permissions.
+
+In an existing shell script, keep `u=~/.local/bin/jutils` and use `LC_ALL=C "$u" head -n 5 FILE`. JBash checks the executable on each read and can run compatible reads inside the shell. Keep MCP requests as argument lists such as `["head","-n","5","FILE"]`. Shell variables belong in the script.
 
 Without MCP, group known short reads in a single shell call such as `jbash -c 'LC_ALL=C jutils batch head -n 5 README.md ::: wc -l README.md'`. Use a private `--session` for dependent shell steps that need state when the host supports it. JCore automatically groups up to four compatible queued single reads within that session. Use `understand` for definitions, callers, tests and nearby code in `snippets`. Keep unrelated tasks isolated. Never combine reads across writes or approval boundaries.
 

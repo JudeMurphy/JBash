@@ -89,7 +89,7 @@ pub(crate) fn forget() {
 }
 
 /// Whoever interrupts the shell doesn't mean its background jobs.
-pub(crate) fn ignore_interrupts() -> Result<(), error::Error> {
+pub(crate) fn ignore_interrupts() -> nix::Result<()> {
     let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
     for sig in [Signal::SIGINT, Signal::SIGQUIT] {
         // SAFETY: this only makes the kernel ignore the signal.

@@ -24,6 +24,8 @@ def main():
                          help="grep -n entry | head -5 | cut -c1-20, with all lines or only the first five matching")
     command.add_argument("--jutils", type=Path,
                          help="run jutils head -n 5 using this trusted executable in each shell")
+    command.add_argument("--variable", type=Path,
+                         help="store this trusted jutils path in a shell variable and read five lines")
     command.add_argument("--tail-cut", type=Path,
                          help="run jutils batch tail -5 FILE :: cut -c1-20 with this trusted executable")
     command.add_argument("--wide", action="store_true",
@@ -41,13 +43,15 @@ def main():
     shells = {"before": [args.before.resolve()], "after": [args.after.resolve()],
               "native": [args.after.resolve(), "--no-fuse"],
               "bash": ["/bin/bash"], "dash": ["/bin/dash"]}
+    if args.variable:
+        shells.update(ksh=["/bin/ksh"], zsh=["/bin/zsh", "-f"], dash_head=["/bin/dash"])
     if args.utilities:
         shells["zsh"] = ["/bin/zsh", "-f"]
         del shells["native"]
     wide = args.wide or args.utilities
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack, ThreadPoolExecutor(30) as pool:
         env = dict(HOME=tmp, PATH="/usr/bin:/bin", LC_ALL="C", TMPDIR=tmp)
-        if cli := args.jutils or args.tail_cut:
+        if cli := args.jutils or args.tail_cut or args.variable:
             Path(tmp, "jutils").symlink_to(cli.resolve(strict=True))
             env["PATH"] = tmp + ":" + env["PATH"]
         line = b"log entry with enough text for a preview" + b"." * 23 + b"\n"
@@ -67,7 +71,8 @@ def main():
         stack.callback(os.chdir, os.getcwd())
         os.chdir(tmp)
 
-        def measure(shell, size, repeats, ready):
+        def measure(name, size, repeats, ready):
+            shell = shells[name]
             script = f"jutils head -n 5 {size}" if args.jutils else f"cat {size} | head -5"
             if args.tail_cut:
                 script = f"jutils batch tail -5 {size} :: cut -c1-20"
@@ -75,7 +80,13 @@ def main():
                 script = f"tail -5 {size} | cut -c1-20"
             elif args.grep:
                 script = f"grep -n entry {size} | head -5 | cut -c1-20"
-            if args.utilities and shell in (shells["before"], shells["after"]):
+            if args.variable:
+                script = f'LC_ALL=C "$u" head -n 5 {size}'
+                init = 'u="$HOME/jutils"; '
+                if name == "dash_head":
+                    script, init = f"/usr/bin/head -n 5 {size}", ""
+                cmd = [*shell, "-c", init + "; ".join([script] * repeats)]
+            elif args.utilities and shell in (shells["before"], shells["after"]):
                 stage = ["tail", "-5", str(size), "::", "cut", "-c1-20"]
                 cmd = [*shell, "batch", *((stage + [":::"]) * repeats)[:-1]]
             else:
@@ -102,7 +113,7 @@ def main():
                     for trial in range(args.rounds):
                         for name in rng.sample(names, len(names)):
                             ready = Barrier(clients)
-                            jobs = [pool.submit(measure, shells[name], size, repeats, ready)
+                            jobs = [pool.submit(measure, name, size, repeats, ready)
                                     for _ in range(clients)]
                             start, end, usage = zip(*(job.result() for job in jobs))
                             print(json.dumps(dict(

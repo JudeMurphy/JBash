@@ -38,6 +38,8 @@ pub struct ExecutionParameters {
     open_files: openfiles::OpenFiles,
     #[cfg(target_os = "macos")]
     pub(crate) grep_from_stdin: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) coprocess: bool,
     /// Policy for how to manage spawned external processes.
     pub process_group_policy: ProcessGroupPolicy,
     /// Whether `errexit` (exit on error) behavior should be
@@ -566,7 +568,17 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
     };
     let mut child_params = params.clone();
     child_params.set_fd(OpenFiles::STDIN_FD, openfiles::null()?);
-    let started = spawn_pipeline_processes(pipeline, &mut sub, &child_params).await;
+    start_program(pipeline, list.to_string(), shell, &mut sub, &child_params).await
+}
+
+async fn start_program<'a, SE: extensions::ShellExtensions>(
+    pipeline: &ast::Pipeline,
+    title: String,
+    shell: &'a mut Shell<SE>,
+    sub: &mut Shell<SE>,
+    child_params: &ExecutionParameters,
+) -> Result<&'a jobs::Job, error::Error> {
+    let started = spawn_pipeline_processes(pipeline, sub, child_params).await;
     let task = match started.map(|stages| stages.into_iter().next()) {
         Ok(Some(ExecutionSpawnResult::StartedProcess(child))) => {
             jobs::JobTask::External(child.reaped_by(shell.task_spawner()))
@@ -574,9 +586,9 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
         Ok(Some(ExecutionSpawnResult::StartedTask(task))) => jobs::JobTask::Internal(task),
         Ok(Some(ExecutionSpawnResult::Completed(result))) => ended_task(result),
         Ok(None) => return Err(error::ErrorKind::ChildCreationFailure.into()),
-        Err(err) => ended_task(sub.end_subshell(Err(err), || child_params.try_stderr(&sub))),
+        Err(err) => ended_task(sub.end_subshell(Err(err), || child_params.try_stderr(sub))),
     };
-    let job = jobs::Job::new([task], list.to_string(), jobs::JobState::Running);
+    let job = jobs::Job::new([task], title, jobs::JobState::Running);
     Ok(shell
         .jobs_mut()
         .add_as_current(job.or_pid(background::number)))
@@ -1537,8 +1549,40 @@ impl Execute for ast::CoprocessCommand {
             additional: vec![],
         };
         let title = format!("coproc {name}");
-        let pid =
-            spawn_async_ao_list_in_task(list, title, shell, child_params).representative_pid();
+        // Publishing a forked shell's PID before it execs can lose an immediate
+        // kill on Darwin. Start a plain external program with its pipes in place.
+        #[cfg(target_os = "macos")]
+        let direct = if !shell.options().enable_job_control
+            && !shell.options().interactive
+            && let [ast::Command::Simple(cmd)] = list.first.seq.as_slice()
+            && cmd.prefix.is_none()
+            && let Some(word) = &cmd.word_or_name
+            && crate::literal::literal(word.value.as_bytes())
+            && cmd.suffix.iter().flat_map(|s| &s.0).all(|item| {
+                matches!(item, CommandPrefixOrSuffixItem::Word(w) if crate::literal::literal(w.value.as_bytes()))
+            })
+        {
+            let mut sub = shell.clone();
+            sub.options_mut().interactive = false;
+            sub.options_mut().fuse_pipelines = false;
+            if let Some(pipeline) = background_program(&list, &mut sub, &child_params).await
+                && sub.resolve_external_command(&word.value).is_some()
+            {
+                child_params.coprocess = true;
+                Some(start_program(pipeline, title.clone(), shell, &mut sub, &child_params).await?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "macos"))]
+        let direct: Option<&jobs::Job> = None;
+        let job = match direct {
+            Some(job) => job,
+            None => spawn_async_ao_list_in_task(list, title, shell, child_params),
+        };
+        let pid = job.representative_pid();
         shell.jobs_mut().last_background_pid = pid;
 
         // Allocate new fds in the (parent) shell for the read end of the coprocess's stdout

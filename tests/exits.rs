@@ -417,7 +417,9 @@ async fn coprocesses_are_jobs() -> io::Result<()> {
     let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
     let checks = [
         ("coproc cat; kill $COPROC_PID; wait $COPROC_PID; echo $?", "143\n"),
+        // The first kill must reach the program even when it has only just started.
         ("coproc cat; kill -0 $! && [ $! = $COPROC_PID ]; echo $?; kill -9 %1; wait %1; echo $?", "0\n137\n"),
+        ("coproc cat; kill -INT %1; kill -QUIT %1; echo ok >&${COPROC[1]}; read -r -u ${COPROC[0]} x; echo $x; kill -9 %1; wait %1; echo $?", "ok\n137\n"),
         ("coproc cat; echo hi >&${COPROC[1]}; read -r -u ${COPROC[0]} x; echo $x; eval \"exec ${COPROC[1]}>&-\"; wait; echo end", "hi\nend\n"),
         ("coproc X { trap 'exit 7' TERM; echo up; while :; do sleep 0.05; done; }; read -r -u ${X[0]} x; kill $X_PID; wait $X_PID; echo $? $x", "7 up\n"),
         ("coproc cat; echo last", "last\n"),

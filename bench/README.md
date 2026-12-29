@@ -30,6 +30,18 @@ work=$(mktemp -d) && cd "$work" &&
 
 The [older archive](shell-language.json) has eight workloads in milliseconds, including the source scripts used for this comparison. The new runner also covers Fish and the Nushell line loop. Nushell iterates over `open --raw lines | lines`. The POSIX-style shells use `while read -r`. This compares completed scripts, including the input method of each shell.
 
+## JUtils path in a variable
+
+Build JBash at `5a1e215` and at the revision under test with the same sibling JUtils `931d639`. Put both native executables in one directory and pass their paths in that order.
+
+```sh
+python3 -I bench/head.py /path/to/before /path/to/after --variable "$HOME/.local/bin/jutils" --rounds 21 --seed 291769
+```
+
+Each fresh shell sets `u="$HOME/jutils"` in a temporary home with a link to the supplied executable. It runs `LC_ALL=C "$u" head -n 5 FILE` once or four times on a cached 4 KiB or 8 MiB file. Each line has 64 bytes. The runner checks all output bytes, empty stderr and successful exit. For an alternative using only macOS tools, `dash_head` runs `/usr/bin/head` under Dash without setting a variable. The `native` row is the candidate with `--no-fuse`.
+
+For each size, client count and repetition count, take the median of `wall_ms` per shell across the shuffled rounds. Group time runs from the first launch to the last exit. CPU is the mean per client including waited children. Peak RSS is the median per client and does not sum simultaneous processes. To check the ordinary command name, replace `--variable` with `--jutils`.
+
 ## What was timed
 
 [The runner](compare_shells.py) creates a fresh temporary home with 16 synthetic 64 KiB logs, each containing 1,024 lines and exactly one match. It starts one shell per script. Each script counts lines with `cat | wc -l`, counts matching lines with `grep -F | wc -l`, or uses `grep -cF` directly, once per file. The other tasks hash a 1 MiB file with `shasum -a 256` and print a single line with a builtin. No persistent shell or opt-in optimization is used.

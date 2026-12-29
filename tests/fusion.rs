@@ -264,6 +264,39 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn paired_jutils_in_a_variable_skips_only_safe_launches() -> io::Result<()> {
+    let Some(tmp) = paired_home("one\ntwo\nthree\n")? else {
+        return Ok(());
+    };
+    let home = tmp.path();
+    symlink("/bin/echo", home.join("$u"))?;
+    let code = r#"PATH=$HOME:$PATH
+        u=$HOME/jutils
+        LC_ALL=C $u head -1 f
+        echo "$? ${PIPESTATUS[*]} $_"
+        "$u" batch head -2 f ::: wc -l f
+        echo "$? ${PIPESTATUS[*]} $_"
+        hash -t '$u' 2>/dev/null || echo uncached"#;
+    compare(home, code, true).await?;
+    assert!(forked(home, code, false).await?);
+    assert!(!forked(home, code, true).await?);
+
+    // Field splitting changes the executable. Quoting preserves the whole path.
+    symlink("/bin/echo", home.join("run"))?;
+    symlink(".", home.join("run:alt"))?;
+    fs::create_dir(home.join("bin"))?;
+    symlink("/bin/echo", home.join("bin/jutils"))?;
+    let changed = r#"u=$HOME/run:alt/jutils
+        IFS=:
+        $u head -1 f
+        "$u" head -1 f
+        u=$HOME/bin/jutils
+        "$u" head -1 f"#;
+    compare(home, changed, true).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn fallback_grep_uses_the_original_input_after_rename() -> io::Result<()> {
     use brush_core::{
         Shell,

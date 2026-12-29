@@ -168,6 +168,14 @@ JBash finished first in all 31 rounds of each of these three scripts. The next f
 
 Apple M3 Ultra, macOS 27.0.1, JBash `22fe479`. [Reproduce the comparison](bench/README.md#loops-function-calls-and-lines). Each shell used a fresh process and warm files. Fish and Nushell used their own syntax. The [older measurements](bench/shell-language.json) used a different build and system load. These results do not measure a change between releases.
 
+### Reusing a JUtils path
+
+Scripts can set `u=~/.local/bin/jutils` and run `LC_ALL=C "$u" head -n 5 log` without launching another program for each supported read. JBash checks the executable each time.
+
+Four previews of a cached 4 KiB file took **2.493 ms** in a fresh JBash, down from 9.145 ms at `5a1e215`. With 10 shells, the median from first launch to last exit fell from 11.949 to **4.100 ms**. With 30 it fell from 28.201 to **10.064 ms**. At 30, macOS Dash took 30.608 ms with the same JUtils command and 27.850 ms with macOS `head`.
+
+At 30 clients on an 8 MiB file, the same four previews took **9.982 ms** down from 28.034 ms. Each read returns just the first five lines. Across one and four previews at both sizes, JBash improved in all 252 pairs against the earlier build. [Reproduce the 21 shuffled rounds](bench/README.md#jutils-path-in-a-variable) on an Apple M3 Ultra with macOS 27.0.1 and JUtils `931d639`.
+
 ### Previewing a large file
 
 With 30 clients each running `tail -5 log | cut -c1-20` four times on an 8 MiB file with four long lines, median wall time fell from **44.50 to 36.42 ms**. Median peak RSS per client fell from **43.34 to 5.45 MiB**. One client went from 8.73 to 6.04 ms. Both improved in all 31 pairs. The 4 KiB control was a tie.

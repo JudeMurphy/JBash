@@ -79,6 +79,8 @@ Words may use variables, `~`, file patterns, braces and plain sums, for example 
 
 Behind a pipe the shell also answers `grep` with its usual options, `sed -n '/a/,/b/p'`, `cut -c`, `head`, `tail`, `sort` with `-n`, `-r` and `-u`, `uniq -c` and `cat`, in `en_US.UTF-8` as well as in C. `ls` works with files, several folders, `-t`, `-d`, `-a` and `-A`.
 
+If a script stores the absolute JUtils path in a plain string, `u=~/.local/bin/jutils` followed by `LC_ALL=C "$u" head -n 5 data.txt` can use the same reader. Quote the variable. An unquoted `$u` needs the default field separators. Paths with spaces or glob patterns, arrays, name references and wrappers use ordinary shell execution. Only a bare command name can enter the command cache.
+
 A matching native macOS `jutils` executable can also run reads such as `jutils batch head -n 2 data.txt ::: wc -l data.txt` in the shell. With `COMMAND_MODE` unset or set to `unix2003`, a batch such as `LC_ALL=C ~/.local/bin/jutils batch grep -nF key data.txt :: head -5 ::: cat data.txt :: tail -2` can stay in the shell. Simple single-file `rg` batch stages are also eligible when `RIPGREP_CONFIG_PATH` is unset. A miss or unsupported stage delegates the entire batch before any output. JBash rechecks the resolved executable on each call. It accepts the paired read ABI in a native binary or in both slices of the universal package built by JUtils. Incomplete packages fall back. Scripts, older binaries and other builds run normally. No write operation uses this library. Run `JBASH_TEST_JUTILS="$PWD/../JUtils/target/release/jutils" cargo test --release --test fusion` after building both tools to include the cross-repository checks. Repeat with `JBASH_TEST_JUTILS="$PWD/../JUtils/dist/jutils"` to check the universal package.
 
 The [Rust dispatcher](../vendor/brush-core/src/fuse.rs) inspects parsed commands after startup files have run. It can also recognize pipelines in scripts, loops, conditions and command substitutions. It checks the shell’s command cache, PATH, functions and options. For eligible pipelines it reads each input anew, prepares all output and passes each stage’s result to the usual `PIPESTATUS`, `pipefail` and `errexit` handling.
@@ -119,6 +121,10 @@ target/release/jbash -c '
 ```
 
 The result lists `fn main(` and `fn run(` in query order. Quoting `"$term"` keeps pattern characters literal. The [log benchmark](benchmarks.md#single-session) uses this loop with 64 hits and 64 misses. For matching lines, binary data or files too large to hold in a shell variable, use a streaming search such as `grep -F`.
+
+### Stopping a coprocess
+
+In a noninteractive script without job control, JBash starts an external coprocess such as `coproc cat` directly when its words are literal and it has no redirects. The pipes are connected before the shell publishes the PID. An immediate `kill -9 %1` followed by `wait %1` returns 137 for that job. Interrupt and quit signals remain ignored in the coprocess. A function or compound command still uses a subshell.
 
 ### Try an interactive session
 

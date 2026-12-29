@@ -69,6 +69,8 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         || command.limits.any()
         // Darwin's posix_spawn reports a wrong error for `./program` in another folder.
         || !command.program.is_absolute();
+    #[cfg(target_os = "macos")]
+    let forks = forks || command.coprocess;
     let mut command = tokio::process::Command::from(compose_std_command(command)?);
     command.kill_on_drop(kill_on_drop);
     let io = super::tasks::enter_io()?;
@@ -160,6 +162,14 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
         }
         // setsid() makes a new process group too.
         ProcessGroup::NewSession => cmd.lead_session(),
+    }
+
+    #[cfg(target_os = "macos")]
+    if command.coprocess {
+        // SAFETY: only sigaction and errno conversion in the child before exec.
+        unsafe {
+            cmd.pre_exec(|| super::unix::pending::ignore_interrupts().map_err(Into::into));
+        }
     }
 
     // After the descriptors, which a limit could forbid.
