@@ -3,7 +3,7 @@
 fn phone_tables_compare_every_rival() {
     let mut rows = 0;
     let mut ours = 0.0;
-    for line in include_str!("../README.md")
+    for line in include_str!("../bench/results.md")
         .lines()
         .filter(|s| s.starts_with("| "))
     {
@@ -37,7 +37,7 @@ fn phone_tables_compare_every_rival() {
     // The language table now puts all three script medians on one row per shell.
     let data: serde_json::Value =
         serde_json::from_str(include_str!("../bench/language-results.json")).unwrap();
-    let (_, table) = include_str!("../README.md")
+    let (_, table) = include_str!("../bench/results.md")
         .split_once("|Shell|20,000 loop rounds|5,000 function calls|Read 5,000 lines|\n")
         .unwrap();
     let mut lines = table.lines().skip(1);
@@ -75,4 +75,34 @@ fn phone_tables_compare_every_rival() {
         assert!(cells.next().is_none());
     }
     assert_eq!(lines.next(), Some(""));
+}
+
+#[test]
+fn readme_reports_all_93_wins_and_the_gnu_bash_medians() {
+    let data: serde_json::Value =
+        serde_json::from_str(include_str!("../bench/language-results.json")).unwrap();
+    let readme = include_str!("../README.md");
+    assert!(readme.contains("93 of 93"));
+    for task in ["loop", "calls", "lines"] {
+        let rounds = data["tasks"][task]["rounds_us"].as_array().unwrap();
+        assert_eq!(rounds.len(), 31);
+        for round in rounds {
+            let times = round.as_object().unwrap();
+            assert_eq!(times.len(), 12);
+            let ours = times["JBash"][0].as_u64().unwrap();
+            assert!(
+                times
+                    .iter()
+                    .all(|(name, t)| name == "JBash" || ours < t[0].as_u64().unwrap())
+            );
+        }
+        let median = |key: &str| {
+            let mut values: Vec<_> = rounds.iter().map(|r| r[key][0].as_u64().unwrap()).collect();
+            *values.select_nth_unstable(15).1 as f64
+        };
+        let ours = median("JBash");
+        let ms = ours / 1000.0;
+        let ratio = median("bash5") / ours;
+        assert!(readme.contains(&format!("| {ms:.2} ms | **{ratio:.1}×** |")));
+    }
 }
