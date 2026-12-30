@@ -444,6 +444,9 @@ async fn ulimit_takes_what_bash_takes() -> io::Result<()> {
         "ulimit -Ss 1024; ulimit -s; ulimit -s hard; ulimit -s; ulimit -n unlimited; ulimit -Hn",
         "ulimit -x 2>/dev/null; echo $?; ulimit -n -5 2>/dev/null; echo $?; ulimit -bogus 2>/dev/null; echo $?",
         "ulimit -p; ulimit -p 3 2>/dev/null; echo $?; ulimit -n abc 2>/dev/null; echo $?",
+        // Nothing of the shell's own takes a descriptor that a program needs to start.
+        "ulimit -n 12; /usr/bin/true; echo $?",
+        "/usr/bin/true & /usr/bin/true & wait; ulimit -n 13; /usr/bin/true; echo $?",
     ])
     .await
 }

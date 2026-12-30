@@ -32,6 +32,7 @@ Use the runner's shell setting when available or `-c` under a fixed shell. Retai
 ## Know what differs from Bash
 
 - A job started with `&` goes on after a `-c` command or script has ended, as in Bash, and `$!` is its process ID. Whoever reads the output waits for every process that still holds it, so give a job that is to stay `>FILE 2>&1`. Don't start it inside a pipeline: there the script waits for it.
+- At most twelve programs start at the same moment, counted over all JBash shells of the Mac. The others wait for up to 100 ms. Any number can run, so there is no need to start background jobs with pauses between them.
 - In standalone scripts save `pid=$!` immediately after `&`. Check `wait "$pid"` for the outcome. A successful `kill` alone cannot confirm termination. The default TERM action gives status 143.
 - Use `/bin/bash` for `select`, it is a syntax error here.
 - `SECONDS=`, `RANDOM=`, namerefs, `disown`, `printf '%(…)T'`, and `RETURN` or `DEBUG` traps behave differently. The [compatibility page](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md) has the rest.

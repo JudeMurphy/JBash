@@ -18,6 +18,8 @@ pub mod resource;
 pub mod signal;
 pub(crate) use crate::sys::tokio_tasks as tasks;
 pub mod terminal;
+#[cfg(target_os = "macos")]
+pub(crate) mod turns;
 pub(crate) mod users;
 
 /// Platform-specific errors.
