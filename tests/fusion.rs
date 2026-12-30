@@ -563,16 +563,23 @@ async fn split_fixed_flags_skip_children() -> io::Result<()> {
 async fn locale_fallback_keeps_native_stages() -> io::Result<()> {
     let tmp = TempDir::new()?;
     let home = tmp.path();
-    for (locale, bytes, arg) in [
-        ("en_US.UTF-8", b"first\n\xff".as_slice(), "-F first"),
-        ("C.UTF-8", b"first\n\0last", "-F first"),
-        ("en_US.ISO8859-1", "first ä".as_bytes(), "-F first"),
-        ("en_US.UTF-8", "K\nK\ns\nſ".as_bytes(), "-i k"),
+    for (locale, bytes, arg, native) in [
+        ("en_US.UTF-8", b"first\n\xff".as_slice(), "-F first", true),
+        ("C.UTF-8", b"first\n\0last", "-F first", true),
+        ("en_US.ISO8859-1", "first ä".as_bytes(), "-F first", true),
+        // The shell asks the regular expressions of macOS about these lines.
+        ("en_US.UTF-8", "K\nK\ns\nſ".as_bytes(), "-i k", false),
+        (
+            "en_US.UTF-8",
+            "ä\n\u{2019}a\u{2019}\nab".as_bytes(),
+            r"'\ba\b'",
+            false,
+        ),
     ] {
         fs::write(home.join("text"), bytes)?;
         let code = format!("LC_ALL={locale}; grep {arg} text | wc -l");
         compare(home, &code, true).await?;
-        assert!(forked(home, &code, true).await?, "{code}");
+        assert_eq!(forked(home, &code, true).await?, native, "{code}");
     }
     Ok(())
 }

@@ -106,7 +106,7 @@ ripgrep itself still runs for other options such as `-o` or `-q`, for errors, fo
 
 When `head` leaves early, the codes in `PIPESTATUS` depend on how far each program got. For a search of folders JBash gives those that the programs end with on a Mac that has little else to do. The first `rg` has 0. A filter has 141, or 1 if it is an `rg`, when it still had to write: most of them write 16 KiB at a time, `rg` 8 KiB, and `sort` everything at once.
 
-Line counts work across locales. The find pipeline also allows macOS `C.UTF-8` byte collation. In UTF-8 locales, grep fusion accepts valid UTF-8 text and fixed strings without normalization. `grep -n -F 'café' notes | head -2` works like `grep -nF 'café' notes | head -2`. NUL bytes, invalid UTF-8 in a UTF-8 locale, case folding and other encodings use the original commands. C and POSIX keep byte matching.
+Line counts work across locales. The find pipeline also allows macOS `C.UTF-8` byte collation. In UTF-8 locales, grep fusion accepts valid UTF-8 text and fixed strings without normalization. `grep -n -F 'café' notes | head -2` works like `grep -nF 'café' notes | head -2`. Lines with other letters than ASCII are given to the regular expressions of macOS when `-i`, `\b` or a class is used, also inside the shell. NUL bytes, invalid UTF-8 in a UTF-8 locale and other encodings use the original commands. C and POSIX keep byte matching.
 
 For new optimizations, enable the compatible cases automatically. Cover the default and fallback paths in `tests/fusion.rs` and compare their output, statuses and child creation. The benchmark labels `fused` and `jbash` select fusion and `--no-fuse` respectively.
 
