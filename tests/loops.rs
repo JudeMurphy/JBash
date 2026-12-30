@@ -155,6 +155,13 @@ async fn loops_with_arrays_and_parts_of_texts() -> io::Result<()> {
         "s=hello; for i in {1..40}; do c=$c${s:i%7:2}${s:1}${s: -2:1}; done; echo $c",
         "s=12345; for i in {1..40}; do c=$c${s:1:3}${s: -9}; done; echo $c",
         r#"s="a b"; for i in {1..40}; do echo ${s:0:3} "${s:1}"; done | tail -1"#,
+        "v=ababa; for i in {1..40}; do x=${v//a/x}.${v/b/}.${v/ba}.${v//ab}.${v//q/z}.${v/a/b/c}; done; echo $x",
+        "v=aaaaa; for i in {1..40}; do x=${v//aa/b}.${v/aa/b}; n=$n${i//1/0}${i/3/}; done; echo $x $n",
+        r#"v='a  b*'; for i in {1..40}; do x=${v//a/c}; echo ${v//a/x} "${v//b/y}$x"; done | uniq -c"#,
+        "x=a; for i in {1..12}; do x=${x//a/ab}a; y=$y${y//b/c}b; done; echo $x $y | cksum",
+        r#"f() { local z=${1//a/b}; r="$r${2/1/-}$z"; }; for i in {1..40}; do f banana $i; done; echo "$r""#,
+        r#"v=ababa; set -- a/b; echo "${v//a/x}-$v" ${v/b/c/d} "${1/a/b}${v//ab}"; x=${v//a/x}; y="${1//b}$x"; echo $x $y"#,
+        "for i in {3..1} a{b,,c}d {a..c}{1,2} -{1..2} x{y,z}/{0..1}.txt {a,} {,}; do n=$n[$i]; done; echo $n",
     ])
     .await
 }
@@ -272,6 +279,33 @@ async fn declared_integer_addition_keeps_up_with_arithmetic() -> io::Result<()> 
         }
     }
     assert!(best[1] < best[0] * 4, "arithmetic and declare -i: {best:?}");
+    Ok(())
+}
+
+/// The numbers of a range went through every step of an expansion, and the interpreter ran each
+/// round with such a replacement: twelve times slower.
+#[tokio::test]
+async fn ranges_and_replacements_keep_up() -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    let home = TempDir::new()?;
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let mut best = [Duration::MAX; 3];
+    for _ in 0..3 {
+        for (time, code) in best.iter_mut().zip([
+            "for ((i=1;i<=200000;i++)); do x=$v; done",
+            "for i in {1..200000}; do x=$v; done",
+            "for ((i=1;i<=200000;i++)); do x=${v//b/a}; done",
+        ]) {
+            let mut cmd = shell(&own, home.path());
+            let code = format!("v=abab; {code}; echo $i");
+            let start = Instant::now();
+            let output = finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
+            *time = start.elapsed().min(*time);
+            assert!(output.stdout.starts_with(b"20000"));
+        }
+    }
+    let [plain, range, swap] = best;
+    assert!(range < plain * 4 && swap < plain * 4, "{best:?}");
     Ok(())
 }
 

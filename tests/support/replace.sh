@@ -28,3 +28,8 @@ shopt -s extglob; f=a//b/c; y='#a#'; e=; k='*'; h='#'
 echo "1 ${y/""#/P}|${y/''$h/P}|${y/$e#/P}|${y/$e$h/P}|${y/"$e"$h/P}"
 echo "2 ${f//*(/)}|${f//+(/)/-}|${f//@(a|b)/_}|${f//b*(/)}|${f//?(/)c/X}|${f//[!/]/_}"
 i=0; echo "3 ${u/a/$((i++))}|${u-n}|$i|${u/#/x}|${a[@]/#/x}"; set --; echo "4 ${@/#/x}|${*/#/x}|${1/#/x}"
+# In loops, which are run as a whole.
+(set -u; for i in {1..9}; do x=${i//1/2}; [ $i = 6 ] && x=${u//a/b}; done 2>/dev/null; echo no); echo "1 $?"
+v=aAbB; for i in {1..9}; do x=${v//a/_}; [ $i = 6 ] && shopt -s nocasematch; done; echo "2 $x ${v//b/_}"; shopt -u nocasematch
+n=; for i in {01..10..4} {5..-1..3} {a..g..2} {7..7} {2..1..0}; do n=$n[$i]; done; echo "3 $n"
+unset n v x i

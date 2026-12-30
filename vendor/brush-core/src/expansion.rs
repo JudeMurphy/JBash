@@ -766,10 +766,46 @@ fn join_fields(shell: &Shell<impl extensions::ShellExtensions>, mut rest: &str) 
         out.push_str(prefix);
         let name;
         (name, rest) = split_name(after)?;
-        out.push_str(string_parameter(shell, name)?);
+        match string_parameter(shell, name) {
+            Some(text) => out.push_str(text),
+            None => out.push_str(&swapped(shell, name)?),
+        }
     }
     out.push_str(rest);
     Some(out)
+}
+
+fn swapped(shell: &Shell<impl extensions::ShellExtensions>, inside: &str) -> Option<String> {
+    let (name, cut) = inside.split_at(inside.find('/')?);
+    let texts = literal_swap(cut).filter(|_| !shell.options().case_insensitive_conditionals)?;
+    let mut out = String::new();
+    swap(string_parameter(shell, name)?, texts, &mut out);
+    Some(out)
+}
+
+/// JBash: takes in `/old/new` or `//old/new` after the name in `${ }`, if both texts stand for
+/// themselves. Returns them after whether all places count.
+pub(crate) fn literal_swap(cut: &str) -> Option<(bool, &str, &str)> {
+    let cut = cut.strip_prefix('/')?;
+    let (all, cut) = cut
+        .strip_prefix('/')
+        .map_or((false, cut), |cut| (true, cut));
+    let (old, new) = cut.split_once('/').unwrap_or((cut, ""));
+    let plain = |text: &str| crate::literal::literal(text.as_bytes());
+    (plain(old) && (new.is_empty() || plain(new))).then_some((all, old, new))
+}
+
+pub(crate) fn swap(text: &str, (all, old, new): (bool, &str, &str), out: &mut String) {
+    let mut end = 0;
+    for (at, _) in text
+        .match_indices(old)
+        .take(if all { usize::MAX } else { 1 })
+    {
+        out.push_str(&text[end..at]);
+        out.push_str(new);
+        end = at + old.len();
+    }
+    out.push_str(&text[end..]);
 }
 
 /// Refuses `${` that starts no expansion. The parser leaves it as the text `$`, which it gives
@@ -865,7 +901,9 @@ pub(crate) fn borrow_word<'a>(
     };
     let expr = expr.strip_suffix('}')?;
     let Some(op) = expr.find(['#', '%']) else {
-        return get(expr).map(Cow::Borrowed);
+        return get(expr)
+            .map(Cow::Borrowed)
+            .or_else(|| swapped(shell, expr).map(Cow::Owned));
     };
     let (name, pattern) = expr.split_at(op);
     let value = get(name)?;
@@ -1477,7 +1515,6 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         // An alternative that expands to nothing yields no word at all (like any other
         // unquoted empty expansion); `{a,}` is just `a`.
         let words = braceexpansion::generate_and_combine_brace_expansions(brace_expansion_pieces)
-            .into_iter()
             .filter(|s| !s.is_empty())
             .collect();
 
@@ -1490,6 +1527,18 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         &mut self,
         word: &str,
     ) -> Result<Vec<String>, error::Error> {
+        // JBash: what comes out of braces and stands for itself, such as the numbers of
+        // `{1..9}`, needs nothing more.
+        let plain = |text: &[u8]| crate::literal::literal(text);
+        if word
+            .bytes()
+            .all(|b| matches!(b, b'{' | b'}' | b',') || plain(&[b]))
+            && let Some(words) = self.brace_expand_if_needed(word)
+            && words.iter().all(|word| plain(word.as_bytes()))
+        {
+            return Ok(words);
+        }
+
         // Perform basic expansion first.
         let basic_expansion = self.expand_word(word).await?;
 

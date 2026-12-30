@@ -2,17 +2,25 @@ use brush_parser::word;
 use itertools::Itertools;
 
 pub(crate) fn generate_and_combine_brace_expansions(
-    pieces: Vec<brush_parser::word::BraceExpressionOrText>,
-) -> impl IntoIterator<Item = String> {
+    mut pieces: Vec<brush_parser::word::BraceExpressionOrText>,
+) -> Box<dyn Iterator<Item = String>> {
+    // JBash: there is nothing to combine in `{1..9}`.
+    if pieces.len() == 1
+        && let Some(piece) = pieces.pop()
+    {
+        return expand_brace_expr_or_text(piece);
+    }
     let expansions: Vec<Vec<String>> = pieces
         .into_iter()
         .map(|piece| expand_brace_expr_or_text(piece).collect())
         .collect();
 
-    expansions
-        .into_iter()
-        .multi_cartesian_product()
-        .map(|v| v.join(""))
+    Box::new(
+        expansions
+            .into_iter()
+            .multi_cartesian_product()
+            .map(|v| v.join("")),
+    )
 }
 
 fn expand_brace_expr_or_text(
@@ -99,7 +107,7 @@ fn expand_brace_expr_member(bem: word::BraceExpressionMember) -> Box<dyn Iterato
 
         word::BraceExpressionMember::Child(elements) => {
             // Chain all element iterators together
-            Box::new(generate_and_combine_brace_expansions(elements).into_iter())
+            generate_and_combine_brace_expansions(elements)
         }
     }
 }

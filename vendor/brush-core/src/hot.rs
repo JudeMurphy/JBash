@@ -12,6 +12,7 @@
 use crate::{
     ExecutionParameters, ExecutionResult, Shell, ShellExtensions, ShellValue, commands, env,
     env::{EnvironmentLookup, EnvironmentScope},
+    expansion,
     fields::Words,
     literal::literal,
     openfiles::OpenFile,
@@ -308,6 +309,14 @@ enum Part {
         longest: bool,
         mark: String,
     },
+    /// `${x/a/b}`, or `${x//a/b}` for all places.
+    Swap {
+        from: usize,
+        bare: bool,
+        all: bool,
+        old: String,
+        new: String,
+    },
 }
 
 enum Expr {
@@ -361,7 +370,8 @@ impl Word {
                 if let Part::Variable(_, bare)
                 | Part::Element(_, _, bare)
                 | Part::Slice(_, _, _, bare)
-                | Part::Cut { bare, .. } = part
+                | Part::Cut { bare, .. }
+                | Part::Swap { bare, .. } = part
                 {
                     *bare = false;
                 }
@@ -1078,9 +1088,10 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             && matches!(parts.first(), Some(Part::Variable(first, _)) if *first == slot)
             && !parts[1..].iter().any(|part| match part {
                 Part::Text(_) => false,
-                Part::Variable(other, _) | Part::Length(other) | Part::Cut { from: other, .. } => {
-                    *other == slot
-                }
+                Part::Variable(other, _)
+                | Part::Length(other)
+                | Part::Cut { from: other, .. }
+                | Part::Swap { from: other, .. } => *other == slot,
                 Part::Count(_) => false,
                 Part::Number(_) | Part::Element(..) | Part::Slice(..) => true,
             })
@@ -1387,6 +1398,17 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                 };
                 let start = self.arithmetic(start).filter(Expr::pure)?;
                 parts.push(Part::Slice(from, start, length, !quoted));
+                return Some(after);
+            }
+            if cut.starts_with('/') {
+                let (all, old, new) = expansion::literal_swap(cut)?;
+                parts.push(Part::Swap {
+                    from,
+                    bare: !quoted,
+                    all,
+                    old: old.to_owned(),
+                    new: new.to_owned(),
+                });
                 return Some(after);
             }
             let front = cut.starts_with('#');
@@ -2653,16 +2675,8 @@ impl State {
                 longest,
                 mark,
             } => {
-                let number;
-                let text = match &self.values[*from] {
-                    Value::Unset if self.nounset => return Err(Leave::Undo),
-                    Value::Unset => "",
-                    Value::Text(text) => text.as_str(),
-                    Value::Number(value) => {
-                        number = value.to_string();
-                        &number
-                    }
-                };
+                let mut digits = String::new();
+                let text = self.letters(*from, &mut digits)?;
                 let halves = if front == longest {
                     text.rsplit_once(mark.as_str())
                 } else {
@@ -2673,11 +2687,36 @@ impl State {
                 );
                 *bare
             }
+            Part::Swap {
+                from,
+                bare,
+                all,
+                old,
+                new,
+            } => {
+                let mut digits = String::new();
+                let text = self.letters(*from, &mut digits)?;
+                expansion::swap(text, (*all, old, new), out);
+                *bare
+            }
         };
         if bare && !plain(&out[start..]) {
             return Err(Leave::Undo);
         }
         Ok(())
+    }
+
+    /// The text in a variable, for which a number's is put into `digits`.
+    fn letters<'a>(&'a self, slot: usize, digits: &'a mut String) -> Result<&'a str, Leave> {
+        match &self.values[slot] {
+            Value::Unset if self.nounset => Err(Leave::Undo),
+            Value::Unset => Ok(""),
+            Value::Text(text) => Ok(text),
+            Value::Number(number) => {
+                let _ = write!(digits, "{number}");
+                Ok(digits)
+            }
+        }
     }
 
     fn variable(&self, slot: usize) -> Result<i64, Leave> {
