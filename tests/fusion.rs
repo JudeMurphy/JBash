@@ -80,6 +80,24 @@ async fn statuses_and_quoting() -> io::Result<()> {
     Ok(())
 }
 
+/// Only a build for tests can be asked for a fault.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_fault_in_a_read_leaves_the_work_to_the_programs() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    let code = "head -n 1 src/a.rs; echo $?; x=$(grep -c fn src/a.rs | cat); echo $x; exit 3";
+    let expected = run(jbash(home).args(["--no-fuse", "-c", code]), "").await?;
+    let mut shell = jbash(home);
+    let actual = run(shell.env("JBASH_TEST_FAULT", "1").args(["-c", code]), "").await?;
+    assert_eq!(actual.status, expected.status);
+    assert_eq!(actual.stdout, expected.stdout);
+    let faults = String::from_utf8_lossy(&actual.stderr);
+    assert_eq!(faults.matches("asked for").count(), 2, "each read met it");
+    Ok(())
+}
+
 #[tokio::test]
 async fn fallback_before_effects() -> io::Result<()> {
     let tmp = TempDir::new()?;

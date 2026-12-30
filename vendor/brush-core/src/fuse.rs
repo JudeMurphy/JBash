@@ -178,18 +178,20 @@ pub(crate) async fn run(
     };
     check_process_limits(shell, &stages, fd)?;
     let scoped: Vec<bool> = commands.iter().map(|&(_, _, scoped)| scoped).collect();
-    let mut results = read_all(
-        &commands,
-        &stages,
-        &scoped,
-        input,
-        shell,
-        params,
-        &stdout,
-        files.output.is_empty(),
-        output.flatten(),
-        original,
-    )?;
+    let mut results = guarded(|| {
+        read_all(
+            &commands,
+            &stages,
+            &scoped,
+            input,
+            shell,
+            params,
+            &stdout,
+            files.output.is_empty(),
+            output.flatten(),
+            original,
+        )
+    })?;
     let mut moved = None;
     if !files.output.is_empty() {
         let mut own = params.clone();
@@ -246,6 +248,16 @@ pub(crate) async fn run(
         shell.update_last_arg_variable(Some(arg));
     }
     Some(results.statuses)
+}
+
+/// A fault in a read must not end the script. Nothing is written yet, so the programs run.
+fn guarded<T>(read: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        #[cfg(debug_assertions)]
+        assert!(std::env::var_os("JBASH_TEST_FAULT").is_none(), "asked for");
+        read()
+    }))
+    .unwrap_or(None)
 }
 
 /// Whether no option, trap or variable changes what the commands do.
