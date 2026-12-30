@@ -461,6 +461,26 @@ async fn an_error_leaves_all_functions() -> io::Result<()> {
     .await
 }
 
+/// `{ x=$((1/0)); } 2>log` said so on the shell's own standard error, and the log was empty.
+#[tokio::test]
+async fn an_error_goes_where_its_command_says() -> io::Result<()> {
+    let commands = [
+        "{ echo a; x=$((1/0)); }",
+        "{ { x=$((1/0)); } 2>inner; }",
+        "{ x=$((1/0)); } 2>inner | cat",
+        "for i in 1 2; do x=${q?gone}; done",
+        "while :; do echo ${q!x}; break; done",
+        "readonly r=1; if :; then r=2; fi",
+        "set -u; case $q in *) ;; esac",
+        "f() { until x=$((1/0)); do :; done 2>inner; echo no; }; f",
+        "((1/0))",
+    ];
+    let codes = commands.map(|command| {
+        format!("({command} 2>log; echo no) 2>out; wc -l log out; ! [ -e inner ] || wc -l inner")
+    });
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
 /// After `echo ${x!}` or a refused `r=2 true` a script with `set -e` went on and ended with 0.
 #[tokio::test]
 async fn errors_end_a_script_with_errexit() -> io::Result<()> {

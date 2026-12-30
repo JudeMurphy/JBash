@@ -17,7 +17,8 @@ pub struct Error {
     /// result in abnormal exit of a non-interactive shell.
     fatal: bool,
 
-    /// JBash: whether the error has left a function, which has reported it.
+    /// JBash: whether the error has left a function or a command with redirections, which has
+    /// reported it.
     unwinds: bool,
 }
 

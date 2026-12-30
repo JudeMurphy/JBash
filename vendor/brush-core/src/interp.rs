@@ -1407,7 +1407,11 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                     commands::ShellForCommand::ParentShell(shell) => {
                         let replaced = params.give_files(shell);
                         shell.count_lent_files(&replaced, true);
-                        let result = compound.execute(shell, &params).await;
+                        let mut result = compound.execute(shell, &params).await;
+                        if redirects.is_some() {
+                            result =
+                                result.map_err(|e| commands::leave_function(shell, &params, e));
+                        }
                         shell.count_lent_files(&replaced, false);
                         shell.open_files_mut().give_back(replaced);
                         Ok(result?.into())

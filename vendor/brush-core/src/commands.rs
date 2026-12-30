@@ -1225,7 +1225,8 @@ pub(crate) async fn invoke_shell_function(
     Ok(end_function(result)?.into())
 }
 
-/// Reports an error that ends a function, where the function's own output goes.
+/// Reports an error that ends a function, or a command with redirections, where its own output
+/// goes.
 pub(crate) fn leave_function(
     shell: &Shell<impl ShellExtensions>,
     params: &ExecutionParameters,
