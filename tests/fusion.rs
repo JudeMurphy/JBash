@@ -2368,7 +2368,7 @@ fn searches_end_like_ripgrep_without_a_reader() -> io::Result<()> {
     for (code, answer, late) in late.into_iter().chain(gone) {
         let end = |mut shell: Command, bin: &Path| {
             let (reader, writer) = io::pipe()?;
-            let reader = Some(reader).filter(|_| late);
+            let reader = late.then_some(reader);
             let path = format!("{}:/usr/bin:/bin", bin.display());
             let code = format!("{code}; echo $? > code");
             let shell = shell.env("PATH", path).as_std_mut();
