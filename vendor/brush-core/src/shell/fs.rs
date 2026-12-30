@@ -1,6 +1,9 @@
 //! Filesystem interaction in the shell.
 
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    path::{Path, PathBuf},
+};
 
 use normalize_path::NormalizePath as _;
 
@@ -109,6 +112,24 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
+    /// JBash: returns the value of PATH.
+    pub(crate) fn path_var(&self) -> Cow<'_, str> {
+        self.env.get_str("PATH", self).unwrap_or_default()
+    }
+
+    /// JBash: returns the folders in PATH as they are written. Without a name it's the present one.
+    fn path_folders(&self) -> Vec<PathBuf> {
+        crate::sys::fs::split_paths(self.path_var().as_ref())
+            .map(|folder| match folder.strip_prefix("~") {
+                Ok(rest) => self
+                    .home_dir()
+                    .map_or(folder.clone(), |home| home.join(rest)),
+                Err(_) if folder.as_os_str().is_empty() => ".".into(),
+                Err(_) => folder,
+            })
+            .collect()
+    }
+
     /// Finds executables with the given name in the shell's current PATH, yielding each match
     /// in search order.
     ///
@@ -119,10 +140,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         &'a self,
         filename: &'a str,
     ) -> impl Iterator<Item = PathBuf> + 'a {
-        let path_var = self.env.get_str("PATH", self).unwrap_or_default();
-        let paths = crate::sys::fs::split_paths(path_var.as_ref());
-
-        pathsearch::search_for_executable(paths, filename)
+        let paths = self.path_folders().into_iter();
+        pathsearch::search_for_executable_from(self.working_dir(), paths, filename)
     }
 
     /// Finds executables in the shell's current default PATH, with filenames matching the
@@ -136,8 +155,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         filename_prefix: &str,
         case_insensitive: bool,
     ) -> impl Iterator<Item = PathBuf> {
-        let path_var = self.env.get_str("PATH", self).unwrap_or_default();
-        let paths = crate::sys::fs::split_paths(path_var.as_ref());
+        let paths = self.path_folders().into_iter();
+        let paths = paths.map(|folder| self.absolute_path(folder));
 
         pathsearch::search_for_executable_with_prefix(paths, filename_prefix, case_insensitive)
     }
@@ -170,10 +189,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     where
         String: From<S>,
     {
-        if let Some(cached_path) = self.program_location_cache.get(&candidate_name) {
+        if let Some(cached_path) = self.program_location_cache().get(&candidate_name) {
             Some(cached_path)
         } else if let Some(found_path) = self.find_first_executable_in_path(&candidate_name) {
-            self.program_location_cache
+            self.program_location_cache_mut()
                 .set(candidate_name, found_path.clone());
             Some(found_path)
         } else {
@@ -191,9 +210,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// * `candidate_name` - The name of the command to resolve.
     pub fn resolve_command_in_path<S: AsRef<str>>(&self, candidate_name: S) -> Option<PathBuf> {
-        let path_var = self.env.get_str("PATH", self).unwrap_or_default();
-        let paths = crate::sys::fs::split_paths(path_var.as_ref());
-        pathsearch::resolve_command(paths, candidate_name.as_ref())
+        let paths = self.path_folders();
+        pathsearch::resolve_command_from(self.working_dir(), paths, candidate_name.as_ref())
     }
 
     /// Like [`Self::resolve_command_in_path`], but consults the shell's hash-based path cache
@@ -209,12 +227,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     where
         String: From<S>,
     {
-        if let Some(cached_path) = self.program_location_cache.get(&candidate_name) {
+        if let Some(cached_path) = self.program_location_cache().get(&candidate_name) {
             return Some(cached_path);
         }
 
         let found_path = self.resolve_command_in_path(candidate_name.as_ref())?;
-        self.program_location_cache
+        self.program_location_cache_mut()
             .set(candidate_name, found_path.clone());
 
         Some(found_path)

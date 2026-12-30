@@ -90,7 +90,12 @@ fn run(args: cli::Args) -> Result<u8> {
             command if command.starts_with("printf ") || command.starts_with("echo ") => {
                 if let Some(result) = printf::standalone(command, &args.params) {
                     return match result {
-                        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(141),
+                        Err(e)
+                            if e.kind() == io::ErrorKind::BrokenPipe
+                                && !brush_core::commands::caller_ignores_sigpipe() =>
+                        {
+                            Ok(141)
+                        }
                         other => Ok(other?),
                     };
                 }

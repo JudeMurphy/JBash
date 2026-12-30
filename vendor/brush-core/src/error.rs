@@ -542,7 +542,15 @@ impl Error {
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> results::ExecutionResult {
         let next_control_flow = self.to_control_flow(shell);
-        let exit_code = results::ExecutionExitCode::from(&self);
+        let exit_code = match results::ExecutionExitCode::from(&self) {
+            // JBash: where the signal is off, this is an error like any other.
+            results::ExecutionExitCode::BrokenPipe
+                if crate::commands::broken_pipe(shell).is_none() =>
+            {
+                results::ExecutionExitCode::GeneralError
+            }
+            exit_code => exit_code,
+        };
 
         results::ExecutionResult {
             next_control_flow,

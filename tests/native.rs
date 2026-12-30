@@ -88,21 +88,35 @@ fn malformed_input_and_invalid_cli_are_diagnosed() {
 
 #[test]
 fn standalone_printing_reports_broken_pipes() {
+    use std::os::unix::process::CommandExt as _;
     for script in [
         r#"printf '%s\n' "$@""#,
         r#"printf "%s\n" "$@""#,
         "echo ready",
     ] {
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        let result = std::process::Command::new(env!("CARGO_BIN_EXE_jbash"))
-            .env_clear()
-            .args(["-c", script, "test", "data"])
-            .stdout(writer)
-            .output()
-            .unwrap();
-        assert_eq!(result.status.code(), Some(141), "{script}");
-        assert!(result.stderr.is_empty());
+        // Where the caller ignores the signal it is an error like any other.
+        for ignored in [false, true] {
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let mut jbash = std::process::Command::new(env!("CARGO_BIN_EXE_jbash"));
+            let action = if ignored {
+                nix::libc::SIG_IGN
+            } else {
+                nix::libc::SIG_DFL
+            };
+            // SAFETY: signal may be called there.
+            unsafe {
+                jbash.pre_exec(move || {
+                    nix::libc::signal(nix::libc::SIGPIPE, action);
+                    Ok(())
+                });
+            }
+            let jbash = jbash.env_clear().args(["-c", script, "test", "data"]);
+            let result = jbash.stdout(writer).output().unwrap();
+            let code = if ignored { 1 } else { 141 };
+            assert_eq!(result.status.code(), Some(code), "{script}");
+            assert_eq!(result.stderr.is_empty(), !ignored, "{script}");
+        }
     }
 }
 

@@ -21,6 +21,93 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+/// The shell went on with the program that it had found first, also from a folder that was no
+/// longer in PATH, and looked up a relative folder from where it had started.
+#[tokio::test]
+async fn a_program_comes_from_the_present_path() -> io::Result<()> {
+    let make = "for d in a b sub/bin start/bin; do mkdir -p $d; \
+        printf '#!/bin/sh\\necho %s \"${0#$PWD/}\"\\n' $d > $d/foo; chmod +x $d/foo; done; \
+        s=/usr/bin:/bin; cd start; PATH=";
+    let codes = [
+        "../a:$s; foo; PATH=../b:$s; foo",
+        "$PWD/../a:$s; foo; PATH=$PWD/../b:$s; foo; hash -t foo 2>/dev/null | wc -l",
+        "$PWD/../a:$s; foo; PATH=$PWD/../b:$s foo; foo; (PATH=$PWD/../b:$s; foo); foo",
+        "$PWD/../a:$s; foo; f() { local PATH=$PWD/../b:$s; foo; }; f; foo",
+        "$PWD/../a:$s; g() { foo; }; foo; PATH=$PWD/../b:$s g; foo; unset PATH; foo; echo $?",
+        "$PWD/../a:$s; hash -p $PWD/../b/foo foo; foo; PATH=$s; foo; echo $?",
+        // Not where it started, but where it is.
+        "bin:$s; foo | sed 's/ .*//'; cd ../sub; foo | sed 's/ .*//'; type -P foo; type -aP foo; (exec foo) | wc -l",
+        "bin:$s; export PATH; cd ../sub; env foo; x=$(foo); echo ${x% *}; foo > out & wait; wc -l < out",
+        ":$s; cd ../sub/bin; foo | sed 's/ .*//'; type -P foo; cd ../../start/bin; foo | cat; cd /; foo; echo $?",
+        ".:$s; cd ../sub/bin; foo; cd ../../a; foo",
+        "$s; HOME=${PWD%/*}; PATH='~/a:/usr/bin:/bin'; foo | sed 's/ .*//'",
+    ]
+    .map(|code| format!("{make}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// Between the capital and the small letters are signs that mean something in a word.
+#[tokio::test]
+async fn braces_count_over_the_signs_between_the_letters() -> io::Result<()> {
+    like_bash(&[
+        "echo {a..Z}; echo {Z..a}; echo \"{a..Z}\"",
+        "for i in {Y..c}; do printf '<%s>' \"$i\"; done; a=({Z..b}); echo ${#a[@]}",
+    ])
+    .await
+}
+
+/// Programs got the signal back, whatever the script and its caller had said.
+#[test]
+fn an_ignored_sigpipe_stays_ignored() -> io::Result<()> {
+    use std::os::unix::process::CommandExt as _;
+    let dir = TempDir::new()?;
+    fs::write(dir.path().join("big"), "x line of text\n".repeat(20_000))?;
+    for code in [
+        "/bin/cat big | true; echo ${PIPESTATUS[*]}",
+        "cat big | head -1; echo ${PIPESTATUS[*]}",
+        "grep -n x big | head -1; echo ${PIPESTATUS[*]}",
+        "sort big | true; echo ${PIPESTATUS[*]}",
+        "(sed -n 1,19999p big) | true; echo ${PIPESTATUS[*]}",
+        "f() { cat big; echo after $? >&2; }; f | true; echo ${PIPESTATUS[*]}",
+        "while echo y; do :; done | head -1; echo ${PIPESTATUS[*]}",
+        "while :; do echo y; s=$?; [ $s = 0 ] || exit $s; done | true; echo ${PIPESTATUS[*]}",
+        "f() { while :; do echo y || return; done; }; f | true; echo ${PIPESTATUS[*]}",
+        "exec cat big | true; echo ${PIPESTATUS[*]}",
+        "yes | head -1; echo ${PIPESTATUS[*]}",
+    ] {
+        for by_script in [false, true] {
+            let run = |exe: &std::path::Path| -> io::Result<_> {
+                let mut shell = shell(exe, dir.path());
+                let shell = shell.as_std_mut();
+                let trap = if by_script { "trap '' PIPE; " } else { "" };
+                shell.args(["-c", &format!("{trap}{code}")]);
+                if !by_script {
+                    // SAFETY: signal may be called there.
+                    unsafe {
+                        shell.pre_exec(|| {
+                            nix::libc::signal(nix::libc::SIGPIPE, nix::libc::SIG_IGN);
+                            Ok(())
+                        });
+                    }
+                }
+                let out = shell.output()?;
+                let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+                let mut lines: Vec<_> = errors.lines().map(str::to_owned).collect();
+                // The words for a builtin are those of the shell.
+                lines.retain(|line| !line.contains("echo: "));
+                let builtin = lines.len() < errors.lines().count();
+                Ok((out.status, out.stdout, lines, builtin))
+            };
+            assert_eq!(
+                run(&jbash(env!("CARGO_BIN_EXE_jbash")))?,
+                run("/bin/bash".as_ref())?,
+                "{code} {by_script}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `! exit 3` ended a script with 0.
 #[tokio::test]
 async fn a_negated_exit_keeps_its_status() -> io::Result<()> {

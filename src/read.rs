@@ -420,7 +420,9 @@ impl<'a> Options<'a> {
         let mut block = [0; 4096];
         let mut size = if seekable { 512 } else { 1 };
         let status = 'status: loop {
-            if waits && !brush_core::sys::poll::wait_for_read(&file, deadline)? {
+            // There is always more in /dev/zero, and in a pipe that somebody keeps filling.
+            let late = !seekable && deadline.is_some_and(|end| Instant::now() >= end);
+            if late || waits && !brush_core::sys::poll::wait_for_read(&file, deadline)? {
                 break 142;
             }
             let count = match file.read(&mut block[..size]) {

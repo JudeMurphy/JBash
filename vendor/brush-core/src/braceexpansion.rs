@@ -84,12 +84,17 @@ fn expand_brace_expr_member(bem: word::BraceExpressionMember) -> Box<dyn Iterato
             increment,
         } => {
             let increment = increment.unsigned_abs().max(1);
+            // JBash: between `Z` and `a` is also a backtick, which must not start a command.
+            let text = |c: char| match c {
+                '`' => "\\`".to_owned(),
+                c => c.to_string(),
+            };
 
             if start <= end {
                 // An increment too large for a `usize` (on 32-bit targets) steps past
                 // every character, so it saturates instead of truncating to zero.
                 let increment = usize::try_from(increment).unwrap_or(usize::MAX);
-                Box::new((start..=end).step_by(increment).map(|c| c.to_string()))
+                Box::new((start..=end).step_by(increment).map(text))
             } else {
                 // Iterate from start down to end by decrementing. An increment too
                 // large for a `u32` steps past every character, so it ends the sequence
@@ -100,7 +105,7 @@ fn expand_brace_expr_member(bem: word::BraceExpressionMember) -> Box<dyn Iterato
                         let next = char::from_u32((c as u32).checked_sub(increment)?)?;
                         (next >= end).then_some(next)
                     })
-                    .map(|c| c.to_string()),
+                    .map(text),
                 )
             }
         }

@@ -164,7 +164,12 @@ pub(crate) async fn run(
             {
                 return None;
             }
-            output = Some(known);
+            // What the file has already is found, unless ripgrep itself writes there.
+            let keeps = matches!(
+                redirect,
+                IoRedirect::File(_, Kind::Append, _) | IoRedirect::OutputAndError(_, true)
+            );
+            output = Some(known.filter(|_| !keeps || stages.len() == 1));
         }
     }
     let fd = match &stdout {
@@ -204,17 +209,25 @@ pub(crate) async fn run(
             .write_all(b"jutils: rg before :: returned 1\n")
             .ok()?;
     }
-    let written = stdout.write_all(&results.bytes);
-    if let Err(error) = written.and_then(|()| stdout.flush()) {
+    let rg = searches(&stages[last]);
+    let cut = if rg {
+        jutils_reads::last_piece(&results.bytes)
+    } else {
+        results.bytes.len()
+    };
+    let mut write = |bytes: &[u8]| stdout.write_all(bytes).and_then(|()| stdout.flush());
+    let written = write(&results.bytes[..cut]).and_then(|()| {
+        write(&results.bytes[cut..]).or_else(|error| {
+            // ripgrep ends without a signal, and here it does not look any more.
+            (error.kind() == io::ErrorKind::BrokenPipe)
+                .then_some(())
+                .ok_or(error)
+        })
+    });
+    if let Err(error) = written {
         let status = &mut results.statuses[last];
         if error.kind() == io::ErrorKind::BrokenPipe {
-            *status = match stages[last].as_slice() {
-                // It ends without a signal. One that searches its input writes 8 KiB at a time.
-                ["rg", ..] | ["jutils", "rg", ..] => results
-                    .unread
-                    .unwrap_or(u8::from(results.bytes.len() > BLOCK / 2)),
-                _ => 141,
-            };
+            *status = if rg { results.unread.unwrap_or(1) } else { 141 };
         } else {
             let (text, code) = match stages[last][0] {
                 "git" => ("fatal: write failure on standard output".to_owned(), 128),
@@ -249,6 +262,7 @@ fn allowed(pipeline: &Pipeline, shell: &Shell<impl ShellExtensions>) -> bool {
         && !opts.expand_aliases
         && !opts.enable_debugger
         && shell.traps().iter_handlers().next().is_none()
+        && !crate::commands::caller_ignores_sigpipe()
         && shell
             .env()
             .get("COMMAND_MODE")
@@ -444,6 +458,11 @@ fn read_all<'a>(
     };
     let ctype = locale("LC_CTYPE");
     let shell_c = matches!(ctype, "C" | "POSIX");
+    let bytewise = matches!(locale("LC_COLLATE"), "C" | "POSIX");
+    // Without it a range such as `[a-z]` has other letters in it than the reader thinks.
+    if shell_c && !bytewise && scoped.contains(&false) {
+        return None;
+    }
     let scoped_c = scoped[0];
     let c = scoped_c || shell_c;
     let mut completed = None;
@@ -510,7 +529,7 @@ fn read_all<'a>(
             let english = ["LC_COLLATE", "LC_CTYPE"]
                 .iter()
                 .all(|key| locale(key) == "en_US.UTF-8");
-            let ordered = english || shell_c && matches!(locale("LC_COLLATE"), "C" | "POSIX");
+            let ordered = english || shell_c && bytewise;
             if first.contains(&"ls")
                 && (!(scoped_c || ordered)
                     || [

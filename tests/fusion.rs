@@ -5,8 +5,12 @@ mod support;
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use std::{
     fs, io,
-    os::unix::fs::{PermissionsExt, symlink},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{PermissionsExt, symlink},
+    },
     path::Path,
+    time::Duration,
 };
 use support::{TempDir, finish, run, shell};
 use tokio::{io::AsyncWriteExt, process::Command};
@@ -2041,6 +2045,23 @@ async fn searches_run_without_the_program_of_ripgrep() -> io::Result<()> {
         ("rg fn src", all),
         ("rg fn src > out; cat out; rm out", all),
         ("rg fn src >> src/new; cat src/new; rm src/new", all),
+        // The search finds what the file has already, unless it writes there itself.
+        (
+            "echo 'fn old' > src/new; rg fn src | sort >> src/new; cat src/new; rm src/new",
+            "fn old\nsrc/a.rs:fn one\nsrc/a.rs:fn two\nsrc/b/c.txt:fn c\nsrc/new:fn old\n",
+        ),
+        (
+            "echo 'fn old' > src/new; rg -l fn src | sort >> src/new 2>&1; cat src/new; rm src/new",
+            "fn old\nsrc/a.rs\nsrc/b/c.txt\nsrc/new\n",
+        ),
+        (
+            "echo 'fn old' > src/new; rg fn src >> src/new; cat src/new; rm src/new",
+            "fn old\nsrc/a.rs:fn one\nsrc/a.rs:fn two\nsrc/b/c.txt:fn c\n",
+        ),
+        (
+            "echo 'fn old' > src/new; rg fn src | sort > src/new; cat src/new; rm src/new",
+            all,
+        ),
         ("rg fn src > out 2>&1; cat out; rm out", all),
         (
             "{ rg let src; rg fn src/b; } > src/new; cat src/new; rm src/new",
@@ -2261,6 +2282,55 @@ async fn searches_end_with_the_codes_that_head_leaves() -> io::Result<()> {
     Ok(())
 }
 
+/// A range such as `[a-z]` follows LC_COLLATE, also where letters are bytes.
+#[tokio::test]
+async fn ranges_follow_the_order_of_the_locale() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::write(home.join("f"), b"abc\nABC\nZz\n_a\nMixed 9\n\xe9x\n9\n")?;
+    let checks = [
+        "LANG=en_US.UTF-8 LC_CTYPE=C",
+        "LC_COLLATE=en_US.UTF-8",
+        "LANG=en_US.UTF-8 LC_COLLATE=C",
+        "LANG=en_US.UTF-8",
+    ]
+    .into_iter()
+    .flat_map(|locale| {
+        [
+            "grep '[a-z]' f",
+            "grep -c '[A-Z]' f",
+            "cat f | grep '[A-Z]' | head -5",
+            "sed -n '/[A-Z]/p' f",
+            "tr a-z A-Z < f",
+            "cat f | tr -d A-C",
+            "LC_ALL=C grep '[a-z]' f | wc -l",
+        ]
+        .map(|code| format!("unset LC_ALL; export {locale}; {code}"))
+    });
+    for code in checks {
+        compare(home, &code, true).await?;
+    }
+    Ok(())
+}
+
+/// Waits until eight pieces of ripgrep are in the pipe, or until the shell has ended.
+fn until_full(reader: &io::PipeReader, shell: &mut std::process::Child) -> io::Result<()> {
+    let (mut before, mut same) = (0, 0);
+    // The system can give a pipe less room, so nothing new for a second is enough.
+    while before < 8 * 8190 && same < 1000 && shell.try_wait()?.is_none() {
+        let mut now: nix::libc::c_int = 0;
+        // SAFETY: FIONREAD writes one number.
+        assert_eq!(
+            unsafe { nix::libc::ioctl(reader.as_raw_fd(), nix::libc::FIONREAD, &mut now) },
+            0
+        );
+        same = if now == before { same + 1 } else { 0 };
+        before = now;
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
 /// ripgrep ends without a signal when its reader is gone. How depends on what is left to write.
 #[test]
 fn searches_end_like_ripgrep_without_a_reader() -> io::Result<()> {
@@ -2270,7 +2340,18 @@ fn searches_end_like_ripgrep_without_a_reader() -> io::Result<()> {
     fs::create_dir(home.join("t"))?;
     fs::write(home.join("t/short"), "needle\n".repeat(1170))?;
     fs::write(home.join("t/long"), "needle\n".repeat(1171))?;
-    for (code, answer) in [
+    // Eight pieces fit into the pipe.
+    fs::create_dir(home.join("u"))?;
+    fs::write(home.join("u/nine"), "needle\n".repeat(9 * 1170))?;
+    fs::write(home.join("u/ten"), "needle\n".repeat(9 * 1170 + 1))?;
+    // This reader leaves when the pipe is full. ripgrep does not look at the end of its last piece.
+    let late = [
+        ("rg needle u/nine", 0),
+        ("rg needle u/ten", 1),
+        ("cat u/nine | rg needle", 0),
+        ("cat u/ten | rg needle", 1),
+    ];
+    let gone = [
         ("rg needle t/short", 0),
         ("rg needle t/long", 1),
         ("rg needle t", 0),
@@ -2281,14 +2362,21 @@ fn searches_end_like_ripgrep_without_a_reader() -> io::Result<()> {
         ("rg needle t | rg needle", 1),
         ("rg needle t | cut -c1-9", 141),
         ("rg absent t", 1),
-    ] {
+    ];
+    let late = late.map(|(code, answer)| (code, answer, true));
+    let gone = gone.map(|(code, answer)| (code, answer, false));
+    for (code, answer, late) in late.into_iter().chain(gone) {
         let end = |mut shell: Command, bin: &Path| {
             let (reader, writer) = io::pipe()?;
-            drop(reader);
+            let reader = Some(reader).filter(|_| late);
             let path = format!("{}:/usr/bin:/bin", bin.display());
             let code = format!("{code}; echo $? > code");
-            let out = shell.env("PATH", path).as_std_mut();
-            let out = out.args(["-c", &code]).stdout(writer).output()?;
+            let shell = shell.env("PATH", path).as_std_mut();
+            let mut shell = shell.args(["-c", &code]).stdout(writer).spawn()?;
+            if let Some(reader) = reader {
+                until_full(&reader, &mut shell)?;
+            }
+            let out = shell.wait_with_output()?;
             assert!(out.stderr.is_empty(), "{code} {out:?}");
             fs::read_to_string(home.join("code"))
         };

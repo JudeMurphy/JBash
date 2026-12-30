@@ -1516,6 +1516,14 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         // unquoted empty expansion); `{a,}` is just `a`.
         let words = braceexpansion::generate_and_combine_brace_expansions(brace_expansion_pieces)
             .filter(|s| !s.is_empty())
+            .map(|mut word| {
+                // JBash: the backslash of `{Z..a}` quotes what follows. At the end that's nothing.
+                if word.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1 {
+                    word.pop();
+                    word.push_str("''");
+                }
+                word
+            })
             .collect();
 
         Some(words)

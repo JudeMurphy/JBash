@@ -9,9 +9,22 @@ use std::path::PathBuf;
 pub struct PathCache {
     /// The cache itself.
     cache: std::collections::HashMap<String, PathBuf>,
+    /// JBash: the value of PATH that the places belong to.
+    path: String,
 }
 
 impl PathCache {
+    /// JBash: returns whether the places belong to this value of PATH.
+    pub(crate) fn is_for(&self, path: &str) -> bool {
+        self.path == path
+    }
+
+    /// JBash: forgets all places, as Bash does with a new PATH. The next ones belong to it.
+    pub(crate) fn start(&mut self, path: String) {
+        self.reset();
+        self.path = path;
+    }
+
     /// Clears all elements from the cache.
     pub fn reset(&mut self) {
         self.cache.clear();

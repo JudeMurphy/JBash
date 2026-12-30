@@ -191,6 +191,9 @@ pub struct LaunchRequest {
     /// A directly launched coprocess inherits the background shell's ignored interrupts.
     #[cfg(target_os = "macos")]
     pub(crate) coprocess: bool,
+    /// JBash: whether the process ignores SIGPIPE, as this shell does for its script.
+    #[cfg(unix)]
+    pub(crate) ignores_sigpipe: bool,
     /// JBash: the file mode mask and the resource limits, where they aren't the shell's own.
     #[cfg(unix)]
     pub limits: sys::limits::Limits,

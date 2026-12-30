@@ -113,6 +113,22 @@ r#"printf 'a\n' | read x; echo "[$x]""#,
     .await
 }
 
+/// These always have more to read, and the time was looked at only while there was nothing.
+#[tokio::test]
+async fn read_stops_in_time_where_there_is_always_more() -> io::Result<()> {
+    let dir = TempDir::new()?;
+    for code in [
+        "read -t 0.05 x < /dev/zero; echo $?",
+        "while :; do printf x; done | { read -t 0.05 x; echo $?; }",
+    ] {
+        let mut jbash = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path());
+        let out = finish(jbash.args(["-c", code]).spawn()?, 5).await?;
+        // As Bash since 4.0. The one of macOS returns 1.
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "142\n", "{code}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn read_splits_a_line_as_bash_does() -> io::Result<()> {
     let lines = r"'' ' ' ' a' 'a ' ' a  b ' 'a b c d ' ':' '::' ':a' 'a:' 'a::' 'a:b:' 'a : b' 'a :: b' \

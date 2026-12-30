@@ -90,9 +90,12 @@ impl Attempt {
             rounds = rounds.saturating_sub(1);
             match write(params, shell, &state.output) {
                 Ok(()) => state.store(shell, program),
-                Err((error, _)) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+                Err((error, _))
+                    if error.kind() == std::io::ErrorKind::BrokenPipe
+                        && let Some(end) = commands::broken_pipe(shell) =>
+                {
                     state.store(shell, program);
-                    return Err(commands::broken_pipe(shell));
+                    return Err(end);
                 }
                 Err((_, written)) => {
                     // Up to what was written it counts. The interpreter reports the rest.

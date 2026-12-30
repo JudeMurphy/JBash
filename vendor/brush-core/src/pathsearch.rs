@@ -12,6 +12,8 @@ use crate::sys::fs::PathExt;
 pub struct ExecutablePathSearch<PI, N> {
     paths: VecDeque<PI>,
     filename: N,
+    /// JBash: where relative paths start.
+    from: PathBuf,
 }
 
 impl<PI, N> Iterator for ExecutablePathSearch<PI, N>
@@ -23,7 +25,7 @@ where
 
     fn next(&mut self) -> Option<Self::Item> {
         while let Some(path) = self.paths.pop_front() {
-            let path = PathBuf::from(path.as_ref()).join(self.filename.as_ref());
+            let path = path.as_ref().join(self.filename.as_ref());
 
             // Ask the platform to resolve the path to an actual executable file, which on
             // Windows may involve appending a PATHEXT extension. The helper takes ownership
@@ -34,10 +36,10 @@ where
             // the *resolved* path rather than the input: on Windows, resolution appends a
             // PATHEXT extension, so a `prog` directory must not stop `prog.exe` in the
             // same PATH entry from being found.
-            if let Some(resolved) = sys::fs::resolve_executable(path)
+            if let Some(resolved) = sys::fs::resolve_executable(self.from.join(&path))
                 && !resolved.is_dir()
             {
-                return Some(resolved);
+                return Some(if path.is_relative() { path } else { resolved });
             }
         }
 
@@ -112,9 +114,25 @@ where
     PI: AsRef<Path>,
     N: AsRef<Path>,
 {
+    search_for_executable_from(Path::new(""), paths, filename)
+}
+
+/// JBash: like [`search_for_executable`], but relative paths start at `from`. They come back
+/// as they are.
+pub(crate) fn search_for_executable_from<P, PI, N>(
+    from: &Path,
+    paths: P,
+    filename: N,
+) -> ExecutablePathSearch<PI, N>
+where
+    P: Iterator<Item = PI>,
+    PI: AsRef<Path>,
+    N: AsRef<Path>,
+{
     ExecutablePathSearch {
         paths: paths.collect(),
         filename,
+        from: from.to_owned(),
     }
 }
 
@@ -134,21 +152,33 @@ where
     PI: AsRef<Path>,
     N: AsRef<Path>,
 {
+    resolve_command_from(Path::new(""), paths, filename)
+}
+
+/// JBash: like [`resolve_command`], but relative paths start at `from`. They come back as they
+/// are.
+pub(crate) fn resolve_command_from<P, PI, N>(from: &Path, paths: P, filename: N) -> Option<PathBuf>
+where
+    P: IntoIterator<Item = PI>,
+    PI: AsRef<Path>,
+    N: AsRef<Path>,
+{
     let mut first_non_executable = None;
 
     for dir in paths {
         let path = dir.as_ref().join(filename.as_ref());
+        let place = from.join(&path);
 
         // Remember the first non-directory entry seen, in case no executable turns up.
-        if first_non_executable.is_none() && path.metadata().is_ok_and(|m| !m.is_dir()) {
+        if first_non_executable.is_none() && place.metadata().is_ok_and(|m| !m.is_dir()) {
             first_non_executable = Some(path.clone());
         }
 
         // Resolve, then reject directories; see `ExecutablePathSearch::next`.
-        if let Some(resolved) = sys::fs::resolve_executable(path)
+        if let Some(resolved) = sys::fs::resolve_executable(place)
             && !resolved.is_dir()
         {
-            return Some(resolved);
+            return Some(if path.is_relative() { path } else { resolved });
         }
     }
 

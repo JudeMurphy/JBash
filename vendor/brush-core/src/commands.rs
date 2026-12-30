@@ -273,6 +273,8 @@ pub fn compose_launch_request<S: AsRef<str>, SE: extensions::ShellExtensions>(
         #[cfg(target_os = "macos")]
         coprocess: context.params.coprocess,
         #[cfg(unix)]
+        ignores_sigpipe: ignores_sigpipe(context.shell),
+        #[cfg(unix)]
         limits: context.shell.limits().clone(),
     }
 }
@@ -810,8 +812,7 @@ pub(crate) fn execute_external_command(
         request.argv0 = "jutils".to_owned();
         request.args.insert(0, "grep".to_owned());
     } else if !child_stdout_is_terminal
-        && let Some(jutils) =
-            crate::fuse::git_state(context.shell, executable_path, &request.args)
+        && let Some(jutils) = crate::fuse::git_state(context.shell, executable_path, &request.args)
     {
         request.program = jutils;
         request.argv0 = "jutils".to_owned();
@@ -926,7 +927,9 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
         Err(e) => {
             // Broken pipe errors should silently return the appropriate exit code
             if let Some(io_err) = e.as_io_error() {
-                if io_err.kind() == std::io::ErrorKind::BrokenPipe {
+                if io_err.kind() == std::io::ErrorKind::BrokenPipe
+                    && let Some(broken_pipe) = broken_pipe
+                {
                     return Ok(broken_pipe);
                 }
             }
@@ -936,17 +939,41 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     }
 }
 
+/// JBash: returns whether the caller of the shell ignores SIGPIPE. This process always does.
+pub fn caller_ignores_sigpipe() -> bool {
+    #[cfg(target_os = "macos")]
+    return jutils_reads::stdio::sigpipe_ignored();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// JBash: returns whether the script or the caller of the shell ignores SIGPIPE. Then a pipe that
+/// nobody reads is an error like any other, also for the programs the shell starts.
+fn ignores_sigpipe<SE: ShellExtensions>(shell: &Shell<SE>) -> bool {
+    if caller_ignores_sigpipe() {
+        return true;
+    }
+    !shell.traps().is_empty()
+        && traps::TrapSignal::try_from("PIPE")
+            .ok()
+            .and_then(|pipe| shell.traps().get_handler(pipe))
+            .is_some_and(|handler| handler.command.is_empty())
+}
+
 /// JBash: returns what a builtin ends with when nobody reads its output any more. SIGPIPE ends
 /// Bash then, and with it an endless `while …; do echo …; done | head -1`. This process ignores
-/// the signal, as the shell around a subshell has to go on.
-pub(crate) fn broken_pipe<SE: ShellExtensions>(shell: &Shell<SE>) -> ExecutionResult {
+/// the signal, as the shell around a subshell has to go on. Without a result it's an error.
+pub(crate) fn broken_pipe<SE: ShellExtensions>(shell: &Shell<SE>) -> Option<ExecutionResult> {
+    if ignores_sigpipe(shell) {
+        return None;
+    }
     let mut result = ExecutionResult::from(ExecutionExitCode::BrokenPipe);
     let handled = !shell.traps().is_empty()
         && traps::TrapSignal::try_from("PIPE").is_ok_and(|pipe| shell.traps().handles(pipe));
     if !shell.options().interactive && !handled {
         result.next_control_flow = crate::ExecutionControlFlow::ExitShell;
     }
-    result
+    Some(result)
 }
 
 /// The scope a declaration builtin looks a name up in.

@@ -83,6 +83,8 @@ fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         || !command.program.is_absolute();
     #[cfg(target_os = "macos")]
     let forks = forks || command.coprocess;
+    #[cfg(unix)]
+    let forks = forks || command.ignores_sigpipe;
     let mut command = tokio::process::Command::from(compose_std_command(command)?);
     command.kill_on_drop(kill_on_drop);
     let io = super::tasks::enter_io()?;
@@ -183,6 +185,18 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
         // SAFETY: only sigaction and errno conversion in the child before exec.
         unsafe {
             cmd.pre_exec(|| super::unix::pending::ignore_interrupts().map_err(Into::into));
+        }
+    }
+
+    #[cfg(unix)]
+    if command.ignores_sigpipe {
+        // SAFETY: signal may be called between fork and exec. The standard library has just set
+        // the default, as this process ignores the signal for reasons of its own.
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+                Ok(())
+            });
         }
     }
 
