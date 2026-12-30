@@ -1972,3 +1972,328 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
     }
     Ok(())
 }
+
+/// A ripgrep that only says that it was started. The shell sees its release in the path.
+fn stand_in(home: &Path, release: &str) -> io::Result<()> {
+    let bin = home.join("Cellar/ripgrep").join(release).join("bin");
+    fs::create_dir_all(&bin)?;
+    fs::create_dir_all(home.join("bin"))?;
+    fs::write(bin.join("rg"), "#!/bin/sh\necho started\n")?;
+    fs::set_permissions(bin.join("rg"), fs::Permissions::from_mode(0o755))?;
+    let link = home.join("bin/rg");
+    if link.symlink_metadata().is_ok() {
+        fs::remove_file(&link)?;
+    }
+    symlink(bin.join("rg"), link)
+}
+
+/// The folder with Homebrew's ripgrep, if it is one that the shell knows.
+fn ripgrep() -> Option<&'static Path> {
+    let known = |bin: &&Path| {
+        bin.join("rg").canonicalize().is_ok_and(|program| {
+            let program = program.to_string_lossy();
+            ["15.2.", "16.0."]
+                .iter()
+                .any(|release| program.contains(&format!("/Cellar/ripgrep/{release}")))
+        })
+    };
+    ["/opt/homebrew/bin", "/usr/local/bin"]
+        .map(Path::new)
+        .into_iter()
+        .find(known)
+}
+
+/// What the code prints when `rg` comes from the folder `bin`.
+async fn search(mut shell: Command, bin: &Path, code: &str) -> io::Result<String> {
+    shell.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    let out = run(shell.args(["-c", code]), "").await?;
+    assert!(out.stderr.is_empty(), "{code} {out:?}");
+    Ok(String::from_utf8(out.stdout).unwrap())
+}
+
+fn searched(home: &Path) -> io::Result<()> {
+    fs::create_dir_all(home.join("src/b"))?;
+    for (name, text) in [
+        ("src/a.rs", "fn one\nlet x\nfn two\n"),
+        ("src/b/c.txt", "one\nfn c\n"),
+        ("src/.ignore", "skip\n"),
+        ("src/skip", "fn skip\n"),
+    ] {
+        fs::write(home.join(name), text)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn searches_run_without_the_program_of_ripgrep() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    searched(home)?;
+    let all = "src/a.rs:fn one\nsrc/a.rs:fn two\nsrc/b/c.txt:fn c\n";
+    let cases = [
+        ("rg fn src", all),
+        ("rg fn src > out; cat out; rm out", all),
+        ("rg fn src >> src/new; cat src/new; rm src/new", all),
+        ("rg fn src > out 2>&1; cat out; rm out", all),
+        (
+            "{ rg let src; rg fn src/b; } > src/new; cat src/new; rm src/new",
+            "src/a.rs:let x\nsrc/b/c.txt:fn c\n",
+        ),
+        (
+            "{ echo fn; rg fn src -g '!a.rs'; } > src/new; cat src/new; rm src/new",
+            "fn\nsrc/b/c.txt:fn c\n",
+        ),
+        (
+            "f=src/b/c.txt; rg fn src > $f; cat $f; printf 'one\\nfn c\\n' > $f",
+            &all[..32],
+        ),
+        (
+            "f=src/new; touch $f; rg --files src > $f; cat $f; rm $f",
+            "src/a.rs\nsrc/b/c.txt\nsrc/new\n",
+        ),
+        (
+            "{ rg let src; } 2>/dev/null; echo \"$_\"",
+            "src/a.rs:let x\nsrc\n",
+        ),
+        (
+            "rg -n fn src/a.rs; rg fn < src/a.rs",
+            "1:fn one\n3:fn two\nfn one\nfn two\n",
+        ),
+        ("rg -c fn src/a.rs src/skip", "src/a.rs:2\nsrc/skip:1\n"),
+        (
+            "rg -l fn src | sort | head -1; echo \"${PIPESTATUS[*]}\"",
+            "src/a.rs\n0 0 0\n",
+        ),
+        ("x=$(rg -c fn src/a.rs); echo \"$? $x\"", "0 2\n"),
+        (
+            "if rg let src; then echo yes; fi; ! rg let src; echo $?",
+            "src/a.rs:let x\nyes\nsrc/a.rs:let x\n1\n",
+        ),
+        (
+            "rg absent src; echo $?; rg absent src | wc -l",
+            "1\n       0\n",
+        ),
+        ("rg absent src | cat; echo \"${PIPESTATUS[*]}\"", "1 0\n"),
+        ("set -o pipefail; rg absent src | cat; echo $?", "1\n"),
+        ("(set -e; rg absent src; echo not here); echo $?", "1\n"),
+        (
+            "cd src; rg -n fn a.rs; rg --files | sort",
+            "1:fn one\n3:fn two\na.rs\nb/c.txt\n",
+        ),
+        (
+            "cd src/b; rg fn .. | sort",
+            "../a.rs:fn one\n../a.rs:fn two\n../b/c.txt:fn c\n",
+        ),
+        ("cat src/a.rs | rg fn | rg -v two", "fn one\n"),
+        (
+            "for f in src/a.rs src/b/c.txt; do rg -c fn $f; done",
+            "2\n1\n",
+        ),
+        ("rg fn src -g '*.rs' | cut -d: -f1 | uniq", "src/a.rs\n"),
+        (
+            "(cd src; rg one a.rs); f() { rg \"$@\"; }; f -N one src/a.rs",
+            "fn one\nfn one\n",
+        ),
+        (
+            "rg() { echo own; }; rg fn src; unset -f rg; rg let src",
+            "own\nsrc/a.rs:let x\n",
+        ),
+    ];
+    let bin = home.join("bin");
+    for release in ["15.2.1_1", "16.0.0", "15.2.0"] {
+        stand_in(home, release)?;
+        assert_eq!(
+            search(jbash(home), &bin, "rg fn src").await?,
+            all,
+            "{release}"
+        );
+    }
+    for (code, answer) in cases {
+        assert_eq!(search(jbash(home), &bin, code).await?, answer, "{code}");
+    }
+    let whole = format!("{}/bin/rg fn src", home.display());
+    assert_eq!(search(jbash(home), Path::new("/none"), &whole).await?, all);
+    // ripgrep says the same. Its threads give the files in any order.
+    let sorted = |text: &str| {
+        let mut lines: Vec<_> = text.lines().map(str::to_owned).collect();
+        lines.sort();
+        lines
+    };
+    if let Some(bin) = ripgrep() {
+        for (code, answer) in cases {
+            let real = search(shell(Path::new("/bin/bash"), home), bin, code).await?;
+            assert_eq!(sorted(&real), sorted(answer), "{code}");
+        }
+    }
+    Ok(())
+}
+
+/// What could change the answer, or is not known here, is for ripgrep.
+#[tokio::test]
+async fn ripgrep_starts_when_its_answer_could_be_another() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    searched(home)?;
+    fs::write(home.join(".env"), "fn secret\n")?;
+    let bin = home.join("bin");
+    stand_in(home, "15.2.0")?;
+    for code in [
+        "rg --json fn src",
+        "rg fn src/none",
+        "rg fn .env",
+        "export RIPGREP_CONFIG_PATH=$HOME/config; rg fn src",
+        "RIPGREP_CONFIG_PATH=config rg fn src",
+        "HOME=$PWD/other; rg fn src",
+        "export XDG_CONFIG_HOME=$PWD/other; rg fn src",
+        "trap '' PIPE; rg fn src",
+        "rg --files src > new; cat new; rm new",
+        "rg fn src > src/b/c.txt > out; cat out; rm out",
+        "rg fn src | awk 1",
+        "rg fn src | cat | head -1",
+        // Here it depends on the time whether ripgrep has written everything.
+        "yes fn | head -n 22000 > long; rg fn long | head -n 1",
+    ] {
+        assert_eq!(
+            search(jbash(home), &bin, code).await?,
+            "started\n",
+            "{code}"
+        );
+    }
+    for release in ["15.1.0", "15.20.0", "17.0.0"] {
+        stand_in(home, release)?;
+        assert_eq!(search(jbash(home), &bin, "rg fn src").await?, "started\n");
+    }
+    // One that is not from Homebrew can be any release.
+    fs::copy(home.join("Cellar/ripgrep/15.2.0/bin/rg"), home.join("rg"))?;
+    assert_eq!(search(jbash(home), home, "rg fn src").await?, "started\n");
+    Ok(())
+}
+
+/// `head` ends the commands before it, but only those that still write. These are the codes on a
+/// Mac that has little else to do, a busy one can also give 0.
+#[tokio::test]
+async fn searches_end_with_the_codes_that_head_leaves() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    stand_in(home, "15.2.0")?;
+    fs::create_dir(home.join("t"))?;
+    // Each count has a letter, which is in so many rows. With its file a row has 64 bytes.
+    let counts = [
+        256, 257, 384, 385, 512, 513, 768, 769, 1024, 1025, 1280, 1281, 1792, 1793, 2340, 2341,
+        4864, 4865,
+    ];
+    let mut files = vec![String::new(); 300];
+    for row in 0..4865 {
+        let letters: String = ('A'..)
+            .zip(counts)
+            .filter(|&(_, count)| row < count)
+            .map(|(letter, _)| letter)
+            .collect();
+        files[row % 300] += &format!("{row:04} {letters:.<51}\n");
+    }
+    for (name, text) in (1000..).zip(files) {
+        fs::write(home.join(format!("t/{name}")), text)?;
+    }
+    for (count, filters, printed, codes) in [
+        // Most filters write 16 KiB at a time.
+        (256, "cut -c1-99 | head -5", 5, "0 0 0"),
+        (257, "cut -c1-99 | head -5", 5, "0 141 0"),
+        (512, "cut -c1-99 | head -257", 257, "0 0 0"),
+        (513, "cut -c1-99 | head -257", 257, "0 141 0"),
+        (257, "sed -n 1,999p | head -5", 5, "0 141 0"),
+        (257, "tail -n +1 | head -5", 5, "0 141 0"),
+        (257, "grep -v none | head -5", 5, "0 141 0"),
+        // ripgrep writes 8 KiB at a time, ends without a signal and ignores its last block.
+        (256, "rg . | head -5", 5, "0 0 0"),
+        (257, "rg . | head -5", 5, "0 1 0"),
+        (384, "rg . | head -129", 129, "0 0 0"),
+        (385, "rg . | head -129", 129, "0 1 0"),
+        // These read everything first and write it at once.
+        (1280, "sort | head -5", 5, "0 0 0"),
+        (1281, "sort | head -5", 5, "0 141 0"),
+        (1281, "cut -c1-99 | sort | head -5", 5, "0 0 141 0"),
+        (1024, "tail -n 5000 | head -5", 5, "0 0 0"),
+        (1025, "tail -n 5000 | head -5", 5, "0 141 0"),
+        // So the next one can write more before its reader is gone.
+        (384, "sort | cut -c1-99 | head -5", 5, "0 0 0 0"),
+        (385, "sort | cut -c1-99 | head -5", 5, "0 0 141 0"),
+        (1792, "sort | cut -c1-99 | head -5", 5, "0 0 141 0"),
+        (1793, "sort | cut -c1-99 | head -5", 5, "0 141 141 0"),
+        (1280, "sort | rg . | head -5", 5, "0 0 0 0"),
+        (1281, "sort | rg . | head -5", 5, "0 0 1 0"),
+        // One before the last filter has another block on its way.
+        (768, "grep -v none | cut -c1-99 | head -5", 5, "0 0 141 0"),
+        (769, "grep -v none | cut -c1-99 | head -5", 5, "0 141 141 0"),
+        (512, "cut -c1-99 | rg . | head -5", 5, "0 0 1 0"),
+        (513, "cut -c1-99 | rg . | head -5", 5, "0 141 1 0"),
+        (768, "rg . | cut -c1-99 | head -5", 5, "0 0 141 0"),
+        (769, "rg . | cut -c1-99 | head -5", 5, "0 1 141 0"),
+        (2340, "grep -v none | cut -d: -f1 | head -5", 5, "0 0 0 0"),
+        (2341, "grep -v none | cut -d: -f1 | head -5", 5, "0 0 141 0"),
+        (4864, "grep -v none | cut -d: -f1 | head -5", 5, "0 0 141 0"),
+        (
+            4865,
+            "grep -v none | cut -d: -f1 | head -5",
+            5,
+            "0 141 141 0",
+        ),
+        // ripgrep itself has several threads for folders and ends with 0.
+        (4865, "head -5", 5, "0 0"),
+        (4865, "head -300 | cut -c1-99 | head -5", 5, "0 0 0 0"),
+        (4865, "cut -c1-99 | tail -5", 5, "0 0 0"),
+        // The search has to go on for the one row in the last file.
+        (4865, "grep :4799 | head -5", 1, "0 0 0"),
+        (4865, "cut -c1-99 | rg :4799 | head -5", 1, "0 0 0 0"),
+    ] {
+        let letter = (b'A' + counts.iter().position(|&c| c == count).unwrap() as u8) as char;
+        let code =
+            format!("rg {letter} t | {filters} > out; echo \"${{PIPESTATUS[*]}}\"; wc -l < out");
+        let own = search(jbash(home), &home.join("bin"), &code).await?;
+        assert_eq!(own, format!("{codes}\n{printed:8}\n"), "{count} {filters}");
+    }
+    Ok(())
+}
+
+/// ripgrep ends without a signal when its reader is gone. How depends on what is left to write.
+#[test]
+fn searches_end_like_ripgrep_without_a_reader() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    stand_in(home, "15.2.0")?;
+    fs::create_dir(home.join("t"))?;
+    fs::write(home.join("t/short"), "needle\n".repeat(1170))?;
+    fs::write(home.join("t/long"), "needle\n".repeat(1171))?;
+    for (code, answer) in [
+        ("rg needle t/short", 0),
+        ("rg needle t/long", 1),
+        ("rg needle t", 0),
+        ("rg needle t/long t/short", 0),
+        ("rg --sort path needle t/long t/short", 1),
+        ("cat t/short | rg needle", 0),
+        ("cat t/long | rg needle", 1),
+        ("rg needle t | rg needle", 1),
+        ("rg needle t | cut -c1-9", 141),
+        ("rg absent t", 1),
+    ] {
+        let end = |mut shell: Command, bin: &Path| {
+            let (reader, writer) = io::pipe()?;
+            drop(reader);
+            let path = format!("{}:/usr/bin:/bin", bin.display());
+            let code = format!("{code}; echo $? > code");
+            let out = shell.env("PATH", path).as_std_mut();
+            let out = out.args(["-c", &code]).stdout(writer).output()?;
+            assert!(out.stderr.is_empty(), "{code} {out:?}");
+            fs::read_to_string(home.join("code"))
+        };
+        assert_eq!(
+            end(jbash(home), &home.join("bin"))?,
+            format!("{answer}\n"),
+            "{code}"
+        );
+        if let Some(bin) = ripgrep() {
+            let real = end(shell(Path::new("/bin/bash"), home), bin)?;
+            assert_eq!(real, format!("{answer}\n"), "{code}");
+        }
+    }
+    Ok(())
+}

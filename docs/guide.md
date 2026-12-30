@@ -92,13 +92,19 @@ The [Rust dispatcher](../vendor/brush-core/src/fuse.rs) inspects parsed commands
 | `grep -F TEXT FILE \| wc -l` or `grep -n TEXT FILE \| head -n 3` | One regular text file up to 8 MiB. Fixed strings or simple literal expressions, with optional line numbers. A miss gives grep status 1. |
 | `cat FILE \| wc -l` | One regular file up to 8 MiB. Counts newline bytes, including in binary input. |
 
-The shell runs ordinary stages for terminals, active traps, tracing and unsupported arguments. From 64 KiB on, input to a truncating `head` stays on real pipes to preserve possible SIGPIPE behavior. Below that the writer counts as finished, with status 0. [The tests](../tests/fusion.rs) use macOS kqueue to check that eligible examples actually avoid child processes.
+The shell runs ordinary stages for terminals, active traps, tracing and unsupported arguments. From 64 KiB on, input to a truncating `head` stays on real pipes to preserve possible SIGPIPE behavior. Below that the writer counts as finished, with status 0. A search of folders with `rg` has its own rule, see below. [The tests](../tests/fusion.rs) use macOS kqueue to check that eligible examples actually avoid child processes.
 
 `grep -r` starts the `jutils` that lies next to `jbash`, in every locale. It searches with several readers and gives forms it does not know to `/usr/bin/grep`. Without that neighbor, with `--no-fuse` or under a file size limit, `/usr/bin/grep` starts directly.
 
 Common Git reads need no Git process either: `git log -N` with `--oneline` or a `--format` of `%H`, `%h`, `%s`, `%n` and `%%`, `git show REV:FILE`, `git rev-parse NAME`, also with `--short`, `--show-toplevel` or `--is-inside-work-tree`, `git cat-file` with `-e`, `-t` or `-p`, and `git branch --show-current`. All of them work after `-C DIR`, inside `$(...)` and in front of the filters above. The shell reads refs, objects and settings anew each time and goes by its own exported variables. `git status --short`, `git status --porcelain` and `git diff --stat` start the `jutils` next to `jbash` instead of Git.
 
 Git itself still runs for every other option, for errors, for settings or `GIT_` variables that could change the answer, for output to a terminal, for an output file that Git could read, and when a filter such as `head -1` can end `git log` early. `--no-fuse` always starts Git.
+
+Searches with `rg` need no process either: files, folders, `--files`, input from a pipe or `<file`, inside `$(...)` and in front of the filters above. The shell takes the options that [`jutils rg`](https://github.com/JudeMurphy/JUtils/blob/main/docs/guide.md) knows and gives the same rows as ripgrep, sorted by path. It does so when the `rg` on `PATH` is Homebrew's 15.2 or 16.0, because other releases can have other rules. With `| head -N` a search of folders stops when enough has been found.
+
+ripgrep itself still runs for other options such as `-o` or `-q`, for errors, for a file over 8 MiB, for private files such as `.env` and keys, for output to a terminal, in front of loops and other programs, with `RIPGREP_CONFIG_PATH`, and after the script has changed `HOME` or `XDG_CONFIG_HOME`. `--no-fuse` always starts it.
+
+When `head` leaves early, the codes in `PIPESTATUS` depend on how far each program got. For a search of folders JBash gives those that the programs end with on a Mac that has little else to do. The first `rg` has 0. A filter has 141, or 1 if it is an `rg`, when it still had to write: most of them write 16 KiB at a time, `rg` 8 KiB, and `sort` everything at once.
 
 Line counts work across locales. The find pipeline also allows macOS `C.UTF-8` byte collation. In UTF-8 locales, grep fusion accepts valid UTF-8 text and fixed strings without normalization. `grep -n -F 'café' notes | head -2` works like `grep -nF 'café' notes | head -2`. NUL bytes, invalid UTF-8 in a UTF-8 locale, case folding and other encodings use the original commands. C and POSIX keep byte matching.
 

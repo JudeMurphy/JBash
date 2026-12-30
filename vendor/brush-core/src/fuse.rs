@@ -25,6 +25,8 @@ use std::{
 // An early head can change upstream PIPESTATUS through SIGPIPE. A Darwin pipe takes this
 // much before its writer has to wait, so up to here the writer may also end with 0.
 const SHORT: usize = 65536;
+/// The filters of macOS write so much at a time into a pipe.
+const BLOCK: usize = 16 << 10;
 
 fn files_of_any_size(shell: &Shell<impl ShellExtensions>) -> bool {
     let mut limit = libc::rlimit {
@@ -87,6 +89,8 @@ struct Results<'a> {
     bytes: Vec<u8>,
     statuses: [u8; 8],
     search_miss: bool,
+    /// The code of a search with ripgrep when its reader leaves before it has all of the answer.
+    unread: Option<u8>,
     /// The name and last word of a single command.
     completed: Option<(&'a str, String)>,
 }
@@ -146,13 +150,21 @@ pub(crate) async fn run(
     } else {
         None
     };
+    let mut output = None;
     for redirect in &files.output {
         if let IoRedirect::File(_, _, Target::Filename(word)) | IoRedirect::OutputAndError(word, _) =
             redirect
             && word.value != "/dev/null"
         {
             let path = place(&word.value, shell, params).await?;
-            separate(&path, &stages, input.as_ref(), shell)?;
+            let known = separate(&path, &stages, input.as_ref(), shell)?;
+            // A search leaves one file out, and a list of names has the new file in it.
+            if searches(&stages[0])
+                && (output.is_some() || known.is_none() && stages[0].contains(&"--files"))
+            {
+                return None;
+            }
+            output = Some(known);
         }
     }
     let fd = match &stdout {
@@ -170,6 +182,7 @@ pub(crate) async fn run(
         params,
         &stdout,
         files.output.is_empty(),
+        output.flatten(),
         original,
     )?;
     let mut moved = None;
@@ -195,10 +208,17 @@ pub(crate) async fn run(
     if let Err(error) = written.and_then(|()| stdout.flush()) {
         let status = &mut results.statuses[last];
         if error.kind() == io::ErrorKind::BrokenPipe {
-            *status = 141;
+            *status = match stages[last].as_slice() {
+                // It ends without a signal. One that searches its input writes 8 KiB at a time.
+                ["rg", ..] | ["jutils", "rg", ..] => results
+                    .unread
+                    .unwrap_or(u8::from(results.bytes.len() > BLOCK / 2)),
+                _ => 141,
+            };
         } else {
             let (text, code) = match stages[last][0] {
                 "git" => ("fatal: write failure on standard output".to_owned(), 128),
+                "rg" => ("rg: stdout".to_owned(), 2),
                 tool => (format!("{tool}: stdout"), 1),
             };
             let _ = writeln!(params.stderr(shell), "{text}: {error}");
@@ -315,14 +335,20 @@ fn regular(path: &Path) -> Option<fs::File> {
     (meta.is_file() && meta.len() <= 8 << 20).then_some(file)
 }
 
+/// Whether this is a search of files or folders. Its first word is the name of the tool.
+fn searches(first: &[&str]) -> bool {
+    matches!(first, ["rg", ..] | ["jutils", "rg", ..])
+}
+
 /// The shell empties the file for the output before the programs read, here it is emptied
-/// afterwards. That is the same only if no command can see the file.
+/// afterwards. That is the same only if no command can see the file. Its device and number come
+/// back if it is there already.
 fn separate(
     output: &Path,
     stages: &[Vec<&str>],
     input: Option<&Input>,
     shell: &Shell<impl ShellExtensions>,
-) -> Option<()> {
+) -> Option<Option<(u64, u64)>> {
     let words = || stages.iter().flatten().copied();
     if words().any(|word| matches!(word, "ls" | "find" | "stat")) {
         return None;
@@ -332,13 +358,13 @@ fn separate(
     }
     let known = match fs::metadata(output) {
         Ok(meta) if meta.is_file() => (meta.dev(), meta.ino()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(None),
         _ => return None,
     };
     let same = |meta: io::Result<fs::Metadata>| meta.is_ok_and(|m| (m.dev(), m.ino()) == known);
     let read = matches!(input, Some(Input::File(file)) if same(file.metadata()))
         || words().any(|word| same(fs::metadata(shell.absolute_path(Path::new(word)))));
-    (!read).then_some(())
+    (!read).then_some(Some(known))
 }
 
 /// Whether Git could find this file, which the shell makes or empties before Git starts: as a
@@ -379,12 +405,13 @@ fn read_all<'a>(
     params: &ExecutionParameters,
     stdout: &Option<OpenFile>,
     in_place: bool,
+    output: Option<(u64, u64)>,
     original: &mut Option<fs::File>,
 ) -> Option<Results<'a>> {
     let opts = shell.options();
     let single = stages.len() == 1;
     let first = stages[0].as_slice();
-    if first.contains(&"rg") {
+    if stages.iter().any(|stage| stage.contains(&"rg")) {
         use nix::sys::signal::{SigSet, Signal};
         // When no signal is delivered JUtils treats EPIPE on a search as success.
         if shell.env().is_set("RIPGREP_CONFIG_PATH")
@@ -421,6 +448,7 @@ fn read_all<'a>(
     let c = scoped_c || shell_c;
     let mut completed = None;
     let mut search_miss = false;
+    let (mut threads, mut unread) = (false, None);
     // These paths can replace several live pipes and child stdio handles.
     // Probe actual headroom, including inherited descriptors, before reading.
     if let Some(stdout) = stdout
@@ -518,12 +546,46 @@ fn read_all<'a>(
                 return None;
             }
             let source = first.strip_prefix(&["jutils"]).unwrap_or(first);
-            let (status, mut bytes, paired) = if let ["git", args @ ..] = first {
+            let (status, bytes, paired) = if let ["git", args @ ..] = first {
                 if input.is_some() {
                     return None;
                 }
                 let name = commands[0].0.word_or_name.as_ref()?.value.as_str();
                 (0, git(shell, name, args)?, false)
+            } else if input.is_none() && searches(first) {
+                let args = &first[1 + usize::from(first[0] == "jutils")..];
+                let output = output.or_else(|| {
+                    let fd = stdout
+                        .as_ref()
+                        .filter(|_| single)?
+                        .try_borrow_as_fd()
+                        .ok()?;
+                    let file = nix::sys::stat::fstat(fd).ok()?;
+                    (file.st_mode & libc::S_IFMT == libc::S_IFREG)
+                        .then_some((file.st_dev as u64, file.st_ino))
+                });
+                let run = search(shell, params, args, output)?;
+                let c = |index: usize| shell_c || scoped[index];
+                // A long search must not turn out useless because a filter is not known here.
+                pass(stages, 1, true, c, b"\n".to_vec(), &mut [0; 8])?;
+                let mut found = run(enough(stages))?;
+                if found.early {
+                    let (text, gone) = pass(stages, 1, true, c, found.bytes, &mut statuses)?;
+                    if gone {
+                        return Some(Results {
+                            bytes: text,
+                            statuses,
+                            search_miss,
+                            unread,
+                            completed,
+                        });
+                    }
+                    // The filters leave so little that they would have read on.
+                    found = run(None)?;
+                }
+                threads = found.threads;
+                unread = Some(found.unread).filter(|_| single);
+                (found.code, found.bytes, false)
             } else if let Some(input) = input {
                 let (status, bytes) = from_input(input, first, c)?;
                 (status, bytes, false)
@@ -587,29 +649,9 @@ fn read_all<'a>(
                 completed = Some((name, arg));
                 bytes
             } else {
-                // Git writes one commit after the other and ends with the first filter that
-                // does not wait for the last one.
-                let mut live = first[0] == "git" && first.contains(&"log");
-                for (index, stage) in stages.iter().enumerate().skip(if paired { 2 } else { 1 }) {
-                    if live && ends_early(stage, &bytes) {
-                        return None;
-                    }
-                    live &= matches!(stage[0], "cat" | "head");
-                    if let Some(limit) = head(stage) {
-                        if bytes.len() >= SHORT {
-                            return None;
-                        }
-                        if let Some(end) = memchr_iter(b'\n', &bytes).nth(limit - 1) {
-                            bytes.truncate(end + 1);
-                        }
-                    } else if stage.as_slice() != ["cat"] {
-                        let (code, next) =
-                            jutils_reads::filter(stage, &bytes, shell_c || scoped[index])?;
-                        statuses[index] = code;
-                        bytes = next;
-                    }
-                }
-                bytes
+                let c = |index: usize| shell_c || scoped[index];
+                let from = if paired { 2 } else { 1 };
+                pass(stages, from, threads, c, bytes, &mut statuses)?.0
             }
         }
     };
@@ -617,8 +659,129 @@ fn read_all<'a>(
         bytes,
         statuses,
         search_miss,
+        unread,
         completed,
     })
+}
+
+/// Runs what ripgrep would do for these files and folders. It can stop with `enough` of it.
+fn search(
+    shell: &Shell<impl ShellExtensions>,
+    params: &ExecutionParameters,
+    args: &[&str],
+    output: Option<(u64, u64)>,
+) -> Option<impl Fn(Option<(usize, usize)>) -> Option<jutils_reads::Search>> {
+    // Git's list of ignored files is looked for where this process has its home.
+    let same = |key: &&str| shell.env_str(key).as_deref() == std::env::var(key).ok().as_deref();
+    if !["HOME", "XDG_CONFIG_HOME"].iter().all(same) {
+        return None;
+    }
+    let stdin = params.try_stdin(shell)?;
+    let ignored = jutils_reads::rg_ignores(stdin.try_borrow_as_fd().ok()?.as_raw_fd());
+    Some(move |enough| jutils_reads::rg(shell.working_dir(), args, output, ignored, enough))
+}
+
+/// How many lines and bytes of the first command are likely to show that `head` leaves early.
+fn enough(stages: &[Vec<&str>]) -> Option<(usize, usize)> {
+    let at = stages.iter().position(|stage| head(stage).is_some())?;
+    let bytes = match at {
+        1 => 0,
+        2 => 2 * BLOCK,
+        _ => 2 * SHORT,
+    };
+    let lines = head(&stages[at]).filter(|_| !stages[1..at].iter().any(|stage| waits(stage)));
+    Some((lines?, bytes))
+}
+
+/// Whether this filter reads everything before it writes.
+fn waits(stage: &[&str]) -> bool {
+    let from_start = |arg: &&str| arg.contains('+');
+    matches!(stage[0], "sort" | "wc") || stage[0] == "tail" && !stage.iter().any(from_start)
+}
+
+/// What the filters after the first command make of its text. `folders` says that it comes from
+/// ripgrep with several threads. Then it also tells whether `head` ends all commands before it.
+fn pass(
+    stages: &[Vec<&str>],
+    from: usize,
+    mut folders: bool,
+    c: impl Fn(usize) -> bool,
+    mut bytes: Vec<u8>,
+    statuses: &mut [u8; 8],
+) -> Option<(Vec<u8>, bool)> {
+    // Git writes one commit after the other and ends with the first filter that does not wait
+    // for the last one.
+    let mut live = stages[0][0] == "git" && stages[0].contains(&"log");
+    let mut sizes = [0; 8];
+    let mut gone = false;
+    for (index, stage) in stages.iter().enumerate().skip(from) {
+        if live && ends_early(stage, &bytes) {
+            return None;
+        }
+        live &= matches!(stage[0], "cat" | "head");
+        sizes[index - 1] = bytes.len();
+        if let Some(limit) = head(stage) {
+            let end = memchr_iter(b'\n', &bytes).nth(limit - 1);
+            let end = end.map_or(bytes.len(), |end| end + 1);
+            if folders {
+                gone = left(&stages[1..index], &sizes, end, &mut statuses[1..])?;
+                folders = false;
+            } else if bytes.len() >= SHORT {
+                return None;
+            }
+            bytes.truncate(end);
+        } else if stage.as_slice() != ["cat"] {
+            let (code, next) = jutils_reads::filter(stage, &bytes, c(index))?;
+            statuses[index] = code;
+            bytes = next;
+        }
+    }
+    Some((bytes, gone))
+}
+
+/// Gives the filters between ripgrep and `head` their codes when `head` leaves after `end` bytes
+/// of what the last one writes, and tells whether all of them end that way. `sizes` are the bytes
+/// that ripgrep and each filter have to write. ripgrep itself ends with 0.
+///
+/// The filters of macOS write 16 KiB at a time, ripgrep 8. A search of folders is so slow that the
+/// reader is gone before the next block, and that one ends its writer. By then the one before it
+/// has written as much as was read, in its own blocks. Measured on a Mac with little else to do,
+/// where it was the same in nearly every run.
+fn left(filters: &[Vec<&str>], sizes: &[usize], end: usize, codes: &mut [u8]) -> Option<bool> {
+    let known = |stage: &Vec<&str>| {
+        let lines = ["cut", "grep", "rev", "rg", "sed", "tail", "tr", "uniq"];
+        waits(stage) || lines.contains(&stage[0])
+    };
+    if !filters.iter().all(known) {
+        return None;
+    }
+    // After a filter that waits for the end all of the text comes at once.
+    let quick = filters.iter().rev().skip(1).any(|stage| waits(stage));
+    let mut read = end;
+    for (at, stage) in filters.iter().enumerate().rev() {
+        let rg = stage[0] == "rg";
+        let block = if rg { BLOCK / 2 } else { BLOCK };
+        let written = read.next_multiple_of(block);
+        // So much more goes into the pipe before the reader is gone.
+        let room = match stage[0] {
+            "tail" if waits(stage) => SHORT - BLOCK,
+            _ if waits(stage) => SHORT,
+            _ if !quick => 0,
+            _ if at + 1 == filters.len() && !rg => BLOCK / 2,
+            _ => SHORT,
+        };
+        // ripgrep does not look at what happens to its last block.
+        if sizes[at + 1] <= written + room + if rg { block } else { 0 } {
+            return Some(false);
+        }
+        codes[at] = if rg { 1 } else { 141 };
+        if waits(stage) {
+            return Some(false);
+        }
+        // What it has read when it comes to that block. If it ends before, this is more than all.
+        read = (written + block) * sizes[at] / sizes[at + 1] + 1;
+    }
+    Some(true)
 }
 
 /// Reads a here-document or `< FILE` in place of a pipe.
@@ -696,6 +859,13 @@ fn stage<'a>(
         "readlink" | "/usr/bin/readlink" => ("readlink", "/usr/bin/readlink"),
         "realpath" | "/bin/realpath" => ("realpath", "/bin/realpath"),
         "uniq" | "/usr/bin/uniq" => ("uniq", "/usr/bin/uniq"),
+        path if path == "rg"
+            || path.starts_with('/')
+                && path.ends_with("/rg")
+                && literal::literal(path.as_bytes()) =>
+        {
+            ("rg", "")
+        }
         // Which one it is counts later. It never reads what comes before it.
         path if place.0
             && (path == "git"
@@ -761,6 +931,10 @@ fn stage<'a>(
         if !path.is_absolute() || !compatible_jutils(&path) {
             return None;
         }
+    } else if tool == "rg" {
+        if !known_ripgrep(&program(shell, name)?) {
+            return None;
+        }
     } else if name == tool && tool != "git" {
         let system_first = expected.starts_with("/usr/bin/")
             && shell.env_str("PATH")?.split(':').next() == Some("/usr/bin");
@@ -784,6 +958,18 @@ fn program(shell: &Shell<impl ShellExtensions>, name: &str) -> Option<std::path:
         .program_location_cache()
         .get(name)
         .or_else(|| shell.resolve_command_in_path(name))
+}
+
+/// Homebrew's ripgrep of a release that gives the same answers as the reader here. Another one can
+/// have other rules, so its program runs.
+fn known_ripgrep(program: &Path) -> bool {
+    let Ok(program) = fs::canonicalize(program) else {
+        return false;
+    };
+    let mut names = program.iter().rev().map(|name| name.to_str());
+    let [file, folder, version, formula, cellar] = std::array::from_fn(|_| names.next().flatten());
+    [file, folder, formula, cellar] == ["rg", "bin", "ripgrep", "Cellar"].map(Some)
+        && version.is_some_and(|v| ["15.2.", "16.0."].iter().any(|known| v.starts_with(known)))
 }
 
 /// What Git would print. Refs, objects and settings are read here, without its program.
@@ -924,7 +1110,10 @@ pub(crate) fn git_state(
     if program.file_name().is_none_or(|name| name != "git")
         || !shell.options().fuse_pipelines
         || !jutils_reads::git_state(&args.iter().map(String::as_str).collect::<Vec<_>>())
-        || !shell.env().get("PATH").is_some_and(|(_, path)| path.is_exported())
+        || !shell
+            .env()
+            .get("PATH")
+            .is_some_and(|(_, path)| path.is_exported())
         || shell.resolve_command_in_path("git")? != program
         || !files_of_any_size(shell)
     {
