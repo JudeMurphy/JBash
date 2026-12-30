@@ -853,3 +853,33 @@ async fn a_subshell_has_signals_of_its_own() -> io::Result<()> {
     futures::future::try_join_all(checks).await?;
     Ok(())
 }
+
+/// The handler belongs before the next command, although a thread of the subshell only waits and
+/// could take the signal, too.
+#[test]
+fn a_trap_runs_before_the_next_command() -> io::Result<()> {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let tmp = TempDir::new()?;
+    let code = "(trap 'n=$((n+1))' USR1; echo $BASHPID; while read -r _; do echo $n; done)";
+    let mut child = std::process::Command::new(support::jbash(env!("CARGO_BIN_EXE_jbash")))
+        .args(["-c", code])
+        .env_clear()
+        .env("HOME", tmp.path())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut line = || lines.next().unwrap_or_else(|| Ok(String::new()));
+    let subshell = Pid::from_raw(line()?.parse().unwrap());
+    let mut input = child.stdin.take().unwrap();
+    let wrong = (1..=5000).find_map(|i| {
+        kill(subshell, Signal::SIGUSR1).unwrap();
+        input.write_all(b"\n").unwrap();
+        let seen = line().unwrap();
+        (seen != i.to_string()).then_some((i, seen))
+    });
+    drop(input);
+    child.wait()?;
+    assert_eq!(wrong, None, "the number of signals sent and handled");
+    Ok(())
+}

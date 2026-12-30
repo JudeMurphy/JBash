@@ -139,7 +139,12 @@ pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> 
     if cleans_up {
         arm()?;
     }
-    super::fork::exit_handler(cleans_up);
+    let handles = |sig: &Signal| {
+        let handler = traps.own_handler(TrapSignal::Signal(*sig));
+        cleans_up || handler.is_some_and(|handler| !handler.command.is_empty())
+    };
+    let handled = TRAP_SIGNALS.into_iter().chain([Signal::SIGCONT]);
+    super::fork::leave_to_worker(handled.filter(handles).collect());
     // Darwin can leave a stopped worker in its syscall with TERM pending until
     // another signal interrupts it. Catch CONT so resumption is such an event.
     extern "C" fn resume(_: i32) {}

@@ -222,11 +222,6 @@ fn on_worker<T: Send + 'static>(
     let job = Arc::new(Handoff::default());
     let worker = Arc::clone(&job);
     let mask = SigSet::thread_get_mask()?;
-    let mut parked = mask;
-    parked.add(nix::sys::signal::Signal::SIGCONT);
-    for sig in super::pending::TRAP_SIGNALS {
-        parked.add(sig);
-    }
     let thread = std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || {
@@ -236,7 +231,7 @@ fn on_worker<T: Send + 'static>(
             WORKER.set(None);
             result
         })?;
-    job.serve(mask, parked);
+    job.serve(mask);
     mask.thread_set_mask()?;
     Ok(thread)
 }
@@ -270,7 +265,7 @@ impl Handoff {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn serve(&self, mask: SigSet, parked: SigSet) {
+    fn serve(&self, mask: SigSet) {
         loop {
             let mut phase = self.wait(|p| !matches!(p, Phase::Running));
             let Phase::Call(call) = std::mem::take(&mut *phase) else {
@@ -280,7 +275,8 @@ impl Handoff {
             // A fork or exec must inherit the shell's original mask.
             mask.thread_set_mask().expect("restore caller mask");
             call();
-            if EXIT_ARMED.get() {
+            if let Some(signals) = FOR_WORKER.get() {
+                let parked = mask | signals;
                 parked.thread_set_mask().expect("mask parked thread");
             }
             self.changed.notify_one();
@@ -298,14 +294,15 @@ impl Drop for Worker {
 
 thread_local! {
     static WORKER: RefCell<Option<Arc<Handoff>>> = const { RefCell::new(None) };
-    static EXIT_ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FOR_WORKER: std::cell::Cell<Option<SigSet>> = const { std::cell::Cell::new(None) };
 }
 
-/// Only a job with EXIT cleanup needs its read interrupted on the worker.
-/// Otherwise the initial thread must accept termination even during a spawn.
-pub(super) fn exit_handler(armed: bool) {
+/// Leaves signals to the worker, which runs the shell code. If the initial thread took one, the
+/// next command could start before its handler. That thread must accept the signals that end the
+/// job, even during a spawn.
+pub(super) fn leave_to_worker(signals: SigSet) {
     if WORKER.with_borrow(Option::is_some) {
-        on_initial_stack(move || EXIT_ARMED.set(armed));
+        on_initial_stack(move || FOR_WORKER.set(Some(signals)));
     }
 }
 
