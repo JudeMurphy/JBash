@@ -202,6 +202,72 @@ async fn read_does_what_only_newer_versions_do() -> io::Result<()> {
     Ok(())
 }
 
+/// `mapfile` read single bytes. It ended at a Ctrl-D that began a line, split lines at Ctrl-C and
+/// took NUL bytes and names that are none.
+#[tokio::test]
+async fn mapfile_takes_lines_as_bash_does() -> io::Result<()> {
+    let dir = TempDir::new()?;
+    // The output of Bash 5.3.
+    for (code, wanted) in [
+        (
+            r"mapfile a < <(printf 'a\n\nb'); declare -p a",
+            "declare -a a=([0]=$'a\\n' [1]=$'\\n' [2]=\"b\")\n",
+        ),
+        (
+            r"printf 'a\3b\n\4\nc\0d\ne' >f; mapfile -t a <f; echo ${#a[@]} ${a[0]} ${#a[1]} ${a[2]} ${a[3]}",
+            "4 a\u{3}b 1 c e\n",
+        ),
+        (
+            r#"printf 'a\377b\n' >g; mapfile -t a <g; read -r b <g; [ "$a" = "$b" ]; echo $?"#,
+            "0\n",
+        ),
+        (
+            r"printf '%s\n' {1..9} >h; { mapfile -t -s 1 -n 2 a; echo ${a[*]}; mapfile -tn1; echo $MAPFILE; cat; } <h | xargs",
+            "2 3 4 5 6 7 8 9\n",
+        ),
+        (
+            r"printf '%s\n' {1..9} | { mapfile -t -s1 -n 2 a; echo ${a[*]}; head -n 1; } | xargs",
+            "2 3 4\n",
+        ),
+        (
+            r"a=(1 2 3 4); mapfile -t -O 1 a <<<x; echo ${a[*]}; mapfile -t a <<<y; echo ${a[*]}; b=5; mapfile -tO2 b <<<z; declare -p b",
+            "1 x 3 4\ny\ndeclare -a b=([0]=\"5\" [2]=\"z\")\n",
+        ),
+        (
+            r#"mapfile -td '' a < <(printf 'a b\0c'); echo ${#a[@]} "$a"; mapfile -d :x a <<<a:b; echo ${a[*]}; readarray -t a b </dev/null; echo ${#a[@]}"#,
+            "2 a b\na: b\n0\n",
+        ),
+        (
+            "exec 3<<<x; mapfile -tu3 a; echo $a; f() { local a; mapfile -t a <<<in; }; f; echo $a",
+            "x\nx\n",
+        ),
+        (
+            "for x in 1a '-s -1 a' '-n x a' '-u 9 a'; do mapfile $x <<<y || echo no $x; done 2>/dev/null",
+            "no 1a\nno -s -1 a\nno -n x a\nno -u 9 a\n",
+        ),
+        (
+            "declare -A k; readonly r=1; for x in k r; do mapfile $x <<<y || echo $x; done 2>/dev/null",
+            "k\nr\n",
+        ),
+    ] {
+        let mut ours = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path());
+        let ours = finish(ours.args(["-c", code]).spawn()?, 20).await?;
+        assert_eq!(String::from_utf8_lossy(&ours.stdout), wanted, "{code}");
+    }
+    Ok(())
+}
+
+/// A signal ends the wait for input that never comes.
+#[tokio::test]
+async fn a_signal_ends_mapfile() -> io::Result<()> {
+    let dir = TempDir::new()?;
+    let code = "trap 'echo bye' EXIT; mkfifo p; (sleep 0.05; kill $$) & mapfile a <>p; echo no";
+    let mut ours = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path());
+    let ours = finish(ours.args(["-c", code]).spawn()?, 5).await?;
+    assert_eq!(String::from_utf8_lossy(&ours.stdout), "bye\n");
+    Ok(())
+}
+
 #[tokio::test]
 async fn read_leaves_the_rest_to_others() -> io::Result<()> {
     let own = jbash(env!("CARGO_BIN_EXE_jbash"));

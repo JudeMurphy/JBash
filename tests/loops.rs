@@ -283,18 +283,19 @@ async fn declared_integer_addition_keeps_up_with_arithmetic() -> io::Result<()> 
 }
 
 /// The numbers of a range went through every step of an expansion, and the interpreter ran each
-/// round with such a replacement: twelve times slower.
+/// round with such a replacement: twelve times slower. `mapfile` read single bytes.
 #[tokio::test]
-async fn ranges_and_replacements_keep_up() -> io::Result<()> {
+async fn ranges_replacements_and_lines_keep_up() -> io::Result<()> {
     use std::time::{Duration, Instant};
     let home = TempDir::new()?;
     let own = jbash(env!("CARGO_BIN_EXE_jbash"));
-    let mut best = [Duration::MAX; 3];
+    let mut best = [Duration::MAX; 4];
     for _ in 0..3 {
         for (time, code) in best.iter_mut().zip([
             "for ((i=1;i<=200000;i++)); do x=$v; done",
             "for i in {1..200000}; do x=$v; done",
             "for ((i=1;i<=200000;i++)); do x=${v//b/a}; done",
+            "printf '%s\n' {1..200000} >f; mapfile -t a <f; i=${#a[@]}",
         ]) {
             let mut cmd = shell(&own, home.path());
             let code = format!("v=abab; {code}; echo $i");
@@ -304,8 +305,9 @@ async fn ranges_and_replacements_keep_up() -> io::Result<()> {
             assert!(output.stdout.starts_with(b"20000"));
         }
     }
-    let [plain, range, swap] = best;
-    assert!(range < plain * 4 && swap < plain * 4, "{best:?}");
+    println!("{best:?}");
+    let most = best[0] * 4;
+    assert!(best.iter().all(|time| *time < most), "{best:?}");
     Ok(())
 }
 

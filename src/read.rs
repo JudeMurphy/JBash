@@ -9,14 +9,14 @@ use brush_core::{
     fields::Words,
     openfiles::OpenFile,
     sys::poll::poll_for_input,
-    variables::{ArrayLiteral, ShellValueLiteral},
+    variables::{ArrayLiteral, ShellValueLiteral, ShellVariable},
 };
 use nix::{
     sys::stat::{SFlag, fstat},
     unistd::{Whence, isatty, lseek},
 };
 use std::{
-    io::{ErrorKind, Read as _, Write as _},
+    io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _},
     sync::OnceLock,
     time::{Duration, Instant},
 };
@@ -55,7 +55,7 @@ impl Builtin<DefaultShellExtensions> for Read {
 
     async fn execute(self, ctx: ExecutionContext<'_>) -> Result<ExecutionResult, Error> {
         let args = self.0.iter().map(String::as_str);
-        let input = Options::parse(args).and_then(|o| Some((input(&ctx, &o)?, o)));
+        let input = Options::parse(args).and_then(|o| Some((input(&ctx, o.fd)?, o)));
         let Some((input, options)) = input else {
             let args = std::iter::once(ctx.command_name.clone()).chain(self.0);
             let args = args.map(CommandArg::String).collect();
@@ -100,30 +100,34 @@ fn assignable(name: &str) -> bool {
     valid_variable_name(name)
 }
 
+/// The words after the name of a command, unless one is an assignment.
+fn words(args: &[CommandArg]) -> Option<impl Iterator<Item = &str>> {
+    let words = args.iter().skip(1).map(|arg| match arg {
+        CommandArg::String(word) => Some(word.as_str()),
+        CommandArg::Assignment(_) => None,
+    });
+    let plain = words.clone().all(|word| word.is_some());
+    plain.then(|| words.flatten())
+}
+
+/// Whether assigning to a variable runs nothing.
+fn plain(shell: &Shell, name: &str) -> bool {
+    let special = |v: &ShellVariable| {
+        v.is_treated_as_integer() || v.is_treated_as_nameref() || v.is_readonly()
+    };
+    valid_variable_name(name) && !shell.env_var(name).is_some_and(special)
+}
+
 /// Reads into variables to which assigning runs nothing. Decides before it reads.
 fn fast(
     ctx: &mut ExecutionContext<'_, DefaultShellExtensions>,
     args: &[CommandArg],
 ) -> Option<Result<u8, Error>> {
-    let mut words = args.iter().skip(1).map(|arg| match arg {
-        CommandArg::String(word) => Some(word.as_str()),
-        CommandArg::Assignment(_) => None,
-    });
-    if words.clone().any(|word| word.is_none()) {
+    let options = Options::parse(words(args)?)?;
+    if !options.targets().all(|name| plain(ctx.shell, name)) {
         return None;
     }
-    let options = Options::parse(words.by_ref().flatten())?;
-    for name in options.targets() {
-        let var = ctx.shell.env_var(name);
-        if !valid_variable_name(name)
-            || var.is_some_and(|v| {
-                v.is_treated_as_integer() || v.is_treated_as_nameref() || v.is_readonly()
-            })
-        {
-            return None;
-        }
-    }
-    let input = input(ctx, &options)?;
+    let input = input(ctx, options.fd)?;
     Some((|| {
         let (line, status) = options.read(input)?;
         let ifs = ctx.shell.ifs().into_owned();
@@ -173,12 +177,116 @@ fn assign_array(
     )
 }
 
+/// `mapfile` without `-C`. The general one takes single bytes, ends at some control characters
+/// and loses bytes that are no text. It still reports wrong options.
+pub fn map_file(
+    ctx: &mut ExecutionContext<'_, DefaultShellExtensions>,
+    args: &[CommandArg],
+) -> Option<Result<u8, Error>> {
+    let mut words = words(args)?;
+    let (mut end, mut chop, mut most, mut skip, mut fd) = (b'\n', false, 0, 0_usize, 0);
+    let mut origin = None;
+    let name = each_option(&mut words, "dnOsuCc", |flag, value| {
+        match flag {
+            'd' => end = *value.as_bytes().first().unwrap_or(&0),
+            't' => chop = true,
+            'n' => most = value.parse().ok()?,
+            's' => skip = value.parse().ok()?,
+            'u' => fd = value.parse().ok().filter(|fd| *fd >= 0)?,
+            'O' => origin = Some(value.parse::<u32>().ok()?.to_string()),
+            _ => return None,
+        }
+        Some(())
+    })?;
+    let name = name.or_else(|| words.next()).unwrap_or("MAPFILE");
+    if !valid_variable_name(name) {
+        let command = &ctx.command_name;
+        let said = writeln!(ctx.stderr(), "{command}: `{name}': not a valid identifier");
+        return Some(
+            said.map(|()| if name.is_empty() { 2 } else { 1 })
+                .map_err(Into::into),
+        );
+    }
+    let keys = |v: &ShellVariable| v.value().is_associative_array();
+    if !plain(ctx.shell, name) || ctx.shell.env_var(name).is_some_and(keys) {
+        return None;
+    }
+    let (file, kind) = input(ctx, fd)?;
+    Some((|| {
+        let seekable = kind == SFlag::S_IFREG;
+        // Others may read what follows the last line.
+        let ahead = if most == 0 || seekable { 1 << 16 } else { 1 };
+        let waits = !seekable && kind != SFlag::S_IFCHR;
+        let mut input = BufReader::with_capacity(ahead, Input { file, waits });
+        let mut lines = Vec::new();
+        let mut status = 0;
+        while most == 0 || lines.len() < most {
+            let mut line = Line::default();
+            match input.read_until(end, &mut line.bytes) {
+                Ok(0) => break,
+                Ok(_) if skip > 0 => skip -= 1,
+                Ok(_) => {
+                    if chop && line.bytes.last() == Some(&end) {
+                        line.bytes.pop();
+                    }
+                    let nul = line.bytes.iter().position(|byte| *byte == 0);
+                    line.bytes.truncate(nul.unwrap_or(line.bytes.len()));
+                    line.finish();
+                    lines.push((None, line.text));
+                }
+                // A signal ends the shell.
+                Err(e) if e.kind() == ErrorKind::TimedOut => {
+                    status = 142;
+                    break;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if seekable && !input.buffer().is_empty() {
+            let back = i64::try_from(input.buffer().len()).unwrap_or_default();
+            let fd = input.get_ref().file.try_borrow_as_fd()?;
+            lseek(fd, -back, Whence::SeekCur).map_err(std::io::Error::from)?;
+        }
+        let env = ctx.shell.env_mut();
+        if let Some(line) = lines.first_mut() {
+            line.0.clone_from(&origin);
+        }
+        let lines = ShellValueLiteral::Array(ArrayLiteral::new(lines));
+        if origin.is_some()
+            && let Some((_, var)) = env.get_mut(name)
+        {
+            var.assign(lines, true)?;
+            return Ok(status);
+        }
+        env.update_or_add(
+            name,
+            lines,
+            |_| Ok(()),
+            EnvironmentLookup::Anywhere,
+            EnvironmentScope::Global,
+        )?;
+        Ok(status)
+    })())
+}
+
+struct Input {
+    file: OpenFile,
+    /// It may have nothing yet, and a signal must end the wait.
+    waits: bool,
+}
+
+impl std::io::Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.waits && !brush_core::sys::poll::wait_for_read(&self.file, None)? {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        self.file.read(buf)
+    }
+}
+
 /// The input, unless it is missing or a terminal, and its kind.
-fn input(
-    ctx: &ExecutionContext<'_, DefaultShellExtensions>,
-    options: &Options<'_>,
-) -> Option<(OpenFile, SFlag)> {
-    let file = ctx.try_fd(options.fd)?;
+fn input(ctx: &ExecutionContext<'_, DefaultShellExtensions>, fd: i32) -> Option<(OpenFile, SFlag)> {
+    let file = ctx.try_fd(fd)?;
     if matches!(file, OpenFile::Stream(_)) {
         return None;
     }
@@ -188,6 +296,35 @@ fn input(
         return None;
     }
     Some((file, kind))
+}
+
+/// Goes through the options, each with its value if `valued` names it. Returns the first word
+/// that is none, unless `--` ended them.
+fn each_option<'a>(
+    args: &mut impl Iterator<Item = &'a str>,
+    valued: &str,
+    mut take: impl FnMut(char, &'a str) -> Option<()>,
+) -> Option<Option<&'a str>> {
+    while let Some(arg) = args.next() {
+        let Some(mut flags) = arg.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
+            return Some(Some(arg));
+        };
+        if flags == "-" {
+            break;
+        }
+        while let Some(flag) = flags.chars().next() {
+            flags = &flags[flag.len_utf8()..];
+            let value = if !valued.contains(flag) {
+                ""
+            } else if flags.is_empty() {
+                args.next()?
+            } else {
+                std::mem::take(&mut flags)
+            };
+            take(flag, value)?;
+        }
+    }
+    Some(None)
 }
 
 struct Options<'a> {
@@ -214,44 +351,28 @@ impl<'a> Options<'a> {
             array: None,
             names: Vec::new(),
         };
-        while let Some(arg) = args.next() {
-            let Some(mut flags) = arg.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
-                options.names.push(arg);
-                break;
-            };
-            if flags == "-" {
-                break;
-            }
-            while let Some(flag) = flags.chars().next() {
-                flags = &flags[flag.len_utf8()..];
-                if matches!(flag, 'r' | 's') {
-                    options.raw |= flag == 'r';
-                    continue;
+        let name = each_option(&mut args, "adnNptu", |flag, value| {
+            match flag {
+                'r' => options.raw = true,
+                's' => {}
+                'a' => options.array = Some(value),
+                'd' => options.end = *value.as_bytes().first().unwrap_or(&0),
+                'n' | 'N' => {
+                    options.exact |= flag == 'N';
+                    options.limit = Some(value.parse().ok()?);
                 }
-                let value = if flags.is_empty() {
-                    args.next()?
-                } else {
-                    std::mem::take(&mut flags)
-                };
-                match flag {
-                    'a' => options.array = Some(value),
-                    'd' => options.end = *value.as_bytes().first().unwrap_or(&0),
-                    'n' | 'N' => {
-                        options.exact |= flag == 'N';
-                        options.limit = Some(value.parse().ok()?);
-                    }
-                    // Only a terminal shows the prompt.
-                    'p' => {}
-                    't' => {
-                        let seconds = value.parse().ok().filter(|s| *s >= 0.0)?;
-                        options.timeout = Duration::try_from_secs_f64(seconds).ok();
-                    }
-                    'u' => options.fd = value.parse().ok().filter(|fd| *fd >= 0)?,
-                    _ => return None,
+                // Only a terminal shows the prompt.
+                'p' => {}
+                't' => {
+                    let seconds = value.parse().ok().filter(|s| *s >= 0.0)?;
+                    options.timeout = Duration::try_from_secs_f64(seconds).ok();
                 }
+                'u' => options.fd = value.parse().ok().filter(|fd| *fd >= 0)?,
+                _ => return None,
             }
-        }
-        options.names.extend(args);
+            Some(())
+        })?;
+        options.names.extend(name.into_iter().chain(args));
         Some(options)
     }
 

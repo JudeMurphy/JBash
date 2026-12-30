@@ -206,6 +206,11 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     if let Some(builtin) = shell.builtins_mut().get_mut("read") {
         read::Read::wrap(builtin);
     }
+    for name in ["mapfile", "readarray"] {
+        if let Some(builtin) = shell.builtins_mut().get_mut(name) {
+            builtin.set_fast(read::map_file);
+        }
+    }
     if let Some(builtin) = shell.builtins_mut().get_mut("echo") {
         builtin.set_fast(|ctx, args| printf::echo(ctx, args).map(|r| r.map_err(Into::into)));
     }
