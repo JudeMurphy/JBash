@@ -312,7 +312,7 @@ mod tests {
         let build = |args: &[&str]| {
             assert!(
                 Command::new("/usr/bin/cc")
-                    .arg("-dynamiclib")
+                    .args(["-dynamiclib", "-arch", "x86_64", "-arch", "arm64"])
                     .args(args)
                     .arg(&src)
                     .arg("-o")
@@ -327,7 +327,7 @@ mod tests {
         let error = Core::discover(Some(&file)).err().unwrap();
         assert!(error.to_string().contains("jcore_close_v1"));
         fs::remove_file(&file).unwrap();
-        build(&["-arch", "x86_64", "-arch", "arm64"]);
+        build(&[]);
         let mut core = Core::installed(&home, uid).unwrap();
         assert_eq!(core.read(&Value::Null).unwrap(), Value::Bool(true));
         drop(core);

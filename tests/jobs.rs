@@ -354,22 +354,27 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
         .await
 }
 
-/// Compares two loops in the same shell version, so that a busy computer slows both.
+/// Compares two loops in the same shell version, so that a busy computer slows both. The first
+/// start of a new program is slow, and a busy one gets ten rounds. A loop of simple commands
+/// never stops for a job, one with `eval` does.
 #[tokio::test]
 async fn a_background_job_does_not_slow_a_loop() -> io::Result<()> {
     let tmp = TempDir::new()?;
     let mut best = [Duration::MAX; 2];
-    for _ in 0..3 {
+    for round in 0..10 {
         for (best, job) in best.iter_mut().zip([":", "sleep 20 &>/dev/null &"]) {
             let code =
-                format!("{job}\nfor ((i=0;i<40000;i++)); do x=$i; done; kill $! 2>/dev/null");
+                format!("{job}\nfor ((i=0;i<4000;i++)); do eval x=$i; done; kill $! 2>/dev/null");
             let mut cmd = jbash(tmp.path());
             let start = std::time::Instant::now();
             finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
             *best = start.elapsed().min(*best);
         }
+        if round > 1 && best[1] < best[0] * 3 {
+            break;
+        }
     }
-    assert!(best[1] < best[0] * 4, "alone and with a job: {best:?}");
+    assert!(best[1] < best[0] * 3, "alone and with a job: {best:?}");
     Ok(())
 }
 
