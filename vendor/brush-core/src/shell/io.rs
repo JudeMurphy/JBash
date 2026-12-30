@@ -108,7 +108,7 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
                 if let Some(mut stderr) = stderr() {
                     let _ = self.display_error(&mut stderr, &error);
                 }
-                crate::ExecutionExitCode::from(&error)
+                error.into_result(self).exit_code
             }
         };
         crate::ExecutionResult::from(exit_code)

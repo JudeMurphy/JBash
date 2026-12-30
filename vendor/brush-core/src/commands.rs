@@ -968,8 +968,10 @@ pub(crate) fn broken_pipe<SE: ShellExtensions>(shell: &Shell<SE>) -> Option<Exec
         return None;
     }
     let mut result = ExecutionResult::from(ExecutionExitCode::BrokenPipe);
+    // A subshell only lists the handler of its parent.
     let handled = !shell.traps().is_empty()
-        && traps::TrapSignal::try_from("PIPE").is_ok_and(|pipe| shell.traps().handles(pipe));
+        && traps::TrapSignal::try_from("PIPE")
+            .is_ok_and(|pipe| shell.traps().own_handler(pipe).is_some());
     if !shell.options().interactive && !handled {
         result.next_control_flow = crate::ExecutionControlFlow::ExitShell;
     }

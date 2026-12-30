@@ -74,6 +74,8 @@ fn an_ignored_sigpipe_stays_ignored() -> io::Result<()> {
         "f() { while :; do echo y || return; done; }; f | true; echo ${PIPESTATUS[*]}",
         "exec cat big | true; echo ${PIPESTATUS[*]}",
         "yes | head -1; echo ${PIPESTATUS[*]}",
+        "echo {1..20000} | true; echo ${PIPESTATUS[*]}",
+        "set -e -o pipefail; echo {1..20000} | true; echo no",
     ] {
         for by_script in [false, true] {
             let run = |exe: &std::path::Path| -> io::Result<_> {
@@ -106,6 +108,18 @@ fn an_ignored_sigpipe_stays_ignored() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Such a stage went on for ever, because the handler of its parent counted as its own.
+#[tokio::test]
+async fn a_handler_for_sigpipe_is_not_that_of_a_subshell() -> io::Result<()> {
+    like_bash(&[
+        "trap 'x=1' PIPE; while :; do echo y; done | head -1; echo ${PIPESTATUS[*]}",
+        "trap 'x=1' PIPE; (for ((;;)); do echo y; done) | head -1; echo ${PIPESTATUS[*]}",
+        "trap 'rm -f x' EXIT TERM PIPE; x=$(while :; do echo y; done | head -1); echo $x",
+        "f() { while :; do printf y; done; }; trap 'x=1' PIPE; f | head -c 1; trap -p PIPE",
+    ])
+    .await
 }
 
 /// `! exit 3` ended a script with 0.
