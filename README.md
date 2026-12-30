@@ -28,7 +28,7 @@ The [installer](https://github.com/JudeMurphy/JUtils/blob/main/scripts/install-a
 
 ## For AI agents
 
-JBash runs common pipelines in the shell. Reuse a private [session](docs/session.md) to keep variables and the working directory.
+JBash runs common pipelines in the shell. For [searches without line numbers](bench/README.md#unnumbered-searches), JBash can return the first five matches and report a miss without launching JUtils. On an M3 Ultra, four searches of a warm 8 MiB file in one shell fell from 14.23 to **4.36 ms**. Clipping each hit to 20 bytes took **4.62 ms** down from 43.89 ms. Reuse a private [session](docs/session.md) to keep variables and the working directory.
 
 For read-only file access, connect the JUtils MCP server. Use [Codex project settings](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) or run this in the approved project for Claude Code.
 

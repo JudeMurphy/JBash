@@ -110,6 +110,19 @@ async fn fallback_before_effects() -> io::Result<()> {
 // Hold the shell in read until kqueue is watching. An exit code alone cannot
 // prove that a pipeline actually avoided external processes.
 async fn forked(home: &Path, code: &str, fuse: bool) -> io::Result<bool> {
+    let (forked, out) = watch_command(home, code, fuse).await?;
+    assert!(
+        out.status.success() && out.stderr.is_empty(),
+        "{code} {out:?}"
+    );
+    Ok(forked)
+}
+
+async fn watch_command(
+    home: &Path,
+    code: &str,
+    fuse: bool,
+) -> io::Result<(bool, std::process::Output)> {
     let mut cmd = jbash(home);
     if !fuse {
         cmd.arg("--no-fuse");
@@ -149,11 +162,7 @@ async fn forked(home: &Path, code: &str, fuse: bool) -> io::Result<bool> {
         }
     }
     let out = finish(child, 5).await?;
-    assert!(
-        out.status.success() && out.stderr.is_empty(),
-        "{code} {out:?}"
-    );
-    Ok(event[0].fflags().contains(FilterFlag::NOTE_FORK))
+    Ok((event[0].fflags().contains(FilterFlag::NOTE_FORK), out))
 }
 
 #[test]
@@ -181,6 +190,75 @@ fn closed_output_matches_native() -> io::Result<()> {
                 .output()
         };
         assert_eq!(invoke(true)?, invoke(false)?, "{code}");
+    }
+    Ok(())
+}
+
+#[test]
+fn batch_search_on_a_closed_reader_with_sigpipe_suppressed() -> io::Result<()> {
+    use nix::libc;
+    use nix::sys::signal::{SigSet, Signal};
+    use std::os::{fd::AsRawFd as _, unix::net::UnixStream};
+    let Some(exe) = std::env::var_os("JBASH_TEST_JUTILS") else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    fs::create_dir_all(home.join(".local/bin"))?;
+    symlink(exe, home.join(".local/bin/jutils"))?;
+    let mut blocked = SigSet::empty();
+    blocked.add(Signal::SIGPIPE);
+    for kind in ["mask", "socket", "pipe"] {
+        let (reader, writer) = std::io::pipe()?;
+        drop(reader);
+        let (socket, _peer) = UnixStream::pair()?;
+        if kind == "socket" {
+            let on = 1i32;
+            // SAFETY: setsockopt reads one integer on this test's socket.
+            let rc = unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_NOSIGPIPE,
+                    (&raw const on).cast(),
+                    size_of::<i32>() as _,
+                )
+            };
+            assert_eq!(rc, 0);
+            socket.shutdown(std::net::Shutdown::Write)?;
+        } else if kind == "pipe" {
+            // SAFETY: only set the output flag on this test's pipe.
+            let rc = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETNOSIGPIPE, 1) };
+            assert_eq!(rc, 0);
+        }
+        for flag in ["", "-N ", "-n "] {
+            let code = format!(
+                r#"LC_ALL=C ~/.local/bin/jutils batch rg {flag}'fn|abc' src/a.rs :: head -1; echo "$? ${{PIPESTATUS[*]}}" >&2"#
+            );
+            let invoke = |mut cmd: Command| -> io::Result<_> {
+                if kind == "mask" {
+                    // SAFETY: only change the child's signal mask between fork and exec.
+                    unsafe {
+                        cmd.pre_exec(move || blocked.thread_block().map_err(io::Error::from))
+                    };
+                }
+                let cmd = cmd.as_std_mut().args(["-c", &code]);
+                if kind == "socket" {
+                    cmd.stdout(std::os::fd::OwnedFd::from(socket.try_clone()?));
+                } else {
+                    cmd.stdout(writer.try_clone()?);
+                }
+                cmd.output()
+            };
+            let reference = invoke(shell(Path::new("/bin/bash"), home))?;
+            assert!(reference.status.success());
+            assert_eq!(reference.stderr, b"0 0\n");
+            let mut control = jbash(home);
+            control.arg("--no-fuse");
+            assert_eq!(invoke(control)?, reference, "{kind} {flag}");
+            assert_eq!(invoke(jbash(home))?, reference, "{kind} {flag}");
+        }
     }
     Ok(())
 }
@@ -253,7 +331,37 @@ async fn reads_share_the_shell_and_preserve_status() -> io::Result<()> {
         compare(home, hits, true).await?;
         assert!(forked(home, hits, false).await?);
         assert!(!forked(home, hits, true).await?);
+        let bare = r#"u=~/.local/bin/jutils
+            LC_ALL=C "$u" batch rg 'fn|abc' src/a.rs :: head -2
+            LC_ALL=C "$u" batch rg -N '^fn' src/a.rs :: head -1 :: cut -c1-3
+            LC_ALL=C "$u" batch rg 'abc|zzz' src/a.rs :: cut -c1-2 :: head -1"#;
+        compare(home, bare, true).await?;
+        let no_hit = r#"LC_ALL=C ~/.local/bin/jutils batch rg 'miss|none' checks :: head -5"#;
+        let (spawned, out) = watch_command(home, no_hit, true).await?;
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, b"jutils: rg before :: returned 1\n");
+        assert!(!spawned, "a single miss launched JUtils");
+        assert!(!forked(home, bare, true).await?);
+        let closed_diagnostics = |fuse: bool| -> io::Result<_> {
+            let (reader, writer) = std::io::pipe()?;
+            drop(reader);
+            let mut cmd = jbash(home);
+            if !fuse {
+                cmd.arg("--no-fuse");
+            }
+            cmd.as_std_mut()
+                .args(["-c", &format!("{no_hit}; echo \"$?\"")])
+                .stderr(writer)
+                .output()
+        };
+        assert_eq!(closed_diagnostics(true)?, closed_diagnostics(false)?);
         for code in [
+            r#"LC_ALL=C ~/.local/bin/jutils batch rg -N 'miss|none' src/a.rs :: cut -c1-2 :: head -2; echo "$? ${PIPESTATUS[*]} $_""#,
+            "LC_ALL=C ~/.local/bin/jutils batch rg 'miss|none' src/a.rs :: head -1 2>/dev/null",
+            "LC_ALL=C ~/.local/bin/jutils batch rg 'miss|none' src/a.rs :: head -1 | cat",
+            "LC_ALL=C ~/.local/bin/jutils batch rg 'fn|abc' src/a.rs :: head -2 ::: rg -N '^fn' src/a.rs :: head -1 :: cut -c1-3",
+            "LC_ALL=C ~/.local/bin/jutils batch rg 'miss|absent' src/a.rs :: head -5 ::: head -1 src/a.rs",
             "LC_ALL=C ~/.local/bin/jutils batch rg -n miss src/a.rs :: head -5 ::: head -1 src/a.rs",
             "LC_ALL=C ~/.local/bin/jutils batch rg -n fn src//a.rs :: head -1",
             "export RIPGREP_CONFIG_PATH=custom; ~/.local/bin/jutils batch rg -n fn src/a.rs :: head -1",

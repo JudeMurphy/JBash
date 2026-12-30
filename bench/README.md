@@ -167,6 +167,31 @@ Group medians in milliseconds on an Apple M3 Ultra, macOS 27.0.1, warm files, co
 
 On 4 MiB, awk can exit after five lines. It finished a single search sooner at each client count. JBash scans to the end to check for binary data. With four searches per shell and 30 clients, the median of per-client CPU averages fell from 41.11 to 6.03 ms and median peak RSS fell from 19.63 to 5.44 MiB. A separate 23-round run with only the two JBash builds measured 60.26 to 14.67 ms on this workload. The new build won all 276 pairs across both sizes, both search counts and all three client counts in that repeat.
 
+## Unnumbered searches
+
+Use `LC_ALL=C jutils batch rg 'entry|warning' log :: head -5` for the first five matching lines without line numbers. With a matching JUtils, JBash can handle this single batch inside the shell in the C locale when stderr is a blocking pipe and SIGPIPE can be delivered. A miss returns 1 and emits the same diagnostic as the CLI. The reader stops matching after five hits and checks the rest of the file for binary data. The `-m` controls can stop reading after the fifth match.
+
+Each agent started one fresh shell on an M3 Ultra. These are warm-file median wall times in milliseconds until all clients finished, with a blocking stderr pipe. The first number uses JBash `4fa1133` and JUtils `5dbd3e6`. The second uses matching new arm64 builds. Each row used 17 randomized pairs per client count. A clipped search takes the first 20 bytes of each match before selecting five lines.
+
+| Searches per shell | 1 client | 10 clients | 30 clients |
+|---|---:|---:|---:|
+| One, 8 MiB | 5.16 → 2.97 | 8.91 → 4.97 | 18.26 → 10.97 |
+| Four, 8 MiB | 14.23 → 4.36 | 22.87 → 7.37 | 51.51 → 18.64 |
+| Four clipped, 8 MiB | 43.89 → 4.62 | 52.12 → 7.43 | 90.64 → 19.15 |
+
+For one client with a 4 KiB file, one search went from 4.52 to 2.39 ms and four from 10.26 to 2.53 ms. Each new single-client case won all 17 pairs. Four clipped 8 MiB searches used 41.50 → 3.97 ms of CPU. These timings exclude model latency and terminal rendering.
+
+An independent 17-round comparison used the universal macOS binaries and added external programs. A single clipped 8 MiB search took 3.69 ms with the new pair and 3.57 ms with macOS awk, the fastest external command tested. Repeating it four times took 47.35 ms with the older pair, 5.60 ms with the new pair and 12.57 ms with awk. External programs can stop reading after the fifth match.
+
+Put the earlier releases in `$OLD`, the new arm64 pair in `$NEW` and universal binaries in `$UNIVERSAL`. Run from the JBash root with ripgrep 16.0.0 and mawk 1.3.4 (20261228) on PATH. The fourth command checks the regular-file stderr fallback.
+
+```sh
+python3 -I bench/head.py "$OLD/jbash" "$NEW/jbash" --before-jutils "$OLD/jutils" --rg-head "$NEW/jutils" --unnumbered --agent-pipe --paired-only --rounds 17 --seed 301248
+python3 -I bench/head.py "$OLD/jbash" "$NEW/jbash" --before-jutils "$OLD/jutils" --rg-head "$NEW/jutils" --unnumbered --agent-pipe --paired-only --rounds 17 --rg-cut --cut-first --seed 301249
+python3 -I bench/head.py "$OLD/jbash" "$UNIVERSAL/jbash" --before-jutils "$OLD/jutils" --rg-head "$UNIVERSAL/jutils" --unnumbered --agent-pipe --rg-cut --cut-first --clients 1 --rounds 17 --seed 301337
+python3 -I bench/head.py "$OLD/jbash" "$NEW/jbash" --before-jutils "$OLD/jutils" --rg-head "$NEW/jutils" --unnumbered --clients 10 --paired-only --rounds 37 --seed 301250
+```
+
 ## First five search hits
 
 The baseline used the installed JBash `a3271f7` built with JUtils `931d639`. Build the new shell with the reader from JUtils `d8d9c93`. The test points both shells at the same JUtils executable from `84981a3`, so changes to standalone CLI speed cannot account for the difference.

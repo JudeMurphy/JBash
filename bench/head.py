@@ -19,6 +19,8 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--rounds", type=int, default=11)
+    parser.add_argument("--clients", type=int, nargs="+", default=[1, 10, 30],
+                        help="fresh shells per group, e.g. --clients 1 for a single agent")
     parser.add_argument("--seed", type=int, default=281226)
     command = parser.add_mutually_exclusive_group()
     command.add_argument("--grep", choices=["dense", "sparse"],
@@ -35,6 +37,8 @@ def main():
                          help="compare JUtils batch rg -n 'entry|warning' FILE :: head -5 with native tools")
     command.add_argument("--rg-tail", type=Path,
                          help="keep the last five matching lines in the search comparison")
+    parser.add_argument("--unnumbered", action="store_true", help="omit line numbers with --rg-head")
+    parser.add_argument("--agent-pipe", action="store_true", help="capture diagnostics through a blocking pipe")
     parser.add_argument("--rg-cut", action="store_true", help="also cut the first 20 bytes in a search preview")
     parser.add_argument("--cut-first", action="store_true", help="cut before head or tail in the --rg-cut batch")
     parser.add_argument("--before-jutils", type=Path, help="pair the old shell with its own JUtils")
@@ -50,8 +54,10 @@ def main():
     parser.add_argument("--small-control", action="store_true",
                         help="only compare the two JBash builds at 30 clients, 4 KiB, four previews")
     args = parser.parse_args()
-    if args.rounds < 1:
-        parser.error("rounds must be positive")
+    if args.rounds < 1 or any(not 1 <= n <= 30 for n in args.clients):
+        parser.error("use positive rounds and 1 to 30 clients")
+    if args.small_control and 30 not in args.clients:
+        parser.error("--small-control needs 30 clients")
     rng = random.Random(args.seed)
     shells = {"before": [args.before.resolve()], "after": [args.after.resolve()],
               "native": [args.after.resolve(), "--no-fuse"],
@@ -59,6 +65,9 @@ def main():
     if args.variable:
         shells.update(ksh=["/bin/ksh"], zsh=["/bin/zsh", "-f"], dash_head=["/bin/dash"])
     search = args.rg_head or args.rg_tail
+    if args.unnumbered and not args.rg_head:
+        parser.error("--unnumbered requires --rg-head")
+    numbering = "" if args.unnumbered else " -n"
     if args.rg_cut and not search:
         parser.error("--rg-cut requires --rg-head or --rg-tail")
     if args.cut_first and not args.rg_cut:
@@ -85,7 +94,7 @@ def main():
             peers["mawk"] = "mawk '{a[NR%5]=substr($0,1,20)} END{for(i=NR>5?NR-4:1;i<=NR;i++) print a[i%5]}' {size}"
         shells.update((name, ["/bin/dash"]) for name in peers)
     wide = args.wide or args.utilities or args.pipe_cut
-    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack, ThreadPoolExecutor(30) as pool:
+    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack, ThreadPoolExecutor(max(args.clients)) as pool:
         env = dict(HOME=tmp, PATH="/usr/bin:/bin", LC_ALL="C", TMPDIR=tmp)
         if search:
             Path(tmp, "rg").symlink_to(Path(shutil.which("rg") or "rg").resolve(strict=True))
@@ -94,7 +103,7 @@ def main():
                     if path := shutil.which(tail):
                         Path(tmp, tail).symlink_to(Path(path).absolute())
                         shells["rg_" + tail] = ["/bin/dash"]
-            if args.rg_cut or args.rg_tail:
+            if args.rg_cut or args.rg_tail or args.unnumbered:
                 shells["awk"] = ["/bin/dash"]
                 if mawk := shutil.which("mawk"):
                     Path(tmp, "mawk").symlink_to(Path(mawk).absolute())
@@ -116,6 +125,8 @@ def main():
         line = b"log entry with enough text for a preview" + b"." * 23 + b"\n"
         assert len(line) == 64
         miss = line.replace(b"entry", b"other")
+        # Make duplicates, reversed output and a tail in place of a head observable.
+        first_five = [f"{n:03}".encode() + line[3:] for n in range(1, 6)]
         if args.hits == "codes":
             line = b"E12:" + line[4:]
         sizes = (4096, args.large_mib << 20)
@@ -129,7 +140,8 @@ def main():
             elif wide:
                 payload = (line[:-1].ljust(size // 4 - 1, b".") + b"\n") * 4
             else:
-                payload = line * 5 + rest * (size // len(line) - 5)
+                prefix = b"".join(first_five) if args.unnumbered else line * 5
+                payload = prefix + rest * (size // len(line) - 5)
             Path(tmp, str(size)).write_bytes(payload)
         expected = (line[:20] + b"\n" if args.tail_cut or wide else line) * (4 if wide else 5)
         if args.grep:
@@ -145,7 +157,7 @@ def main():
             if search:
                 end = "tail -5" if args.rg_tail else "head -5"
                 if name in ("before", "after", "native"):
-                    script = f"jutils batch rg -n '{pattern}' {size}"
+                    script = f"jutils batch rg{numbering} '{pattern}' {size}"
                     cut = " :: cut -c1-20" if args.rg_cut else ""
                     end = " :: " + end
                     script += cut + end if args.cut_first else end + cut
@@ -157,11 +169,13 @@ def main():
                         program = ('/' + pattern + '/{r[j+0]=NR;a[j+0]=$0;if(++j==5){j=0;full=1}} '
                                    'END{n=full?5:j;for(i=0;i<n;i++){k=full?(i+j)%5:i;print ' + value + '}}')
                     else:
-                        value = 'substr(NR ":" $0,1,20)' if args.rg_cut else 'NR ":" $0'
+                        value = '$0' if args.unnumbered else 'NR ":" $0'
+                        if args.rg_cut:
+                            value = f"substr({value},1,20)"
                         program = "/entry|warning/{print " + value + "; if (++n == 5) exit}"
                     script = f"{name} '{program}' {size}"
                 else:
-                    source = "rg -n" if name.startswith("rg") else "grep -En"
+                    source = ("rg" if name.startswith("rg") else "grep -E") + numbering
                     if name in ("rg_gtail", "rg_uu-tail"):
                         end = name[3:] + " -5"
                     if name.endswith("_max"):
@@ -191,20 +205,31 @@ def main():
                 cmd = [*shell, "batch", *((stage + [":::"]) * repeats)[:-1]]
             else:
                 cmd = [*shell, "-c", "; ".join([script] * repeats)]
-            with open(os.devnull, "rb") as stdin, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            with open(os.devnull, "rb") as stdin, tempfile.TemporaryFile() as out, ExitStack() as streams:
+                if args.agent_pipe:
+                    read_fd, write_fd = os.pipe()
+                    reader = streams.enter_context(os.fdopen(read_fd, "rb"))
+                    err = streams.enter_context(os.fdopen(write_fd, "wb"))
+                else:
+                    err = streams.enter_context(tempfile.TemporaryFile())
                 files = [(os.POSIX_SPAWN_DUP2, fd.fileno(), i) for i, fd in enumerate((stdin, out, err))]
                 ready.wait(timeout=30)
                 start = time.perf_counter_ns()
                 # Match a terminal launch. Python ignores SIGPIPE, changing grep's status and stderr.
                 pid = os.posix_spawn(cmd[0], cmd, old_env if name == "before" else env,
                                      file_actions=files, setsigdef=(signal.SIGPIPE,))
+                if args.agent_pipe:
+                    err.close()
+                    diagnostics = reader.read()
                 _, status, usage = os.wait4(pid, 0)
                 end = time.perf_counter_ns()
-                out.seek(0)
-                if status or err.tell() or out.read() != expected * repeats:
+                if not args.agent_pipe:
                     err.seek(0)
+                    diagnostics = err.read(200)
+                out.seek(0)
+                if status or diagnostics or out.read() != expected * repeats:
                     raise RuntimeError(f"wrong result for {cmd}, exit {os.waitstatus_to_exitcode(status)}, "
-                                       f"stderr {err.read(200)!r}")
+                                       f"stderr {diagnostics[:200]!r}")
                 return start, end, usage
 
         names = ["before", "after"] if args.small_control or args.paired_only else list(shells)
@@ -213,9 +238,9 @@ def main():
                 rows = size // len(line)
                 step = {"early": rows, "sparse": 4096, "codes": 4096}.get(args.hits, 1)
                 numbers = range(1, rows + 1, step)[-5:] if args.rg_tail else range(1, 6)
-                hits = (f"{n}:".encode() + line for n in numbers)
+                hits = first_five if args.unnumbered else (f"{n}:".encode() + line for n in numbers)
                 expected = b"".join(row[:20] + b"\n" if args.rg_cut else row for row in hits)
-            for clients in (1, 10, 30):
+            for clients in args.clients:
                 for repeats in (1, 4):
                     if args.small_control and (size, clients, repeats) != (4096, 30, 4):
                         continue
@@ -227,7 +252,7 @@ def main():
                             start, end, usage = zip(*(job.result() for job in jobs))
                             print(json.dumps(dict(
                                 size=size, clients=clients, pipelines=repeats, trial=trial, shell=name, hits=args.hits,
-                                wall_ms=(max(end) - min(start)) / 1e6,
+                                agent_pipe=args.agent_pipe, wall_ms=(max(end) - min(start)) / 1e6,
                                 cpu_ms=sum(u.ru_utime + u.ru_stime for u in usage) * 1000 / clients,
                                 rss_mib=statistics.median(u.ru_maxrss for u in usage) / (1 << 20),
                                 blocks=sum(u.ru_inblock + u.ru_oublock for u in usage),

@@ -86,6 +86,7 @@ enum Input {
 struct Results<'a> {
     bytes: Vec<u8>,
     statuses: [u8; 8],
+    search_miss: bool,
     /// The name and last word of a single command.
     completed: Option<(&'a str, String)>,
 }
@@ -183,6 +184,13 @@ pub(crate) async fn run(
     }
     let params = moved.as_ref().unwrap_or(params);
     let mut stdout = params.try_stdout(shell)?;
+    if results.search_miss {
+        // One atomic pipe write. If the reader closed, let JUtils handle SIGPIPE.
+        params
+            .try_stderr(shell)?
+            .write_all(b"jutils: rg before :: returned 1\n")
+            .ok()?;
+    }
     let written = stdout.write_all(&results.bytes);
     if let Err(error) = written.and_then(|()| stdout.flush()) {
         let status = &mut results.statuses[last];
@@ -327,6 +335,15 @@ fn separate(
     (!read).then_some(())
 }
 
+fn diagnostic_pipe(stderr: Option<OpenFile>) -> bool {
+    let Some(OpenFile::Stderr(fd)) = stderr else {
+        return false;
+    };
+    !jutils_reads::stdio::inherited_closed(fd.as_raw_fd())
+        && jutils_reads::stdio::writable(fd.as_raw_fd())
+        && nix::sys::stat::fstat(fd).is_ok_and(|s| s.st_mode & libc::S_IFMT == libc::S_IFIFO)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn read_all<'a>(
     commands: &[(&'a SimpleCommand, &str, bool)],
@@ -342,8 +359,21 @@ fn read_all<'a>(
     let opts = shell.options();
     let single = stages.len() == 1;
     let first = stages[0].as_slice();
-    if first.contains(&"rg") && shell.env().is_set("RIPGREP_CONFIG_PATH") {
-        return None;
+    if first.contains(&"rg") {
+        use nix::sys::signal::{SigSet, Signal};
+        // When no signal is delivered JUtils treats EPIPE on a search as success.
+        if shell.env().is_set("RIPGREP_CONFIG_PATH")
+            || SigSet::thread_get_mask().ok()?.contains(Signal::SIGPIPE)
+        {
+            return None;
+        }
+        if let Some(out) = stdout {
+            let fd = out.try_borrow_as_fd().ok()?;
+            // SAFETY: this reads the flag on a borrowed pipe or socket without changing it.
+            if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETNOSIGPIPE) } != 0 {
+                return None;
+            }
+        }
     }
     let second = stages.get(1).map_or(&[][..], Vec::as_slice);
     let last = stages.last()?.as_slice();
@@ -365,6 +395,7 @@ fn read_all<'a>(
     let scoped_c = scoped[0];
     let c = scoped_c || shell_c;
     let mut completed = None;
+    let mut search_miss = false;
     // These paths can replace several live pipes and child stdio handles.
     // Probe actual headroom, including inherited descriptors, before reading.
     if let Some(stdout) = stdout
@@ -465,6 +496,18 @@ fn read_all<'a>(
             let (status, mut bytes, paired) = if let Some(input) = input {
                 let (status, bytes) = from_input(input, first, c)?;
                 (status, bytes, false)
+            } else if single
+                && in_place
+                && c
+                && first.starts_with(&["jutils", "batch", "rg"])
+                && first.contains(&"head")
+                && !first.contains(&":::")
+                && diagnostic_pipe(params.try_stderr(shell))
+            {
+                let (code, bytes) =
+                    jutils_reads::single_search(shell.working_dir(), &first[2..], c)?;
+                search_miss = code == 1;
+                (code, bytes, false)
             } else if matches!(source, ["head" | "tail", ..])
                 && matches!(second, ["cut", flag] if flag.starts_with("-c1-"))
             {
@@ -535,6 +578,7 @@ fn read_all<'a>(
     Some(Results {
         bytes,
         statuses,
+        search_miss,
         completed,
     })
 }
