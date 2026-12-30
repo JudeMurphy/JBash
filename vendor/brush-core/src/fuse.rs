@@ -197,9 +197,12 @@ pub(crate) async fn run(
         if error.kind() == io::ErrorKind::BrokenPipe {
             *status = 141;
         } else {
-            let tool = stages[last][0];
-            let _ = writeln!(params.stderr(shell), "{tool}: stdout: {error}");
-            *status = 1;
+            let (text, code) = match stages[last][0] {
+                "git" => ("fatal: write failure on standard output".to_owned(), 128),
+                tool => (format!("{tool}: stdout"), 1),
+            };
+            let _ = writeln!(params.stderr(shell), "{text}: {error}");
+            *status = code;
         }
     }
     if let Some((name, arg)) = results.completed {
@@ -324,6 +327,9 @@ fn separate(
     if words().any(|word| matches!(word, "ls" | "find" | "stat")) {
         return None;
     }
+    if stages[0][0] == "git" && seen_by_git(output, &stages[0]) {
+        return None;
+    }
     let known = match fs::metadata(output) {
         Ok(meta) if meta.is_file() => (meta.dev(), meta.ino()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(()),
@@ -333,6 +339,25 @@ fn separate(
     let read = matches!(input, Some(Input::File(file)) if same(file.metadata()))
         || words().any(|word| same(fs::metadata(shell.absolute_path(Path::new(word)))));
     (!read).then_some(())
+}
+
+/// Whether Git could find this file, which the shell makes or empties before Git starts: as a
+/// part of a repository, as settings, or as a file with the name of a revision.
+fn seen_by_git(output: &Path, words: &[&str]) -> bool {
+    let name = output.to_string_lossy().to_lowercase();
+    let settings = [".gitconfig", "gitconfig", "config"];
+    let inside = |folder: &Path| {
+        let there = |name| fs::symlink_metadata(folder.join(name)).is_ok();
+        folder.ends_with(".git") || there("HEAD") && there("objects")
+    };
+    let Some(folder) = output.parent().and_then(|p| fs::canonicalize(p).ok()) else {
+        return true;
+    };
+    settings.iter().any(|end| Path::new(&name).ends_with(end))
+        || words
+            .iter()
+            .any(|word| !word.is_empty() && Path::new(&name).ends_with(word.to_lowercase()))
+        || folder.ancestors().any(inside)
 }
 
 fn diagnostic_pipe(stderr: Option<OpenFile>) -> bool {
@@ -493,7 +518,13 @@ fn read_all<'a>(
                 return None;
             }
             let source = first.strip_prefix(&["jutils"]).unwrap_or(first);
-            let (status, mut bytes, paired) = if let Some(input) = input {
+            let (status, mut bytes, paired) = if let ["git", args @ ..] = first {
+                if input.is_some() {
+                    return None;
+                }
+                let name = commands[0].0.word_or_name.as_ref()?.value.as_str();
+                (0, git(shell, name, args)?, false)
+            } else if let Some(input) = input {
                 let (status, bytes) = from_input(input, first, c)?;
                 (status, bytes, false)
             } else if single
@@ -556,7 +587,14 @@ fn read_all<'a>(
                 completed = Some((name, arg));
                 bytes
             } else {
+                // Git writes one commit after the other and ends with the first filter that
+                // does not wait for the last one.
+                let mut live = first[0] == "git" && first.contains(&"log");
                 for (index, stage) in stages.iter().enumerate().skip(if paired { 2 } else { 1 }) {
+                    if live && ends_early(stage, &bytes) {
+                        return None;
+                    }
+                    live &= matches!(stage[0], "cat" | "head");
                     if let Some(limit) = head(stage) {
                         if bytes.len() >= SHORT {
                             return None;
@@ -658,6 +696,15 @@ fn stage<'a>(
         "readlink" | "/usr/bin/readlink" => ("readlink", "/usr/bin/readlink"),
         "realpath" | "/bin/realpath" => ("realpath", "/bin/realpath"),
         "uniq" | "/usr/bin/uniq" => ("uniq", "/usr/bin/uniq"),
+        // Which one it is counts later. It never reads what comes before it.
+        path if place.0
+            && (path == "git"
+                || path.starts_with('/')
+                    && path.ends_with("/git")
+                    && literal::literal(path.as_bytes())) =>
+        {
+            ("git", "")
+        }
         "jutils" | "~/.local/bin/jutils" => ("jutils", ""),
         path if path.starts_with('/')
             && path.ends_with("/jutils")
@@ -700,7 +747,7 @@ fn stage<'a>(
     if shell.funcs().get(name).is_some()
         || shell.builtins().get(name).is_some()
         || shell.aliases().contains_key(name)
-        || (tool != "jutils"
+        || (!expected.is_empty()
             && nix::unistd::access(expected, nix::unistd::AccessFlags::X_OK).is_err())
     {
         return None;
@@ -708,18 +755,13 @@ fn stage<'a>(
     if tool == "jutils" {
         let path = if name.starts_with('~') {
             shell.home_dir()?.join(".local/bin/jutils")
-        } else if name.starts_with('/') {
-            name.into()
         } else {
-            shell
-                .program_location_cache()
-                .get(name)
-                .or_else(|| shell.resolve_command_in_path(name))?
+            program(shell, name)?
         };
         if !path.is_absolute() || !compatible_jutils(&path) {
             return None;
         }
-    } else if name == tool {
+    } else if name == tool && tool != "git" {
         let system_first = expected.starts_with("/usr/bin/")
             && shell.env_str("PATH")?.split(':').next() == Some("/usr/bin");
         if let Some(cached) = shell.program_location_cache().get(name) {
@@ -731,6 +773,30 @@ fn stage<'a>(
         }
     }
     Some((cmd, tool, scoped))
+}
+
+/// The program that this name starts.
+fn program(shell: &Shell<impl ShellExtensions>, name: &str) -> Option<std::path::PathBuf> {
+    if name.starts_with('/') {
+        return Some(name.into());
+    }
+    shell
+        .program_location_cache()
+        .get(name)
+        .or_else(|| shell.resolve_command_in_path(name))
+}
+
+/// What Git would print. Refs, objects and settings are read here, without its program.
+fn git(shell: &Shell<impl ShellExtensions>, name: &str, args: &[&str]) -> Option<Vec<u8>> {
+    use crate::variables::ShellValue;
+    let program = program(shell, name)?;
+    let variables = shell.env().iter_exported().filter_map(|(name, var)| {
+        let ShellValue::String(value) = var.value() else {
+            return None; // compose_env skips arrays and unset variables.
+        };
+        Some((name.into(), value.into()))
+    });
+    jutils_reads::git(shell.working_dir(), &program, variables, args)
 }
 
 /// Takes a redirection that a read can follow. The reads here have no error messages, a
@@ -807,6 +873,21 @@ fn head(stage: &[&str]) -> Option<usize> {
     n.parse::<u16>().ok().map(usize::from)
 }
 
+/// Whether this filter can end before it has read all of the text.
+fn ends_early(stage: &[&str], text: &[u8]) -> bool {
+    match stage[0] {
+        "head" => head(stage).is_none_or(|limit| {
+            let mut ends = memchr_iter(b'\n', text);
+            ends.nth(limit - 1).is_some_and(|end| end + 1 < text.len())
+        }),
+        "grep" => stage
+            .iter()
+            .any(|word| word.starts_with('-') && word.contains(['q', 'm', 's'])),
+        "sed" => stage.iter().any(|word| word.contains('q')),
+        _ => false,
+    }
+}
+
 fn count(n: usize) -> Vec<u8> {
     format!("{n:8}\n").into_bytes()
 }
@@ -825,6 +906,26 @@ pub(crate) fn folder_search(
     if !folders
         || !shell.options().fuse_pipelines
         || program != Path::new("/usr/bin/grep")
+        || !files_of_any_size(shell)
+    {
+        return None;
+    }
+    let jutils = std::env::current_exe().ok()?.with_file_name("jutils");
+    compatible_jutils(&jutils).then_some(jutils)
+}
+
+/// The JUtils next to this shell compares files with Git's index faster than Git. What it does
+/// not know, it hands to the first Git on PATH in the same process.
+pub(crate) fn git_state(
+    shell: &Shell<impl ShellExtensions>,
+    program: &Path,
+    args: &[String],
+) -> Option<std::path::PathBuf> {
+    if program.file_name().is_none_or(|name| name != "git")
+        || !shell.options().fuse_pipelines
+        || !jutils_reads::git_state(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        || !shell.env().get("PATH").is_some_and(|(_, path)| path.is_exported())
+        || shell.resolve_command_in_path("git")? != program
         || !files_of_any_size(shell)
     {
         return None;

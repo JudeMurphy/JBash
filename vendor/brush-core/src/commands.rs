@@ -772,9 +772,10 @@ pub(crate) fn execute_external_command(
         .collect::<Vec<_>>();
 
     // Before we lose ownership of the open files, figure out if stdin will be a terminal.
-    let child_stdin_is_terminal = context
-        .try_fd(openfiles::OpenFiles::STDIN_FD)
-        .is_some_and(|f| f.is_terminal());
+    let is_terminal = |fd| context.try_fd(fd).is_some_and(|file| file.is_terminal());
+    let child_stdin_is_terminal = is_terminal(openfiles::OpenFiles::STDIN_FD);
+    #[cfg(target_os = "macos")]
+    let child_stdout_is_terminal = is_terminal(openfiles::OpenFiles::STDOUT_FD);
 
     // Figure out if we should be setting up a new process group.
     let new_pg = matches!(
@@ -808,6 +809,13 @@ pub(crate) fn execute_external_command(
         request.program = jutils;
         request.argv0 = "jutils".to_owned();
         request.args.insert(0, "grep".to_owned());
+    } else if !child_stdout_is_terminal
+        && let Some(jutils) =
+            crate::fuse::git_state(context.shell, executable_path, &request.args)
+    {
+        request.program = jutils;
+        request.argv0 = "jutils".to_owned();
+        request.args.insert(0, "git".to_owned());
     }
 
     // Set up process group state.

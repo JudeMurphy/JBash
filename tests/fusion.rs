@@ -1844,3 +1844,131 @@ async fn folder_searches_use_the_jutils_next_to_the_shell() -> io::Result<()> {
     assert_eq!(ask(&program, None, line, "C").await?, native);
     Ok(())
 }
+
+/// A repository with three commits, a tag and a branch, for the Git that this Mac has.
+async fn repository(home: &Path) -> io::Result<bool> {
+    let code = r#"export GIT_CONFIG_NOSYSTEM=1; git init -q -b main repo && cd repo || exit
+        c='git -c user.name=A -c user.email=a@example.com commit -qm'
+        # A file as new as the index has to be read again, and Git writes a later index then.
+        for i in 1 2 3; do echo "line $i" >> text; touch -t 202001010000 text; git add text; $c "change $i"; done
+        git tag v1 HEAD~1; git branch new; mkdir ../other below
+        printf '[log]\n\tdecorate = full\n' > ../other/.gitconfig"#;
+    let out = run(shell(Path::new("/bin/bash"), home).args(["-c", code]), "").await?;
+    assert!(out.status.success(), "{out:?}");
+    // Without Xcode `/usr/bin/git` only looks for another one, and JBash starts it.
+    Ok(Path::new("/Applications/Xcode.app/Contents/Developer/usr/bin/git").is_file())
+}
+
+#[tokio::test]
+async fn git_reads_skip_children() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    if !repository(home).await? {
+        return Ok(());
+    }
+    let code = r#"git -C repo log --oneline -3; git -C repo -C below rev-parse HEAD
+        cd repo; rev=HEAD~1; n=2
+        git log --oneline -$n | cut -c1-60 | head -2; echo "$? ${PIPESTATUS[*]}"
+        git log -3 --format='%h %s' $rev 2>/dev/null | grep -n change
+        git show HEAD:text | sed -n 1,2p; git show "$rev:text" 2>&1 | wc -l
+        h=$(git rev-parse HEAD); t=$(git rev-parse --show-toplevel); echo "$h ${t##*/}"
+        git branch --show-current
+        if git cat-file -e HEAD:text; then echo there; fi
+        git rev-parse --short v1 > ../out; cat ../out
+        for f in text; do git show HEAD:$f | tail -1; done
+        /usr/bin/git rev-parse HEAD; echo "$_"
+        GIT_DIR=/none; git rev-parse HEAD v1; echo "$_"
+        hash -t git
+        git log --oneline -3 | head -3 | cat"#;
+    compare(home, code, true).await?;
+    assert!(forked(home, code, false).await?);
+    assert!(!forked(home, code, true).await?);
+    // Git writes each commit on its own. A filter that ends before the last one ends Git too.
+    for filter in ["head -1", "cat | head -n 2", "grep -q change", "sed 1q"] {
+        let code = format!("git -C repo log --oneline -3 | {filter}");
+        assert!(forked(home, &code, true).await?, "{code}");
+    }
+    Ok(())
+}
+
+/// The shell opens the output before Git starts, and its variables count, not those it got.
+#[tokio::test]
+async fn git_sees_the_files_and_variables_of_the_shell() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    repository(home).await?;
+    for code in [
+        "f=.git/refs/heads/main; cp $f ../keep; git rev-parse HEAD > $f; echo $?; cp ../keep $f",
+        "f=~/.gitconfig; printf '[core]\n\tabbrev = 12\n' > $f; git log -1 --format=%h > $f; cat $f; rm $f",
+        "git log --oneline -1 new > new; echo $?; cat new; rm new",
+        "git -C .. -C repo log --oneline -1 new > NEW; echo $?; cat NEW; rm NEW",
+        "git log --oneline -1 new; git log --oneline -1 > new; cat new; rm new",
+        "git show HEAD:text > text; echo $?; cat text",
+        "git show HEAD~1:text >> text; cat text; git show HEAD:text > text",
+        "git rev-parse HEAD >&-; echo $?",
+        "git rev-parse HEAD < /dev/null",
+        "GIT_DIR=/none git rev-parse HEAD; echo $?",
+        "export GIT_DIR=/none; git rev-parse HEAD; echo $?",
+        "HOME=$PWD/../other; git log --oneline -1",
+        "export HOME=$PWD/../other; git log --oneline -1; unset HOME; git log --oneline -1",
+        "unset PATH; git rev-parse HEAD 2>/dev/null; echo $?",
+        "PATH=/none; git rev-parse HEAD 2>/dev/null; echo $?",
+        "git() { echo own; }; git rev-parse HEAD; unset -f git; git rev-parse HEAD",
+        "set -e; git rev-parse none; echo not here",
+        "git rev-parse HEAD none 2>&1; echo $?",
+        "git log --oneline -1 none 2>/dev/null; echo $?",
+        "x=$(git show HEAD:none); echo \"$? $x\"",
+        "git rev-parse HEAD | git cat-file --batch-check",
+        "cd /; git rev-parse HEAD; echo $?",
+        "git rev-parse HEAD & wait $!; echo $?",
+    ] {
+        compare(home, &format!("cd repo; {code}"), true).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> {
+    let Some(jutils) = std::env::var_os("JBASH_TEST_JUTILS") else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let known = repository(home).await?;
+    fs::write(home.join("repo/text"), "line 1\nother\n")?;
+    fs::write(home.join("repo/below/a b"), "")?;
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    let program = bin.join("jbash");
+    fs::copy(support::jbash(env!("CARGO_BIN_EXE_jbash")), &program)?;
+    fs::copy(&jutils, bin.join("jutils"))?;
+    // Whoever starts Git gets an error.
+    let without = "(version 1)(allow default)(deny process-exec (regex #\"/bin/git$\"))";
+    let answered = [
+        "git -C repo status --short; echo $?",
+        "cd repo; git status --porcelain | head -1; echo \"$? ${PIPESTATUS[*]}\"",
+        "cd repo; x=$(git status -s); echo \"$x\"; git diff --stat > ../out; cat ../out",
+        "cd repo; GIT_OPTIONAL_LOCKS=0 git status --short",
+        "cd repo; git diff --stat",
+    ];
+    let left = [
+        "cd repo; exec git diff --stat",
+        "cd repo/below; git status --short",
+        "cd repo; git status --short --branch; git diff --stat HEAD~1; git status --short x",
+        "cd repo; GIT_DIR=/none git status --short; echo $?",
+        "cd repo; PATH=/none /usr/bin/git status --short; echo $?",
+        "cd /; git status --short; echo $?",
+    ];
+    for code in answered.into_iter().chain(left) {
+        let mut cmd = shell(&program, home);
+        let actual = run(cmd.args(["-c", code]), "").await?;
+        let mut cmd = shell(Path::new("/bin/bash"), home);
+        assert_eq!(actual, run(cmd.args(["-c", code]), "").await?, "{code}");
+        if known && answered.contains(&code) {
+            let mut cmd = shell(Path::new("/usr/bin/sandbox-exec"), home);
+            cmd.args(["-p", without]).arg(&program).args(["-c", code]);
+            assert_eq!(actual, run(&mut cmd, "").await?, "{code}");
+        }
+    }
+    Ok(())
+}
