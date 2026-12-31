@@ -134,6 +134,11 @@ pub(crate) async fn run(
         .enumerate()
         .map(|(at, command)| stage(command, shell, (at == 0, at == last), &mut files))
         .collect::<Option<Vec<_>>>()?;
+    // Programs start in a folder that is deleted, but nothing here can.
+    shell.look_for_folder();
+    if shell.is_lost() {
+        return None;
+    }
     let stdout = if files.moved {
         None
     } else {
@@ -1286,7 +1291,8 @@ fn git(
         };
         Some((name.into(), value.into()))
     });
-    let answer = jutils_reads::git(shell.working_dir(), &program, variables, args, output);
+    let read = || jutils_reads::git(shell.working_dir(), &program, variables, args, output);
+    let answer = crate::sys::unix::folder::return_after(read);
     // A search was not tried here.
     if answer.is_none()
         && !args.contains(&"grep")

@@ -1875,6 +1875,152 @@ async fn a_shell_starts_without_a_present_folder() -> io::Result<()> {
     like_bash(&codes).await
 }
 
+/// When the folder of a script was deleted or got another name, no program started any more and
+/// `cd ..` failed, also in subshells, pipelines and jobs. In Bash they go on there.
+#[tokio::test]
+async fn a_shell_goes_on_in_a_deleted_folder() -> io::Result<()> {
+    let start = "top=$PWD; at() { x=$(pwd); echo \"$? ${x#$top} ${PWD#$top} ${OLDPWD#$top}\"; }; \
+        echo text > f; echo 'echo ran $1' > s; chmod +x s; mkdir -p q/s r; cd q; ";
+    let gone = [
+        "date > new; date > /dev/null; echo $?; at; /bin/echo hi; cd ..; echo $?; at; /bin/echo x",
+        "cd .; echo $?; at; cd .; at; /bin/echo hi; cd ..; at; cd - 2> /dev/null; echo $?; at",
+        "(/bin/echo in; cd ..; at; /bin/ls); at; (cd .; at; /bin/echo in); cat ../f",
+        "echo a | /bin/cat; echo b | cat | tr b c; /bin/echo d | /bin/cat; echo ${PIPESTATUS[*]}; { /bin/echo in; cat ../f; cd ..; at; } | cat; at",
+        "/bin/echo hi & wait $!; echo $?; { /bin/echo in; cat ../f; cd ..; at; } & wait $!; echo $?; at",
+        "x=$(/bin/echo hi); echo \"$? $x\"; x=$(cd ..; at); echo \"$x\"; cat <(/bin/echo in; cat ../f); at",
+        // Which of the shells sees it first differs.
+        "cat <(cd ..; at) <(/bin/echo in); at",
+        "exec 3< <(sleep .05; /bin/echo in; cd ..; at); /bin/echo hi; cat <&3; at",
+        "exec /bin/echo hi",
+        "exec cat ../f",
+        "trap '/bin/echo bye; at' EXIT; /bin/echo hi",
+        "cat ../f; cat < ../f; read x < ../f; echo \"$? $x\"; ../s a; . ../s b; sh ../s c 2> /dev/null",
+        "[ -e ../f ]; echo $?; [ -d . ]; echo $?; [[ -d .. ]]; echo $?; [ -e ../q ]; echo $?; [ -e x ]; echo $?",
+        "echo hi > ../g; cat ../g; rm ../g; ls; echo $?; ls ..; echo *; touch x; echo $?; find .; ./no; echo $?; no; echo $?",
+        "echo ../*; pushd ../r > /dev/null; at; /bin/echo hi; cd nosuch; echo $?; cd ../nosuch; echo $?; cd /; /bin/pwd",
+        "mkdir ../q; echo new > ../q/new; ls; cd .; echo $?; ls; at",
+        "set -e; date > /dev/null; ulimit -n 100; /bin/echo hi 3< /dev/null; cd ..; at",
+        // Another shell leaves the folder while this one is still in it.
+        "/bin/echo; exec 3< <(until [ -e ../go ]; do sleep .01; done; cat ../f; cd ..; /bin/ls); cd ../r; > ../go; cat <&3; at",
+    ];
+    let own = [
+        // In a folder that is deleted along with its parent macOS finds `..` only now and then, but
+        // always after it was asked for.
+        "cd s; rm -r ../../q; [ -e .. ]; cd ..; echo $?; at; cd ..; echo $?; at; /bin/echo x",
+        "cd s; rm -r ../../q; [ -e .. ]; cd ../..; at; /bin/echo x",
+        "mv ../q ../t; echo b > b; echo $?; [ -e b ]; echo $?; cat b; /bin/ls ..; at; cd .; at; cd ..; at",
+        "chmod 0 .; /bin/echo hi; echo $?; cd . 2> /dev/null; echo $?; /bin/echo hi; chmod 700 $top/q",
+        // Without rights nobody gets in any more, but who is there stays.
+        "(:) | cat; mv ../q ../r/q; chmod 0 .; echo x | cat; (/bin/echo y); { /bin/echo z; } & wait; cat <(/bin/echo b); chmod 700 $top/r/q",
+        "cd ..; (cd q; rm -r ../q; date > /dev/null; echo $?; cat ../f; cd ..; at; /bin/ls); at; /bin/echo x",
+        "cd ..; (cd q; (rm -r ../q; cd ..; at); /bin/echo in; cd ..; at); at; /bin/echo x",
+        "cd ..; (cd q/s; (cd ..; rm -r s; at); /bin/echo in; cat ../../f; cd ../..; at) | cat; at",
+        "cd ..; (cd q; x=$(cd s; rm -r ../../q; at); echo \"$x\"; { cat ../f; cd ..; at; } & wait; cat <(cat ../f)); at",
+        "cd ..; (cd q; rm -r ../q; { /bin/echo a; cat ../f; } | cat; cat <(/bin/echo b); /bin/echo c & wait; { /bin/echo d; cat ../f; } & wait; (cd /; pwd); cat ../f); at",
+        "cd ..; x=$(cd q; rm -r ../q; /bin/echo hi; cat ../f; cd ..; at); echo \"$x\"; at",
+        // What the shell reads for Git takes the thread to the top of the files.
+        "cd ..; git init -q; (cd q; git status --short; rm -r ../q; /bin/echo hi; cat ../f; cd ..; at); at",
+        "cd ..; { cd q; rm -r ../q; /bin/echo hi; cat ../f; cd ..; at; } | cat; at; /bin/ls",
+        "cd ..; { cd q; rm -r ../q; /bin/echo hi; cat ../f; cd ..; at; } & wait; at; /bin/ls",
+        "{ until [ -e $top/go ]; do sleep .01; done; /bin/echo in; cd ..; at; } & rm -r ../q; > $top/go; wait; at",
+        "cd ..; (cd q; { mv \"$PWD\" $top/here; echo x > ../up; } | cat); cat up",
+        // The shell of a job is not on the thread that starts the next process.
+        "cd ..; { (cd q; rm -r ../q; { rm -f ./*; cat ../f; /bin/cat ../f; } & wait); } & wait; ls",
+        "cd ..; { x=$(cd q; rm -r ../q; { cat ../f; cd ..; at; } & wait); echo \"$x\"; at; } & wait; at",
+        // No program starts between the two moments, only a job deletes the folder or its shell does.
+        "(until [ -e $top/go ]; do sleep .01; done; rm -r ../q) & > $top/go; while [ -e ../q ]; do :; done; [ -e ../f ]; echo $?; echo ../*; at",
+        "echo b > b; { until [ -e ../go ]; do :; done; [ -e b ]; echo $?; echo *; cat < b; } & cd ..; mv q t; > go; wait",
+        // Another folder gets the name.
+        "echo b > b; { until [ -e ../go ]; do :; done; echo *; cat < b; } & cd ..; mv q t; mkdir q; > q/n; > go; wait",
+        "mv ../q ../t; mkdir ../q; > ../q/n; /bin/ls; ls; mv ../q ../u; mkdir ../q; echo *; cd .; ls; at",
+    ];
+    let gone = gone.map(|code| format!("{start}rm -r ../q; {code}"));
+    let own = own.map(|code| format!("{start}{code}"));
+    let codes: Vec<_> = gone.iter().chain(&own).map(String::as_str).collect();
+    like_bash(&codes).await
+}
+
+/// After `cd link` and `cd ../b` the shell called itself in the `b` beside the link and was in the one
+/// beside the folder. Once the first was deleted, `rm ./*` emptied the other. Before that `cd ../b`
+/// failed if there was no other.
+#[tokio::test]
+async fn a_folder_behind_a_link_is_the_one_that_pwd_says() -> io::Result<()> {
+    let start = "top=$PWD; at() { x=$(pwd); echo \"$? ${x#$top} ${PWD#$top} ${OLDPWD#$top}\"; }; \
+        mkdir -p a/sub/deep a/b a/only b; ln -s a/sub l; ln -s nowhere n; \
+        for d in . a a/b b; do echo $d > $d/f; done; exec 2> /dev/null; ";
+    let codes = [
+        "cd l; cd ../b; at; cat f; /bin/cat f; rm -r $PWD; rm -f ./*; cat $top/a/b/f; at",
+        "cd l; cd ../b; mv $PWD $top/c; rm -f ./*; cat $top/a/b/f; ls $top/c; cd .; at",
+        "(cd l; cd ../b; rm -r $PWD; rm -f ./*; at) | cat; cat a/b/f",
+        "x=$(cd l; cd ../b; rm -r $PWD; rm -f ./*; at); echo \"$x\"; cat a/b/f",
+        "{ cd l; cd ../b; rm -r $PWD; rm -f ./*; at; } & wait; cat a/b/f",
+        "rm -r a/b; cd l; cd ../b; echo $?; at; /bin/cat f; cd - > /dev/null; at",
+        "cd l; cd ../only; echo $?; at; cd ..; at; cat f",
+        "cd l; cat ../f; /bin/cat ../f; [ -e ../only ]; echo $?; cd ..; at; cat f",
+        "for d in no/.. f/.. n/.. a/no/../b ../no; do cd $d; echo $?; at; done",
+        "cd l/../b; at; /bin/cat f; cd $top/l/deep/../..; at; cd a/./sub//../b/.; at; cat f",
+        "cd /..; pwd; cd $top/a/../l/deep; at; cd ../../b; at; /bin/cat f",
+        "cd -P l; at; cd ../b; at; cat f; cd -L ../../l/..; at",
+        "cd l; pushd ../b > /dev/null; at; /bin/cat f; popd > /dev/null; at; cd deep; cd ../..; at",
+        "cd l; mv $top/a $top/z; cd ..; at; cat f; /bin/cat f",
+        "cd l; rm $top/l; cat ../f; /bin/cat ../f; echo *; cd .; at; cd ..; at; cat f",
+        "cd a/sub; chmod 0 .; cd ..; echo $?; at; cat f; chmod 700 sub",
+        // The path leads to another folder than before, but the shell is still in the first one.
+        "cd l; echo l > g; echo b > ../../b/g; ln -sfn b $top/l; cat g; /bin/cat g; rm -f ./g; at; (cd $top; ls a/sub b); cd .; at; cat g",
+        "cd b; mv $top/b $top/c; mkdir $top/b; echo new > $top/b/f; cat f; /bin/cat f; rm -f ./f; cat $top/b/f; cd ..; cat c/f b/f",
+        "cd b; P=$PWD; mv $P $P.z; echo x >> $P/f; echo $?; echo y >> f; cat $P.z/f",
+        // Somebody else gives the name to another folder while the shell is in the first one.
+        "(until [ -e b/in ]; do :; done; mv b c; mkdir b; echo new > b/f; > go) & \"$BASH\" -c 'cd b; > in; until [ -e ../go ]; do :; done; sh -c \"cat f\"; rm -f ./f'; wait; cat b/f; ls c",
+        "readonly PWD; cd a; cat f; /bin/ls; cd ..; cat f; x=$(pwd); echo ${x#$top}; exec cat f",
+        "(cd l; ln -sfn b $top/l; [ -e deep ]; echo $?; echo *; > x; cat <(ls); { ls; } | cat; at) | cat; ls a/sub b",
+        "x=$(cd l; ln -sfn b $top/l; echo *; (ls; cd ..; ls); ls); echo \"$x\"; { cd l; rm l; ls; cat < f; } 2>&1 & wait",
+    ]
+    .map(|code| format!("{start}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// After `(cd sub; make)` a script that ended with `exec ./server` started it in `sub`.
+#[tokio::test]
+async fn exec_begins_where_the_shell_is() -> io::Result<()> {
+    let codes = [
+        "(cd b; :); exec /bin/cat f",
+        "cd b; (cd ..); exec /bin/cat f",
+        "f() ( cd b; cat f ); f; exec sh -c 'cat f b/f'",
+        "(cd b; exec cat f); echo $?; (cd b; (cd ..); exec cat f); { cd b; (cd ..); exec cat f; } | cat; exec cat f",
+        "{ cd b; (cd ..); exec cat f; } & wait $!; (cd b; { (cd ..); exec cat f; } & wait $!); exec cat f",
+        "shopt -s execfail; (cd b); exec ./no; cat f; cd b; (cd ..; exec ./no; cat f); cat f; (cd ..); exec cat f",
+        "cd b; rm -r ../b; (cd ..; cat f); exec cat ../f",
+    ]
+    .map(|code| format!("mkdir b; echo R > f; echo B > b/f; exec 2> /dev/null; {code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// A subshell that had gone to a disk image kept it in use after its end, as its thread still was
+/// there, and `hdiutil detach` failed.
+#[tokio::test]
+async fn no_thread_stays_in_a_folder() -> io::Result<()> {
+    let start = "top=$PWD; mkdir -p q/s; echo text > f; \
+        see() { until [ -e $top/$1 ]; do sleep .01; done; }; \
+        where() { /usr/sbin/lsof -w -a -p $1 -d cwd,twd -Fn | sed -n \"s#^n.*${top##*/}#in #p\" | sort -u; }; ";
+    let codes = [
+        "(cd q; cat ../f); where $$",
+        "(cd q; cat ../f) | cat; { cd q; cat ../f; } | cat; where $$",
+        "x=$(cd q; cat ../f); cat <(cd q; cat ../f); where $$",
+        "echo q | while read d; do cd $d; cat ../f; done; f() { cd q; }; f | cat; where $$",
+        "(cd q; (cd s; cat ../../f); where $$ | grep -c /s)",
+        "cd q; cat <(cat ../f); cd ..; where $$",
+        "cd q; exec 3< <(see go; cat ../f); cd ..; > go; cat <&3; where $$",
+        "(sleep .01; echo j) & wait; cd q; cat ../f; cd ..; where $$",
+        "cd q; (cd ..; see go; cat f) & cd ..; where $$; > go; wait; where $$",
+        // A job is where the shell was, and later where it goes itself.
+        "cd q; { see go; cd ..; > gone; see end; } & cd ..; where $!; > go; see gone; where $!; > end; wait",
+        "(cd q; (cd s); { see go; } & echo $! > ../job); where $(cat job); > go",
+        "(cd q; x=$(:); { cd ..; > gone; see go; } & echo $! > ../job); see gone; /usr/sbin/lsof -w -p $(cat job) -Fn | grep -c '/q$'; > go",
+    ]
+    .map(|code| format!("{start}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
 /// `x=$(< <(echo hi))` left `x` empty, with status 0. Only a file was copied.
 #[tokio::test]
 async fn a_command_substitution_copies_a_process_substitution() -> io::Result<()> {

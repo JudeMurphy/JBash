@@ -5,8 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(not(target_os = "macos"))]
 use normalize_path::NormalizePath as _;
 
+#[cfg(target_os = "macos")]
+use crate::sys::unix::folder::Folder;
 use crate::{
     ExecutionParameters, ShellFd,
     env::{EnvironmentLookup, EnvironmentScope},
@@ -43,44 +46,40 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// * `target_dir` - The path to set as the working directory.
     pub fn set_working_dir(&mut self, target_dir: impl AsRef<Path>) -> Result<(), error::Error> {
-        let mut abs_path = self.absolute_path(target_dir.as_ref());
-
-        // JBash: as `chdir`, looking up the dot needs the right to search the folder.
-        let dot = if abs_path.as_os_str().is_empty() {
-            ""
+        let target = target_dir.as_ref();
+        let written = if target.as_os_str().is_empty() {
+            PathBuf::new()
         } else {
-            "."
+            self.working_dir.join(target)
         };
-        if let Err(e) = std::fs::metadata(abs_path.join(dot)) {
-            if e.kind() == std::io::ErrorKind::NotADirectory {
-                return Err(error::ErrorKind::NotADirectory(abs_path).into());
+        let (entered, cleaned_path) = match self.enter(target, &written) {
+            Ok(entered) => entered,
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {
+                return Err(error::ErrorKind::NotADirectory(written).into());
             }
-            return Err(e.into());
-        }
+            Err(e) => return Err(e.into()),
+        };
         #[cfg(target_os = "macos")]
-        if !abs_path.is_absolute() {
-            // The way leads from a folder without a path, so ask where it ends.
-            let folder = std::fs::File::open(&abs_path)?;
-            nix::fcntl::fcntl(&folder, nix::fcntl::FcntlArg::F_GETPATH(&mut abs_path))
-                .map_err(std::io::Error::from)?;
-        }
-
-        // Normalize the path (but don't canonicalize it).
-        let cleaned_path = abs_path.normalize();
+        debug_assert_ne!(entered.is_at(&cleaned_path), Some(false));
 
         let pwd = cleaned_path.to_string_lossy().to_string();
         let lost = self.working_dir() == Path::new(super::LOST);
         let known = lost.then(|| self.env_str("PWD").unwrap_or_default().into_owned());
 
-        self.env.update_or_add(
+        // JBash: a variable that can't be set takes nobody back.
+        let told = self.env.update_or_add(
             "PWD",
             variables::ShellValueLiteral::Scalar(pwd),
             |_| Ok(()),
             EnvironmentLookup::Anywhere,
             EnvironmentScope::Global,
-        )?;
+        );
         self.program_location_cache.enter(&cleaned_path);
         let oldpwd = std::mem::replace(self.working_dir_mut(), cleaned_path);
+        #[cfg(target_os = "macos")]
+        {
+            self.folder = entered;
+        }
         let oldpwd = known.map_or(oldpwd, PathBuf::from);
 
         self.env.update_or_add(
@@ -96,7 +95,116 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             EnvironmentScope::Global,
         )?;
 
-        Ok(())
+        told
+    }
+
+    /// JBash: goes to a folder and returns it with its path, which leads nowhere else.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - The path that `cd` got.
+    /// * `written` - The same path from the root.
+    #[cfg(target_os = "macos")]
+    fn enter(&self, target: &Path, written: &Path) -> std::io::Result<(Folder, PathBuf)> {
+        let go = |path: &Path| {
+            if path.is_relative() && !self.is_here() {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            self.folder.enter(path, self.owns_process())
+        };
+        // As in Bash a `..` takes away the name before it, also that of a link.
+        let short = shorten(written);
+        let entered = go(short.as_deref().unwrap_or(written));
+        if entered.is_ok()
+            && let Some(short) = short
+        {
+            return entered.map(|entered| (entered, short));
+        }
+        // If no folder is there, the system follows the path as it is written, link by link. A shell
+        // whose folder has no path any more goes from where it is.
+        let entered = entered.or_else(|err| {
+            let from_here = || target.is_relative() && self.loses_folder();
+            let entered = go(written).or_else(|e| if from_here() { go(target) } else { Err(e) });
+            entered.map_err(|_| err)
+        })?;
+        let path = present_path().unwrap_or_else(|_| {
+            entered.lose();
+            written.to_owned()
+        });
+        Ok((entered, path))
+    }
+
+    /// JBash: as `chdir`, looking up the dot needs the right to search the folder.
+    #[cfg(not(target_os = "macos"))]
+    fn enter(&self, _target: &Path, written: &Path) -> std::io::Result<((), PathBuf)> {
+        let dot = if written.as_os_str().is_empty() { "" } else { "." };
+        std::fs::metadata(written.join(dot))?;
+        Ok(((), written.normalize()))
+    }
+
+    /// JBash: returns whether names without a path lead from the working directory in this thread. If
+    /// it is elsewhere it goes there, as long as that is possible.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn is_here(&self) -> bool {
+        self.folder.is_here(self.owns_process())
+    }
+
+    /// JBash: returns where names without a path lead from. That is the working directory, but
+    /// `.` when its path doesn't lead there any more. If this thread can't get there either, `.` would
+    /// be another folder, so they lead nowhere.
+    pub(crate) fn place(&self) -> &Path {
+        #[cfg(target_os = "macos")]
+        if self.is_lost() {
+            let nowhere = "/dev/null/.";
+            return Path::new(if self.is_here() { super::LOST } else { nowhere });
+        }
+        &self.working_dir
+    }
+
+    /// JBash: returns where a program starts. If this thread is in the working directory it passes that
+    /// on, wherever the path leads by now, without a look.
+    pub(crate) fn starting_place(&self) -> &Path {
+        #[cfg(target_os = "macos")]
+        {
+            // With a stack limit another thread starts it.
+            let own =
+                self.limits.needs_initial_stack() && crate::sys::unix::folder::thread_is_apart();
+            if !own && self.folder.has_thread(self.owns_process()) {
+                return Path::new(super::LOST);
+            }
+        }
+        self.look_for_folder();
+        self.place()
+    }
+
+    /// JBash: returns whether the path of the working directory doesn't lead there any more.
+    pub(crate) fn is_lost(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.folder.is_lost() {
+            return true;
+        }
+        self.working_dir.as_os_str() == super::LOST
+    }
+
+    /// JBash: looks whether the path of the working directory still leads there. If not, names lead
+    /// from where the shell is from now on. Another shell in it may have found that out just now.
+    pub(crate) fn loses_folder(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if !self.is_lost() {
+            let path = self.working_dir.join(".");
+            if self.folder.is_at(path) != Some(true) {
+                self.folder.lose();
+            }
+        }
+        self.is_lost()
+    }
+
+    /// JBash: the same, but looks only if a program has run that may have deleted the folder.
+    pub(crate) fn look_for_folder(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.folder.is_doubtful() && self.loses_folder();
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 
     /// Tilde-shortens the given string, replacing the user's home directory with a tilde.
@@ -219,7 +327,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         filename: &'a str,
     ) -> impl Iterator<Item = PathBuf> + 'a {
         let paths = self.path_folders().into_iter();
-        pathsearch::search_for_executable_from(self.working_dir(), paths, filename)
+        pathsearch::search_for_executable_from(self.place(), paths, filename)
     }
 
     /// Finds executables in the shell's current default PATH, with filenames matching the
@@ -288,7 +396,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// * `candidate_name` - The name of the command to resolve.
     pub fn resolve_command_in_path<S: AsRef<str>>(&self, candidate_name: S) -> Option<PathBuf> {
         let paths = self.path_folders();
-        pathsearch::resolve_command_from(self.working_dir(), paths, candidate_name.as_ref())
+        pathsearch::resolve_command_from(self.place(), paths, candidate_name.as_ref())
     }
 
     /// Like [`Self::resolve_command_in_path`], but consults the shell's hash-based path cache
@@ -327,7 +435,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         if crate::sys::fs::contains_path_separator(name) {
             Some(crate::sys::fs::resolve_executable_path(
                 PathBuf::from(name),
-                self.working_dir(),
+                self.place(),
             ))
         } else if self.env.is_for_command("PATH") {
             self.resolve_command_in_path(name)
@@ -346,7 +454,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         if path.as_os_str().is_empty() || path.is_absolute() {
             path.to_owned()
         } else {
-            self.working_dir().join(path)
+            self.look_for_folder();
+            self.place().join(path)
         }
     }
 
@@ -468,6 +577,39 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     pub(crate) const fn persistent_open_files(&self) -> &openfiles::OpenFiles {
         &self.open_files
     }
+}
+
+/// JBash: returns an absolute path without `.` and `..`. As in Bash each folder before a `..` has to
+/// be there.
+#[cfg(target_os = "macos")]
+fn shorten(path: &Path) -> Option<PathBuf> {
+    let mut short = PathBuf::new();
+    for part in path.components() {
+        if part != std::path::Component::ParentDir {
+            short.push(part);
+        } else if short.is_dir() {
+            short.pop();
+        } else {
+            return None;
+        }
+    }
+    short.is_absolute().then_some(short)
+}
+
+/// JBash: returns the path of the folder in which this thread is.
+#[cfg(target_os = "macos")]
+fn present_path() -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    super::current_dir().or_else(|err| {
+        // `getcwd` can't name a folder below one that can't be read.
+        let mut path = PathBuf::new();
+        let folder = crate::sys::unix::folder::open_here()?;
+        nix::fcntl::fcntl(&folder, nix::fcntl::FcntlArg::F_GETPATH(&mut path))?;
+        let (there, here) = (path.metadata()?, folder.metadata()?);
+        let same = (there.dev(), there.ino()) == (here.dev(), here.ino());
+        same.then_some(path).ok_or(err)
+    })
 }
 
 fn shell_fd_path_to_fd(path: &Path) -> Option<ShellFd> {

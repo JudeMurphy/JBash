@@ -399,7 +399,7 @@ async fn jcore_native_reads_follow_edits_and_enforce_root() {
 {"id":7,"reads":[["head","file"]]}
 {"id":"blocked","reads":[["cat","src/KeYs/a"]]}
 {"id":9,"reads":[["wc","-l","file"]]}
-{"id":10,"script":"echo latest >file"}
+{"id":10,"script":"echo latest >file; (cd src; cat lib.rs)"}
 {"id":11,"reads":[["cat","file"]]}
 "#;
     let data = rows(

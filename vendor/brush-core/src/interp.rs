@@ -737,8 +737,10 @@ fn start_process<SE: extensions::ShellExtensions>(
     job: &mut Option<(ast::AndOrList, Shell<SE>, ExecutionParameters)>,
     background: bool,
 ) -> Option<crate::processes::ChildProcess> {
-    let started = sys::unix::fork::start(job, move |(mut list, mut shell, mut params)| {
+    let folder = job.as_ref()?.1.folder.clone();
+    let started = sys::unix::fork::start(job, folder, move |(mut list, mut shell, mut params)| {
         // Only the new process gets here.
+        shell.folder.settle();
         shell.traps_mut().own_process = true;
         let mut files = openfiles::Unshared::default();
         files.unshare(shell.open_files_mut())?;
@@ -912,6 +914,8 @@ pub(crate) async fn run_subshell<SE: extensions::ShellExtensions>(
             Err(back) => (subshell, params) = *back,
         }
     }
+    #[cfg(target_os = "macos")]
+    let _stay = subshell.folder.stay();
     // Handle errors within the subshell context to prevent fatal errors
     // from propagating to the parent shell.
     let result = list.execute(&mut subshell, &params).await;
@@ -2842,8 +2846,7 @@ pub(crate) async fn setup_redirect(
                         return Err(error::ErrorKind::InvalidRedirection.into());
                     }
 
-                    let expanded_file_path: PathBuf =
-                        shell.absolute_path(Path::new(expanded_fields.remove(0).as_str()));
+                    let expanded_file_path = PathBuf::from(expanded_fields.remove(0));
 
                     let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
                     match kind {
@@ -2857,7 +2860,7 @@ pub(crate) async fn setup_redirect(
                             {
                                 // First check to see if the path points to an existing regular
                                 // file.
-                                if !expanded_file_path.is_file() {
+                                if !shell.absolute_path(&expanded_file_path).is_file() {
                                     options.create(true);
                                 } else {
                                     options.create_new(true);
@@ -3048,8 +3051,6 @@ async fn setup_redirect_output_and_error_to(
     file_path: &str,
     append: bool,
 ) -> Result<(), error::Error> {
-    let abs_file_path: PathBuf = shell.absolute_path(Path::new(file_path));
-
     let mut file_options = std::fs::File::options();
     file_options
         .create(true)
@@ -3058,7 +3059,8 @@ async fn setup_redirect_output_and_error_to(
         .append(append);
 
     let kind = ast::IoFileRedirectKind::Write;
-    let stdout_file = open_redirected(shell, params, &kind, &file_options, &abs_file_path).await?;
+    let stdout_file =
+        open_redirected(shell, params, &kind, &file_options, Path::new(file_path)).await?;
 
     let stderr_file = stdout_file.clone();
 
@@ -3074,8 +3076,9 @@ async fn open_redirected(
     params: &ExecutionParameters,
     kind: &ast::IoFileRedirectKind,
     options: &std::fs::OpenOptions,
-    path: &Path,
+    name: &Path,
 ) -> Result<OpenFile, error::Error> {
+    let path = &shell.absolute_path(name);
     let failed = |err: std::io::Error| {
         let path = path.to_string_lossy().to_string();
         error::ErrorKind::RedirectionFailure(path, err.to_string()).into()
@@ -3093,7 +3096,12 @@ async fn open_redirected(
         let opened = Box::pin(shell.open_fifo(path, access, true, params)).await?;
         return opened.map_err(failed);
     }
-    shell.open_file(options, path, params).map_err(failed)
+    let mut opened = shell.open_file(options, path, params);
+    // Somebody else may have deleted or renamed the folder.
+    if opened.is_err() && name.is_relative() && shell.loses_folder() {
+        opened = shell.open_file(options, name, params);
+    }
+    opened.map_err(failed)
 }
 
 const fn get_default_fd_for_redirect_kind(kind: &ast::IoFileRedirectKind) -> ShellFd {

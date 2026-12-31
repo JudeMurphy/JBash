@@ -33,6 +33,8 @@ impl ChildProcess {
     pub fn from_future(
         future: impl futures::Future<Output = Result<ExecutionResult, std::io::Error>> + Send + 'static,
     ) -> Self {
+        #[cfg(target_os = "macos")]
+        let future = sys::unix::folder::watch(future);
         Self {
             exec_future: std::sync::Mutex::new(Box::pin(future)),
             pid: None,

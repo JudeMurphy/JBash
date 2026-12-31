@@ -1593,9 +1593,10 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
 
         // On error (e.g. malformed pattern), default to NoGlob so the field
         // passes through as a literal rather than triggering failglob.
+        self.shell.look_for_folder();
         let expansion = pattern
             .expand(
-                self.shell.working_dir(),
+                self.shell.place(),
                 Some(&patterns::Pattern::accept_all_expand_filter),
                 &options,
             )

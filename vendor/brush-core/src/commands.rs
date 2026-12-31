@@ -266,7 +266,7 @@ pub fn compose_launch_request<S: AsRef<str>, SE: extensions::ShellExtensions>(
                 compose_env(context.shell, Some(&program.to_string_lossy()))
             }
         },
-        working_dir: context.shell.working_dir().to_owned(),
+        working_dir: context.shell.starting_place().to_owned(),
         open_files: context.params.files_for_program(context.shell),
         process_group: processes::ProcessGroup::Inherit,
         kill_on_drop: context.shell.options().kill_external_commands_on_drop,
@@ -857,8 +857,20 @@ pub(crate) fn execute_external_command(
         request.args.join(" ")
     );
 
+    // JBash: as in Bash, programs start in a folder that is deleted. If one doesn't, that may have
+    // happened only now.
+    let lost = context.shell.is_lost();
     if context.shell.can_be_replaced() {
         let failed = context.shell.process_launcher().exec(request);
+        if !lost && context.shell.loses_folder() {
+            return execute_external_command(
+                context,
+                executable_path,
+                process_group_id,
+                argv0_override,
+                args,
+            );
+        }
         return Err(spawn_error(context, failed));
     }
 
@@ -868,6 +880,13 @@ pub(crate) fn execute_external_command(
             context.shell.programs_started();
             Ok(ExecutionSpawnResult::StartedProcess(child))
         }
+        Err(_) if !lost && context.shell.loses_folder() => execute_external_command(
+            context,
+            executable_path,
+            process_group_id,
+            argv0_override,
+            args,
+        ),
         Err(spawn_err) => {
             if context.shell.options().interactive {
                 sys::terminal::move_self_to_foreground()?;
@@ -884,7 +903,7 @@ fn spawn_error(
     spawn_err: std::io::Error,
 ) -> error::Error {
     if spawn_err.kind() == std::io::ErrorKind::NotFound {
-        if !context.shell.working_dir().exists() {
+        if !context.shell.place().exists() {
             error::ErrorKind::WorkingDirMissing(context.shell.working_dir().to_owned()).into()
         } else {
             error::ErrorKind::CommandNotFound(context.command_name).into()
@@ -904,7 +923,9 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
         && matches!(context.command_name.as_str(), "pwd" | "pushd" | "dirs")
     {
         let who = context.command_name.as_str();
-        let Some(folder) = shell::present_folder(who, &mut context.stderr()) else {
+        let here = context.shell.place() == Path::new(shell::LOST);
+        let folder = here.then(|| shell::present_folder(who, &mut context.stderr()));
+        let Some(folder) = folder.flatten() else {
             return Ok(ExecutionResult::general_error());
         };
         *context.shell.working_dir_mut() = folder;
@@ -1438,8 +1459,7 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
                 Ok(String::new())
             }
             // JBash: a folder, for example. As the Bash of macOS it says nothing.
-            Err(err)
-                if matches!(err.kind(), ErrorKind::IoError(err) if err.raw_os_error().is_some()) =>
+            Err(err) if matches!(err.kind(), ErrorKind::IoError(err) if err.raw_os_error().is_some()) =>
             {
                 shell.set_last_exit_status(1);
                 Ok(String::new())

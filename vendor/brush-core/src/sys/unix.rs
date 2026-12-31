@@ -9,6 +9,8 @@ pub mod input;
 pub mod limits;
 pub use crate::sys::os_pipes as pipes;
 #[cfg(target_os = "macos")]
+pub(crate) mod folder;
+#[cfg(target_os = "macos")]
 pub(crate) mod fork;
 pub(crate) mod network;
 #[cfg(target_os = "macos")]

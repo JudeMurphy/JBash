@@ -58,9 +58,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         use std::os::unix::fs::FileTypeExt as _;
 
         let is_fifo = |meta: std::fs::Metadata| meta.file_type().is_fifo();
+        // Another thread opens it, for which a deleted folder of this one is out of reach.
+        let elsewhere = self.is_lost() && crate::sys::unix::folder::thread_is_apart();
         // What is in `/dev/fd` is open already.
         crate::sys::unix::pending::wake_fd() >= 0
             && !path.starts_with("/dev")
+            && !(elsewhere && path.is_relative())
             && std::fs::metadata(self.absolute_path(path)).is_ok_and(is_fifo)
     }
 

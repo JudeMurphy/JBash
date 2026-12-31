@@ -53,6 +53,10 @@ impl Drop for Starting {
 pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     #[cfg(target_os = "macos")]
     if command.limits.needs_initial_stack() {
+        // Only this thread is in the folder.
+        if is_lost(&command) && super::unix::folder::thread_is_apart() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
         let runtime = tokio::runtime::Handle::current();
         return super::unix::fork::on_initial_stack(move || {
             let _entered = runtime.enter();
@@ -60,6 +64,11 @@ pub(crate) fn spawn(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         });
     }
     spawn_here(command)
+}
+
+/// Whether the program starts where the shell is, as no path leads there.
+fn is_lost(command: &LaunchRequest) -> bool {
+    command.working_dir == std::path::Path::new(crate::shell::LOST)
 }
 
 fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
@@ -127,6 +136,11 @@ fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
 ///
 /// * `command` - The process to replace the current one with.
 pub(crate) fn exec(command: LaunchRequest) -> std::io::Error {
+    // The program begins where this thread is, not the process.
+    #[cfg(target_os = "macos")]
+    if let Err(err) = super::unix::folder::bring_process() {
+        return err;
+    }
     let files = command.open_files.iter_fds().map(|(fd, _)| fd);
     let files: Vec<_> = files.chain(command.open_files.closed()).collect();
     match compose_std_command(command) {

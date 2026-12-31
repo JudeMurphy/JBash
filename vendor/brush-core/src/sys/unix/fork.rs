@@ -93,9 +93,11 @@ pub(crate) fn is_possible() -> bool {
 /// # Arguments
 ///
 /// * `job` - Only the child takes this. The caller needs it back if fork fails.
+/// * `folder` - Where the process begins.
 /// * `prepare` - Called first in the new process.
 pub(crate) fn start<J: Send + 'static, F>(
     job: &mut Option<J>,
+    folder: super::folder::Folder,
     prepare: impl FnOnce(J) -> Result<F, error::Error> + Send + 'static,
 ) -> Result<ChildProcess, error::Error>
 where
@@ -108,6 +110,9 @@ where
     // The child needs an initial stack of its own for subsequent ulimit calls.
     let mut state = job.take();
     let (result, state) = on_initial_stack(move || {
+        // This may be another thread than that of the shell.
+        let _stay = folder.stay();
+        folder.is_here(true);
         let pid =
             fork_here(|| prepare(state.take().ok_or(error::ErrorKind::ChildCreationFailure)?));
         (pid, state)
@@ -454,8 +459,8 @@ pub(crate) fn set_standard(file: &OwnedFd, fd: RawFd) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Closes the pipes that only the old process uses. Otherwise who reads from one would wait for
-/// this process, too.
+/// Closes the pipes and folders that only the old process uses. Otherwise who reads from a pipe
+/// would wait for this process, too, and the disk of a folder would stay in use.
 ///
 /// # Arguments
 ///
@@ -470,7 +475,10 @@ pub(crate) fn close_other_pipes(used: &[RawFd]) {
     let others = |fd: &RawFd| *fd > 2 && !used.contains(fd) && !queues.contains(fd);
     for fd in open.into_iter().filter(others) {
         let flags = flags(fd);
-        if flags >= 0 && flags & libc::FD_CLOEXEC != 0 && kind(fd) == Some(libc::S_IFIFO) {
+        if flags >= 0
+            && flags & libc::FD_CLOEXEC != 0
+            && matches!(kind(fd), Some(libc::S_IFIFO | libc::S_IFDIR))
+        {
             // SAFETY: what owns the descriptor belongs to the old process and never runs here.
             unsafe { libc::close(fd) };
         }

@@ -190,6 +190,8 @@ where
         let _working = working;
         BLOCKING.set(true);
         APART.set(apart);
+        #[cfg(target_os = "macos")]
+        let _stay = super::unix::folder::Stay::default();
         tokio::runtime::Handle::current().block_on(future)
     };
     #[cfg(target_os = "macos")]
@@ -227,6 +229,8 @@ where
                 runtime.shutdown_background();
                 output
             });
+        #[cfg(target_os = "macos")]
+        super::unix::folder::follow_process();
         let _ = sender.send(output);
     };
     #[cfg(target_os = "macos")]

@@ -118,6 +118,10 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// The current working directory.
     working_dir: PathBuf,
 
+    /// JBash: where the shell is, for a working directory to which no path leads any more.
+    #[cfg(target_os = "macos")]
+    pub(crate) folder: crate::sys::unix::folder::Folder,
+
     /// The shell environment, containing shell variables.
     env: ShellEnvironment,
 
@@ -229,6 +233,8 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             traps: self.traps.for_subshell(),
             open_files: self.open_files.clone(),
             working_dir: self.working_dir.clone(),
+            #[cfg(target_os = "macos")]
+            folder: self.folder.clone(),
             env: self.env.clone(),
             funcs: self.funcs.clone(),
             options: self.options.clone(),
@@ -297,6 +303,20 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         // Compute runtime options before moving fields out of `options`.
         let runtime_options = RuntimeOptions::defaults_from(&options);
 
+        #[cfg(target_os = "macos")]
+        let folder = if options.working_dir.is_none() {
+            crate::sys::unix::folder::Folder::start()
+        } else {
+            crate::sys::unix::folder::Folder::default()
+        };
+        let working_dir = options.working_dir.unwrap_or_else(|| {
+            present_folder("shell-init", &mut std::io::stderr()).unwrap_or_else(|| {
+                #[cfg(target_os = "macos")]
+                folder.lose();
+                LOST.into()
+            })
+        });
+
         // Instantiate the shell with some defaults.
         let mut shell = Self {
             error_formatter: options.error_formatter,
@@ -309,9 +329,9 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             args: options.shell_args.unwrap_or_default(),
             version: options.shell_version,
             product_display_str: options.shell_product_display_str,
-            working_dir: options.working_dir.unwrap_or_else(|| {
-                present_folder("shell-init", &mut std::io::stderr()).unwrap_or_else(|| LOST.into())
-            }),
+            working_dir,
+            #[cfg(target_os = "macos")]
+            folder,
             builtins: options.builtins,
             parser_impl: options.parser,
             key_bindings: options.key_bindings,
