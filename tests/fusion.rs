@@ -183,7 +183,7 @@ async fn watch_command(
             }
         }
     }
-    let out = finish(child, 5).await?;
+    let out = finish(child, 20).await?;
     Ok((event[0].fflags().contains(FilterFlag::NOTE_FORK), out))
 }
 

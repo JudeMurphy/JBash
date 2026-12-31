@@ -84,5 +84,6 @@ pub async fn run(cmd: &mut Command, input: &str) -> io::Result<Output> {
             .write_all(input.as_bytes())
             .await?;
     }
-    finish(child, 5).await
+    // Only an end for what hangs. On a busy Mac `git init` alone has taken 5 seconds.
+    finish(child, 20).await
 }
