@@ -563,7 +563,18 @@ async fn parts_of_a_pipeline_meet_at_a_fifo() -> io::Result<()> {
         let setup = "mkfifo p q; echo text > t; f() { /bin/echo f; echo g > p; }";
         format!("{setup}; {code}")
     });
-    like_bash(&codes.each_ref().map(String::as_str)).await?;
+    // Darwin now and then loses the end of a FIFO that is closed right after it was written to. Its
+    // reader then waits for ever, also without a shell. So one of these may hang, but only once.
+    let hung = std::cell::Cell::new(false);
+    let checks = codes.iter().map(|code| async {
+        match like_bash(&[code]).await {
+            Err(e) if e.kind() == io::ErrorKind::TimedOut && !hung.replace(true) => {
+                like_bash(&[code]).await
+            }
+            checked => checked,
+        }
+    });
+    futures::future::try_join_all(checks).await?;
 
     // The shell opens all other files itself, so that the messages stay in order.
     let tmp = TempDir::new()?;
