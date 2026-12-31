@@ -259,8 +259,10 @@ impl Pattern {
 
     // Build one matcher per path component, regardless of how many parent
     // directories matched. Only plain, unquoted prefix*suffix patterns can
-    // bypass regular expression compilation.
-    fn filename_matcher(&self) -> Result<impl Fn(&str) -> bool + '_, error::Error> {
+    // bypass regular expression compilation. JBash: a new pattern, as for each
+    // `a[$i]` in a loop, takes longer to compile than a small folder to read.
+    // So the first name that begins like it does that.
+    fn filename_matcher(&self) -> impl Fn(&str) -> bool + '_ {
         let simple = match self.pieces.as_slice() {
             [PatternPiece::Pattern(raw)]
                 if !self.case_insensitive && self.multiline && raw.len() <= 255 =>
@@ -273,17 +275,47 @@ impl Pattern {
             }
             _ => None,
         };
-        let regex = if simple.is_none() {
-            Some(self.to_regex(true, true, 0)?)
-        } else {
-            None
-        };
-        Ok(move |name: &str| match simple {
+        let start = self.literal_start();
+        let regex = std::cell::OnceCell::new();
+        move |name: &str| match simple {
             Some((left, right)) => name.strip_prefix(left).is_some_and(|s| s.ends_with(right)),
-            None => regex
-                .as_ref()
-                .is_some_and(|re| re.is_match(name).unwrap_or(false)),
-        })
+            None => {
+                name.starts_with(start)
+                    && regex
+                        .get_or_init(|| self.to_regex(true, true, 0))
+                        .as_ref()
+                        .is_ok_and(|re| re.is_match(name).unwrap_or(false))
+            }
+        }
+    }
+
+    /// JBash: returns a text that everything this pattern matches begins with.
+    fn literal_start(&self) -> &str {
+        match self.pieces.first() {
+            Some(PatternPiece::Literal(s)) if !self.case_insensitive => s,
+            Some(PatternPiece::Pattern(s)) if !self.case_insensitive => {
+                let is_literal = |b: u8| crate::literal::literal(&[b]);
+                let end = s.bytes().position(|b| !is_literal(b)).unwrap_or(s.len());
+                // The last one can belong to a group, as in `a+(b)`.
+                let whole = s[end..].starts_with(['[', '*', '?', '\\']);
+                &s[..if whole { end } else { end.saturating_sub(1) }]
+            }
+            _ => "",
+        }
+    }
+
+    /// JBash: returns whether these pieces can match names other than the one they spell. A set or
+    /// a group can have parts that are quoted or come from a variable, as in `["ab"]` and `[$x]`.
+    fn is_glob(&self, pieces: &[PatternPiece]) -> bool {
+        let is_glob = |s: &str| requires_expansion(s, self.enable_extended_globbing);
+        let mut unquoted = pieces.iter().filter_map(|piece| match piece {
+            PatternPiece::Pattern(s) => Some(s),
+            PatternPiece::Literal(_) => None,
+        });
+        unquoted.clone().any(|s| is_glob(s))
+            || pieces.len() > 1
+                && unquoted.any(|s| s.contains(['[', '(']))
+                && is_glob(&join_pieces(pieces))
     }
 
     /// Expands the pattern into a list of matching file paths.
@@ -312,10 +344,7 @@ impl Pattern {
 
         // Similarly, if we're *confident* the pattern doesn't require expansion, then we
         // know there's a single expansion (before filtering).
-        } else if !self.pieces.iter().any(|piece| {
-            matches!(piece, PatternPiece::Pattern(_))
-                && requires_expansion(piece.as_str(), self.enable_extended_globbing)
-        }) {
+        } else if !self.is_glob(&self.pieces) {
             let concatenated: String = self.pieces.iter().map(|piece| piece.as_str()).collect();
 
             if let Some(filter) = path_filter
@@ -388,10 +417,7 @@ impl Pattern {
         };
 
         for component in components {
-            if !component.iter().any(|piece| {
-                matches!(piece, PatternPiece::Pattern(_))
-                    && requires_expansion(piece.as_str(), self.enable_extended_globbing)
-            }) {
+            if !self.is_glob(&component) {
                 let flattened = component
                     .iter()
                     .map(PatternPiece::to_unescaped_str)
@@ -424,7 +450,7 @@ impl Pattern {
                     .iter()
                     .find(|p| !p.as_str().is_empty())
                     .is_some_and(|p| p.as_str().starts_with('.'));
-            let matches = subpattern.filename_matcher()?;
+            let matches = subpattern.filename_matcher();
             let mut names = Vec::new();
             for current_path in std::mem::take(&mut paths_so_far) {
                 let Ok(dir) = current_path.read_dir() else {
@@ -496,26 +522,8 @@ impl Pattern {
             regex_str.push('^');
         }
 
-        let mut current_pattern = String::new();
-        for piece in &self.pieces {
-            match piece {
-                PatternPiece::Pattern(s) => {
-                    current_pattern.push_str(s);
-                }
-                PatternPiece::Literal(s) => {
-                    for c in s.chars() {
-                        // JBash: a quoted `-` in a set is no range, and a quoted `!` no "not".
-                        if c.is_ascii_punctuation() {
-                            current_pattern.push('\\');
-                        }
-                        current_pattern.push(c);
-                    }
-                }
-            }
-        }
-
         let regex_piece =
-            pattern_to_regex_str(current_pattern.as_str(), self.enable_extended_globbing)?;
+            pattern_to_regex_str(&join_pieces(&self.pieces), self.enable_extended_globbing)?;
         regex_str.push_str(regex_piece.as_str());
 
         if strict_suffix_match {
@@ -599,6 +607,26 @@ fn remove_pattern_escapes(s: &str) -> String {
         }
     }
     result
+}
+
+/// JBash: joins the pieces to one pattern, with a backslash before the signs that were quoted.
+fn join_pieces(pieces: &[PatternPiece]) -> String {
+    let mut pattern = String::new();
+    for piece in pieces {
+        match piece {
+            PatternPiece::Pattern(s) => pattern.push_str(s),
+            PatternPiece::Literal(s) => {
+                for c in s.chars() {
+                    // A quoted `-` in a set is no range, and a quoted `!` no "not".
+                    if c.is_ascii_punctuation() {
+                        pattern.push('\\');
+                    }
+                    pattern.push(c);
+                }
+            }
+        }
+    }
+    pattern
 }
 
 /// Checks whether a string contains glob metacharacters that would trigger

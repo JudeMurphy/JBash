@@ -1950,6 +1950,24 @@ async fn a_set_takes_what_is_quoted_as_it_is() -> io::Result<()> {
     .await
 }
 
+/// `echo ["ab"]` and `echo [$x]` found no files.
+#[tokio::test]
+async fn a_set_with_quotes_or_variables_finds_files() -> io::Result<()> {
+    like_bash(&[
+        r#"touch a b c -; x=ab; y=a-c; echo ["ab"] [$x] ["$x"] [a"b"] [\a] ["a-c"] [$y] ["$y"] ["a"b]*"#,
+        r#"touch a; x=a; echo "["a"]" "["$x] [$x"]" [$x/$x] ["xy"] ['b c'] [ a ]; for f in ["a"]; do echo $f; done"#,
+        r#"mkdir d; touch d/a d/b; x=ab; echo d/["ab"] ["d"]/a [$x"d"]/[$x] "d"/[$x] [d]/"a" d/["]"a]"#,
+        r#"touch 1 a; for i in {1..40}; do echo [$i]; done | uniq; set -f; x=a; echo [$x]; set +f; shopt -s nullglob; echo ["xy"] [$x] on"#,
+        "touch a1; i=1; echo a[$i] a[$(echo 1)] a[$((0+1))] a[\"$i\"] \"a[$i]\" a\\[$i] 'a['$i]",
+        "shopt -s extglob\ntouch a b c; x=a; echo @($x|b) !(\"b\") @(\"a|b\")",
+        "mkdir -p d/e; touch d/e/a1 d/a2; i=1; echo d/e/a[$i] d/[e]/a[$i] d/a[$((i+1))] */*[$i]",
+        // How a name has to begin.
+        "shopt -s extglob\ntouch a ab abb +a b +; echo a+(b) +(a) a@(b) @(a)b ab?(b) +a* \"+\"[a]; x='(b)'; echo a+$x \"a+\"$x",
+        "shopt -s nocaseglob; touch Ab x; echo a[bc] \"a\"[B] a[$(echo B)]",
+    ])
+    .await
+}
+
 /// A folder that `$(< )` was to read ended the script. The status is that of the Bash of macOS,
 /// in 5.3 it is 0.
 #[tokio::test]
