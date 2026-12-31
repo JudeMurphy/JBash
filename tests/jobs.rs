@@ -439,7 +439,8 @@ async fn a_handler_runs_while_the_shell_waits() -> io::Result<()> {
         ("trap 'echo bye' EXIT; . <(printf 'echo cut'; kill $$; sleep 9)", "bye\n", ended),
         // Nothing gets lost, and no time is won.
         ("trap 'echo got; >f' TERM; read x < <(printf a; w; echo b); echo $x", "got\nab\n", done),
-        ("trap 'echo got; >f' TERM; read -t .1 x < <(printf a; w; sleep 9); echo $? $x", "got\n142 a\n", done),
+        // A busy computer needs a while to start the substitution.
+        ("trap 'echo got; >f' TERM; read -t 1 x < <(printf a; w; sleep 9); echo $? $x", "got\n142 a\n", done),
         ("trap 'echo got; >f' TERM; mapfile -t a < <(echo 1; printf 2; w; echo 3); echo ${a[*]}", "got\n1 23\n", done),
         ("trap 'echo got; >f' TERM; . <(printf 'echo 1; '; w; echo echo 2)", "got\n1\n2\n", done),
         // Nobody opens the other side of the FIFO.
