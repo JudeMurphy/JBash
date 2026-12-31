@@ -6,7 +6,7 @@ use brush_core::{
 };
 use std::{
     io::{self, Write as _},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 /// Evaluate the provided script in the current shell environment.
@@ -54,8 +54,9 @@ impl Builtin<DefaultShellExtensions> for Dot {
     }
 }
 
-/// `hash NAME ...` looks for the names again, and `hash -r NAME ...` forgets all others. The
-/// general builtin only forgets all, finds no functions and builtins, and works after `set +h`.
+/// `hash NAME ...` looks for the names again, `hash -r NAME ...` forgets all others, and with
+/// `-p FILE` they get that place. The general builtin only forgets all, drops a `-p` beside `-r`
+/// or `-d` without a word, finds no functions and builtins, and works after `set +h`.
 pub fn hash_again(
     ctx: &mut ExecutionContext<'_, DefaultShellExtensions>,
     args: &[CommandArg],
@@ -64,20 +65,50 @@ pub fn hash_again(
         let written = writeln!(ctx.stderr(), "hash: hashing disabled");
         return Some(written.map(|()| 1).map_err(Into::into));
     }
-    let mut names: Vec<_> = args.iter().skip(1).map(ToString::to_string).collect();
-    let forgets = names.first().is_some_and(|flag| flag == "-r");
-    if forgets {
-        names.remove(0);
+    let words: Vec<_> = args.iter().skip(1).map(ToString::to_string).collect();
+    let mut names = words.iter().map(String::as_str).peekable();
+    let (mut forgets, mut deletes, mut place) = (false, false, None);
+    while let Some(option) = names.next_if(|word| word.len() > 1 && word.starts_with('-')) {
+        if option == "--" {
+            break;
+        }
+        for (at, letter) in option.char_indices().skip(1) {
+            match letter {
+                'r' => forgets = true,
+                'd' => deletes = true,
+                'p' => {
+                    let value = &option[at + 1..];
+                    place = Some(if value.is_empty() {
+                        names.next()?
+                    } else {
+                        value
+                    });
+                    break;
+                }
+                _ => return None,
+            }
+        }
     }
-    if names.is_empty() || names.iter().any(|name| name.starts_with('-')) {
+    if names.peek().is_none() || deletes && place.is_none() {
         return None;
     }
     if forgets {
         ctx.shell.program_location_cache_mut().reset();
     }
+    let place = place.map(|place| (place, ctx.shell.absolute_path(Path::new(place)).is_dir()));
     let mut status = 0;
-    for name in names.iter().filter(|name| !name.contains('/')) {
+    for name in names.filter(|name| !name.contains('/')) {
         let shell = &mut *ctx.shell;
+        if let Some((place, folder)) = place {
+            if !folder {
+                let places = shell.program_location_cache_mut();
+                places.set(name, PathBuf::from(place));
+            } else if let Err(err) = writeln!(ctx.stderr(), "hash: {place}: Is a directory") {
+                return Some(Err(err.into()));
+            }
+            status |= u8::from(folder);
+            continue;
+        }
         let builtin = shell.builtins().get(name).is_some_and(|b| b.is_enabled());
         if builtin || shell.funcs().get(name).is_some() {
             continue;

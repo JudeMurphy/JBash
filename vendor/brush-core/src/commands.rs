@@ -493,7 +493,16 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         // Otherwise, use our default search logic.
         let path = match &self.path_dirs {
             Some(path_dirs) if !sys::fs::contains_path_separator(&self.command_name) => {
-                pathsearch::resolve_command(path_dirs, self.command_name.as_str())
+                let found = pathsearch::resolve_command(path_dirs, self.command_name.as_str());
+                // JBash: as in Bash, the next command of this name runs this one, too.
+                if let Some(path) = &found
+                    && self.shell.options().remember_command_locations
+                    && !self.shell.env().is_for_command("PATH")
+                {
+                    let places = self.shell.program_location_cache_mut();
+                    places.set(self.command_name.clone(), path.clone());
+                }
+                found
             }
             _ => self.shell.resolve_external_command(&self.command_name),
         };

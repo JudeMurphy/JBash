@@ -139,7 +139,20 @@ async fn a_place_from_hash_p_wins_over_a_planted_file() -> io::Result<()> {
         format!("{make}.:$s; cd a; hash cat; hash -r cat; cd ..; {runs}"),
         format!("{make}$s; hash -p /bin/cat cat; PATH=.:$s; {runs}"),
         format!("{make}$PWD/a:.:$s; hash -p $PWD/a/none cat; cat t 2>/dev/null; echo $?"),
+        format!("{make}.:$s; command -p cat t; {runs}"),
+        format!("{make}.:$s; hash -p a cat 2>/dev/null; echo $?; cat t"),
+        format!("{make}.:$s; hash cat -p /bin/cat 2>/dev/null; echo $?; cat t"),
     ]);
+    // Beside another option `-p` counted for nothing.
+    for options in [
+        "-r -p /bin/cat",
+        "-rp /bin/cat --",
+        "-p /bin/cat -r",
+        "-dp/bin/cat",
+        "-p /bin/cat -d",
+    ] {
+        codes.push(format!("{make}.:$s; hash {options} cat; echo $?; {runs}"));
+    }
     like_bash(&codes.iter().map(String::as_str).collect::<Vec<_>>()).await
 }
 
