@@ -274,6 +274,8 @@ async fn a_script_reads_from_a_terminal_as_bash_does() -> io::Result<()> {
         // The outputs are the same terminal.
         ("read -p 'x? ' x <&2; on; read -p 'y? ' x <&1; on", &[("x? ", Type("ab\n")), ("y? ", Type("c\n"))]),
         ("exec 3<&1; read -u 3 -p 'x? ' x; on; read -u 2 -p 'y? ' x; on", &[("x? ", Type("ab\n")), ("y? ", Type("c\n"))]),
+        // A job that asks for the terminal has it.
+        ("echo -n 'x? '; cat <&0 & wait; echo end", &[("x? ", Type("ab\n")), ("ab\r\nab\r\n", Type("\x04"))]),
     ];
     for (script, steps) in cases {
         let script = format!("on() {{ echo \"$? [$x] on\"; }}; {script}");
@@ -291,6 +293,8 @@ async fn a_script_reads_from_a_terminal_as_bash_does() -> io::Result<()> {
         ("TMOUT=.05; read -p 'x? ' x; echo $?", &[], "x? 142\r\n", done),
         ("echo -n 'x? '; mapfile -t a; echo \"[${a[*]}]\"", &[("x? ", Type("a\x7fb\nc\n\x04"))], "x? a\x08 \x08b\r\nc\r\n^D\x08\x08[b c]\r\n", done),
         ("echo -n 'x? '; mapfile -t a; echo on", &[("x? ", Type("a\n")), ("a\r\n", Type("\x03"))], "x? a\r\n^C", interrupted),
+        // Others don't, where in Bash they wait for keys.
+        ("cat & cat | cat & { cat & wait; } <&0; echo end", &[], "end\r\n", done),
     ];
     for (script, steps, screen, status) in cases {
         let ours = at_terminal(&ours, script, steps).await?;

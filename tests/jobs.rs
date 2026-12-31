@@ -58,6 +58,48 @@ async fn a_program_starts_while_a_thread_first_asks_for_the_user() -> io::Result
     Ok(())
 }
 
+/// A job had `/dev/null` for its input also when it asked for that of the script. That was lost, and
+/// the code was 0.
+#[tokio::test]
+async fn a_job_reads_the_input_that_it_asks_for() -> io::Result<()> {
+    let codes = [
+        "wc -l <&0 & wait",
+        "wc -l </dev/stdin & wait",
+        "X=1 wc -l 3<&0 <&3 & wait",
+        "{ wc -l; } <&0 & wait",
+        "exec 3<&0; (wc -l) <&3 & wait",
+        "f() { wc -l; }; f <&0 & wait",
+        "while read -r x; do echo \"<$x>\"; done <&0 & wait",
+        "cat <&0 | wc -l & wait",
+        "! { cat; } <&0 | wc -l & wait",
+        // Others get nothing and take nothing.
+        "wc -l & wait; wc -l 3<&0 & wait; wc -l 2>&1 & wait; wc -l",
+        "true && wc -l <&0 & wait; time cat <&0 | wc -l & wait; (cat | wc -l) & wait; wc -l",
+        "exec <&-; echo a <&0 & wait; (echo b) <&0 & wait",
+    ];
+    let codes = codes.map(|code| {
+        let code = code.replace('\'', "'\\''");
+        format!("printf '1\n2\n3\n' >in; \"$BASH\" -c '{code}' <in; echo $?")
+    });
+    like_bash(&codes.each_ref().map(String::as_str)).await?;
+
+    // In Bash the jobs take these lines from the loop, and the pipeline takes the input.
+    let tmp = TempDir::new()?;
+    std::fs::write(tmp.path().join("l"), "1\n2\n3\n4\n5\n6\n")?;
+    let code = "f() { while read -r x; do cat >o & cat | cat >o & wait; echo $x; done; }
+        f <l; cat l | f; { f; } <l; cat | cat >o & wait; f";
+    let stdin = std::fs::File::open(tmp.path().join("l"))?;
+    let mut child = jbash(tmp.path());
+    let ours = child.args(["-c", code]).stdin(stdin).output().await?;
+    let all = "1\n2\n3\n4\n5\n6\n".repeat(4);
+    assert_eq!(String::from_utf8_lossy(&ours.stdout), all);
+    // Nor does one get the rest of the script.
+    let script = "cat <&0 & wait\ncat <&0 | cat & wait\nset -m; cat <&0 & wait\necho end\n";
+    let ours = run(&mut jbash(tmp.path()), script).await?;
+    assert_eq!(String::from_utf8_lossy(&ours.stdout), "end\n");
+    Ok(())
+}
+
 #[tokio::test]
 async fn background_jobs_report_their_status() -> io::Result<()> {
     like_bash(&[

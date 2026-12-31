@@ -581,12 +581,13 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
     shell: &'a mut Shell<SE>,
     params: &ExecutionParameters,
 ) -> Result<&'a jobs::Job, error::Error> {
+    let keeps_input = keeps_input(list, shell, params);
     let mut sub = shell.clone();
     sub.options_mut().interactive = false;
     let Some(pipeline) = background_program(list, &mut sub, params).await else {
         // Redirect stdin to null, per spec.
         let mut params = params.clone();
-        if let Ok(null) = openfiles::null() {
+        if !keeps_input && let Ok(null) = openfiles::null() {
             params.set_fd(OpenFiles::STDIN_FD, null);
         }
         return Ok(spawn_async_ao_list_in_task(
@@ -597,8 +598,49 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
         ));
     };
     let mut child_params = params.clone();
-    child_params.set_fd(OpenFiles::STDIN_FD, openfiles::null()?);
+    if !keeps_input {
+        child_params.set_fd(OpenFiles::STDIN_FD, openfiles::null()?);
+    }
     start_program(pipeline, list.to_string(), shell, &mut sub, &child_params).await
+}
+
+/// JBash: whether a background job starts with the input of the shell. As in Bash it does if its
+/// first program redirects its own input, so that `<&0` has a meaning. In Bash every pipeline and
+/// a job inside of `… done < list` have one, too. Here they don't: they would take the lines that
+/// the script still has to read, or wait for them.
+fn keeps_input(
+    list: &ast::AndOrList,
+    shell: &Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> bool {
+    use ast::Command::{Compound, Simple};
+    use ast::IoFileRedirectKind::{DuplicateInput, Read, ReadAndWrite};
+    let opens = |redirect: &ast::IoRedirect| {
+        matches!(redirect, ast::IoRedirect::File(fd, Read | ReadAndWrite | DuplicateInput, _)
+            if fd.unwrap_or_default() == OpenFiles::STDIN_FD)
+    };
+    // `time` belongs to a program or a pipeline, which then runs inside of the job.
+    let timed = list.first.timed.is_some();
+    let asks = match list.first.seq.as_slice() {
+        [Compound(_, redirects), others @ ..] if !timed || others.is_empty() => {
+            redirects.iter().flat_map(|all| &all.0).any(opens)
+        }
+        [Simple(command), ..] if !timed => {
+            let before = command.prefix.iter().flat_map(|prefix| &prefix.0);
+            let mut all = before.chain(command.suffix.iter().flat_map(|suffix| &suffix.0));
+            all.any(|item| matches!(item, CommandPrefixOrSuffixItem::IoRedirect(one) if opens(one)))
+        }
+        _ => false,
+    };
+    if !asks || !list.additional.is_empty() {
+        return false;
+    }
+    let options = shell.options();
+    match params.try_stdin(shell) {
+        // The rest of the script is not for the job either.
+        Some(OpenFile::Stdin(_)) => !(options.interactive || options.read_commands_from_stdin),
+        input => input.is_some(),
+    }
 }
 
 async fn start_program<'a, SE: extensions::ShellExtensions>(
