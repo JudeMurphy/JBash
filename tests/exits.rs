@@ -1767,3 +1767,51 @@ async fn a_shell_starts_without_a_present_folder() -> io::Result<()> {
     let codes: Vec<_> = codes.iter().map(String::as_str).collect();
     like_bash(&codes).await
 }
+
+/// `f() { cat $1 <(echo in); }; f <(echo out)` printed only `in`, without an error: both had the
+/// number 63. So it was with a script that got one from its caller.
+#[tokio::test]
+async fn a_substitution_leaves_the_others_alone() -> io::Result<()> {
+    let mut codes = [
+        "f() { cat $1 <(echo in); }; f <(echo out)",
+        "f() { { cat $1 <(echo in); } 2>/dev/null; (cat $1 <(echo on)) | cat; }; f <(echo out) 2>&1",
+        "g() { cat \"$@\"; }; f() { g \"$@\" <(echo c); }; f <(echo a) <(echo b)",
+        "f() { [ $1 = 5 ] && cat $2 $3 $4 $5 <(echo z) || f $(($1+1)) \"${@:2}\" <(echo $1); }; f 1",
+        "exec 63<<<file; cat <(echo a) /dev/fd/63; exec 62<<<two 61<&-; cat <(echo a) /dev/fd/63 /dev/fd/62",
+        "echo 'cat $1 <(echo in)' > s; . ./s <(echo out)",
+    ]
+    .map(String::from)
+    .to_vec();
+    // The same for scripts, with and without the shortcuts for reads.
+    for (script, args) in [
+        ("cat $1 <(echo in)", "<(echo out)"),
+        ("cat <(echo in) $2 <(echo on) $1", "<(echo a) <(echo b)"),
+        (
+            "cat $1 $2 <(echo in) $3 $4",
+            "<(echo a) <(echo b) <(echo c) <(echo d)",
+        ),
+        (
+            "cat $1 <(echo in) | head -5; sort -r $2 <(echo in)",
+            "<(echo out) <(echo z)",
+        ),
+        ("diff $1 <(echo a) && echo same", "<(echo a)"),
+        (
+            "for i in {1..40}; do cat <(echo $i) <(echo $i); done | tail -1; cat $1",
+            "<(echo out)",
+        ),
+        (
+            "echo a | tee $1 >(cat > o) > /dev/null; until [ -s o ]; do sleep 0.01; done; cat o",
+            ">(cat)",
+        ),
+        ("exec cat $1 <(echo in)", "<(echo out)"),
+        ("f() { cat $1 $2 <(echo c); }; f $1 <(echo b)", "<(echo a)"),
+        ("x=$(cat $1 <(echo in)); echo $x", "<(echo out)"),
+        ("cat $1 <(echo in) & wait", "<(echo out)"),
+    ] {
+        codes.push(format!("\"$BASH\" -c '{script}' x {args}"));
+        codes.push(format!(
+            "o=; [ ${{BASH##*/}} = bash ] || o=--no-fuse; \"$BASH\" $o -c '{script}' x {args}"
+        ));
+    }
+    like_bash(&codes.iter().map(String::as_str).collect::<Vec<_>>()).await
+}

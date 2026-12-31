@@ -96,6 +96,22 @@ impl<'de> serde::Deserialize<'de> for OpenFile {
     }
 }
 
+/// JBash: returns whether the caller of the shell has passed a file of this number, above those of
+/// all programs. The shell opens its own ones so that they end with `exec`.
+pub(crate) fn is_inherited(fd: ShellFd) -> bool {
+    #[cfg(target_os = "macos")] // ast-grep-ignore: platform-cfg-outside-sys
+    {
+        // SAFETY: this only reads the flags of a number.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        fd > OpenFiles::STDERR_FD && flags >= 0 && flags & libc::FD_CLOEXEC == 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = fd;
+        false
+    }
+}
+
 /// Returns an open file that will discard all I/O.
 pub fn null() -> Result<OpenFile, error::Error> {
     /// JBash: each background job reads from it, and hundreds of them may run.

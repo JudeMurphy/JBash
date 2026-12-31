@@ -3081,7 +3081,11 @@ fn setup_process_substitution(
     // Starting at 63 (a.k.a. 64-1)--and decrementing--look for an
     // available fd.
     let mut candidate_fd_num = 63;
-    while params.open_files.contains_fd(candidate_fd_num) {
+    // JBash: the program gets the files of the shell and those of its caller, too.
+    while params.open_files.contains_fd(candidate_fd_num)
+        || shell.persistent_open_files().contains_fd(candidate_fd_num)
+        || openfiles::is_inherited(candidate_fd_num)
+    {
         candidate_fd_num -= 1;
         if candidate_fd_num == 0 {
             return error::unimp("no available file descriptors");
