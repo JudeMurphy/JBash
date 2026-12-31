@@ -230,7 +230,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             process_launcher: self.process_launcher.clone(),
             task_spawner: self.task_spawner.clone(),
             builtin_states: self.builtin_states.clone(),
-            traps: self.traps.for_subshell(),
+            traps: self.traps.for_subshell(&self.options),
             open_files: self.open_files.clone(),
             working_dir: self.working_dir.clone(),
             #[cfg(target_os = "macos")]

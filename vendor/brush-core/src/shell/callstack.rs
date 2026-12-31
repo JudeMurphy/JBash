@@ -116,6 +116,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         self.call_stack.push_function(name, function, args);
+        let depth = self.call_stack.function_call_depth();
+        self.traps.enter_function(depth, &self.options);
         self.env.push_scope(env::EnvironmentScope::Local);
         let leave = Leave::Function {
             frames: self.call_stack.depth(),
@@ -301,6 +303,8 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
                 loops,
             } => {
                 *self.shell.loops_mut() = loops;
+                let depth = self.shell.call_stack.function_call_depth();
+                self.shell.traps.leave_function(depth);
                 // Pop the frame and its scope together, or neither.
                 let left = self.frame_on_top(frames, callstack::FrameType::is_function)
                     && self.pop_scope(scopes, env::EnvironmentScope::Local);

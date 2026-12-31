@@ -5,7 +5,7 @@ use std::{collections::HashMap, fmt::Display};
 
 use itertools::Itertools as _;
 
-use crate::{error, sys};
+use crate::{error, options::RuntimeOptions, sys};
 
 /// Type of signal that can be trapped in the shell.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -186,6 +186,10 @@ pub struct TrapHandlerConfig {
     /// JBash: the shell's `EXIT` handler has started. It runs once.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) exited: bool,
+    /// JBash: the `ERR`, `DEBUG` and `RETURN` handlers of those who called a function, with the
+    /// depth of the call.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    outer: Vec<(usize, TrapSignal, TrapHandler)>,
     /// JBash: handlers of the shell this one is a subshell of. They are listed, but don't run.
     #[cfg_attr(feature = "serde", serde(skip))]
     inherited: std::collections::HashSet<TrapSignal>,
@@ -245,20 +249,62 @@ pub async fn ended_by_signal() -> i32 {
     std::future::pending().await
 }
 
+/// JBash: returns whether functions and subshells start with the signal's handler, which `set -E`
+/// and `set -T` ask for.
+const fn passes_on(options: &RuntimeOptions, signal: TrapSignal) -> bool {
+    match signal {
+        TrapSignal::Err => options.shell_functions_inherit_err_trap,
+        TrapSignal::Debug | TrapSignal::Return => {
+            options.shell_functions_inherit_debug_and_return_traps
+        }
+        TrapSignal::Exit | TrapSignal::Signal(_) => false,
+    }
+}
+
 impl TrapHandlerConfig {
     /// JBash: returns the configuration a subshell starts with.
-    pub(crate) fn for_subshell(&self) -> Self {
+    pub(crate) fn for_subshell(&self, options: &RuntimeOptions) -> Self {
         let mut config = self.clone();
         config.background = None;
         config.own_process = false;
         config.exited = false;
+        config.outer.clear();
         config.inherited = self
             .handlers
             .iter()
-            .filter(|(_, handler)| !handler.command.is_empty())
+            .filter(|(signal, handler)| {
+                !handler.command.is_empty()
+                    && (self.is_inherited(**signal) || !passes_on(options, **signal))
+            })
             .map(|(signal, _)| *signal)
             .collect();
         config
+    }
+
+    /// JBash: takes away what a function doesn't have from its caller.
+    pub(crate) fn enter_function(&mut self, depth: usize, options: &RuntimeOptions) {
+        let inherited = &self.inherited;
+        let taken = self.handlers.extract_if(|signal, handler| {
+            !matches!(signal, TrapSignal::Exit | TrapSignal::Signal(_))
+                && !handler.command.is_empty()
+                && !passes_on(options, *signal)
+                && !inherited.contains(signal)
+        });
+        self.outer
+            .extend(taken.map(|(signal, handler)| (depth, signal, handler)));
+    }
+
+    /// JBash: gives the caller of a function its handlers back. As in Bash 5.3 those stay that the
+    /// function has set.
+    pub(crate) fn leave_function(&mut self, depth: usize) {
+        while let Some((_, signal, handler)) = self.outer.pop_if(|(at, ..)| *at == depth) {
+            self.handlers.entry(signal).or_insert(handler);
+        }
+    }
+
+    /// JBash: returns whether the caller of a function has a handler that the function doesn't have.
+    pub(crate) const fn has_outer(&self) -> bool {
+        !self.outer.is_empty()
     }
 
     /// JBash: returns whether the signal's handler belongs to the shell this one came from.
@@ -271,6 +317,16 @@ impl TrapHandlerConfig {
         self.handlers
             .get(&signal)
             .filter(|_| !self.is_inherited(signal))
+    }
+
+    /// JBash: returns whether a command that fails runs a handler here. As every command asks, it
+    /// looks through the few handlers, which takes less than hashing.
+    pub(crate) fn handles_failures(&self) -> bool {
+        self.handlers.iter().any(|(signal, handler)| {
+            *signal == TrapSignal::Err
+                && !handler.command.is_empty()
+                && !self.is_inherited(TrapSignal::Err)
+        })
     }
 
     /// JBash: returns whether a signal from outside runs a handler here.

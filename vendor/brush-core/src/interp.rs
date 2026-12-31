@@ -402,8 +402,10 @@ pub(crate) const fn fails_itself(command: &ast::CompoundCommand) -> bool {
 }
 
 /// Runs the ERR trap and ends the shell with `set -e` if a command failed.
+/// JBash: `handled` says whether there was an `ERR` handler when the command began.
 async fn count_failure(
     mut result: ExecutionResult,
+    handled: bool,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
@@ -416,21 +418,25 @@ async fn count_failure(
     if params.suppress_errexit || result.is_success() || !result.is_normal_flow() {
         return Ok(result);
     }
-    if shell.traps().handles(crate::traps::TrapSignal::Err) {
+    let mut flow = crate::ExecutionControlFlow::Normal;
+    if handled {
         let trap_result = shell
             .invoke_trap_handler(crate::traps::TrapSignal::Err, params)
             .await?;
 
         // An `exit` or `return` in the handler takes effect here, with its own status.
-        //
-        // TODO(traps): so should a `break` or `continue`, keeping the failed pipeline's
-        // status. Tracked by the compat case "trap ERR - break in the handler ends the loop".
         if trap_result.is_return_or_exit() {
             result = trap_result;
             shell.set_last_exit_status(result.exit_code.into());
+        } else {
+            flow = trap_result.next_control_flow;
         }
     }
     shell.apply_errexit_if_enabled(&mut result);
+    // JBash: so does a `break` or `continue`, with the status of the command that failed.
+    if result.is_normal_flow() {
+        result.next_control_flow = flow;
+    }
     Ok(result)
 }
 
@@ -446,6 +452,7 @@ async fn run_pipeline(
         && !shell.options().do_not_execute_commands
     {
         shell.set_current_cmd(command);
+        let handled = shell.traps().handles_failures();
         let result = compound.execute(shell, params).await?;
         if quick::settles(shell, &result) {
             if fails_itself(compound) {
@@ -455,7 +462,10 @@ async fn run_pipeline(
             return Ok(result);
         }
         let results = std::iter::once(ExecutionSpawnResult::Completed(result));
-        return Box::pin(finish_pipeline(pipeline, results, None, shell, params)).await;
+        return Box::pin(finish_pipeline(
+            pipeline, results, None, handled, shell, params,
+        ))
+        .await;
     }
     pipeline.execute(shell, params).await
 }
@@ -1094,6 +1104,7 @@ impl Execute for ast::Pipeline {
         // Loops such as `while [ $(jobs -r | wc -l) -ge 4 ]` depend on the jobs' state.
         shell.jobs_mut().refresh();
         shell.enter_pipeline(self);
+        let handled = shell.traps().handles_failures();
 
         // Capture current timing if so requested.
         let stopwatch = self
@@ -1163,7 +1174,7 @@ impl Execute for ast::Pipeline {
             shell.programs_started();
         }
         let spawn_results = single.into_iter().chain(stages);
-        finish_pipeline(self, spawn_results, stopwatch, shell, &params).await
+        finish_pipeline(self, spawn_results, stopwatch, handled, shell, &params).await
     }
 }
 
@@ -1172,6 +1183,7 @@ async fn finish_pipeline(
     pipeline: &ast::Pipeline,
     spawn_results: impl Iterator<Item = ExecutionSpawnResult> + Send,
     stopwatch: Option<timing::Stopwatch>,
+    handled: bool,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
@@ -1201,7 +1213,7 @@ async fn finish_pipeline(
 
     let counted = matches!(pipeline.seq.as_slice(), [ast::Command::Compound(command, _)] if !fails_itself(command));
     if !counted && !pipeline.bang {
-        result = count_failure(result, shell, params).await?;
+        result = count_failure(result, handled, shell, params).await?;
     }
 
     // If requested, report timing.
@@ -1542,7 +1554,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                         let mut result = ExecutionResult::general_error();
                         if !fails_itself(compound) {
                             shell.set_last_exit_status(result.exit_code.into());
-                            result = count_failure(result, shell, &params).await?;
+                            let handled = shell.traps().handles_failures();
+                            result = count_failure(result, handled, shell, &params).await?;
                         }
                         return Ok(result.into());
                     }

@@ -1290,6 +1290,39 @@ async fn an_error_ends_all_lines_of_a_substitution() -> io::Result<()> {
     .await
 }
 
+/// An `ERR` or `DEBUG` handler never ran in the function or subshell that set it, so
+/// `main() { trap 'exit 1' ERR; …; }` went on after a failure.
+#[tokio::test]
+async fn a_handler_runs_in_the_function_or_subshell_that_sets_it() -> io::Result<()> {
+    like_bash(&[
+        "main() { trap 'echo failed; exit 1' ERR; echo one; false; echo two; }; main; echo no",
+        "( trap 'echo E; exit 9' ERR; false; echo no ); echo $?",
+        "f() ( trap 'echo sub; exit 3' ERR; false; echo no ); f; echo $?",
+        "x=$(trap 'echo E' ERR; false; echo on); echo $x; echo a | { trap 'echo E' ERR; false; cat; }",
+        "{ trap 'echo E' ERR; (exit 4) & wait $!; echo $?; } & wait",
+        "f() { set -e; trap 'echo E $?' ERR; sh -c 'exit 4'; echo no; }; f; echo no",
+        "f() { /bin/sh -c 'exit 3'; }; { trap 'echo E' ERR; f; } & wait $!; echo $?",
+        // Functions and subshells below don't have it.
+        "f() { trap 'echo E' ERR; g; (false; echo s); false; echo f; }; g() { false; echo g; }; f; echo on",
+        "f() { trap 'echo E' ERR; (trap 'echo S' ERR; false; echo s); false; echo f; }; f",
+        "trap 'echo E' ERR; f() { false; echo f; }; f; (false; echo s); set -E; f; (false; echo s)",
+        "trap 'echo E' ERR; f() { trap; set -E; false; trap - ERR; echo f; }; f; false; (set +E; false; echo s)",
+        // Its caller keeps it. A command counts if there was a handler when it began.
+        "f() { trap 'echo E' ERR; false; return 4; }; f; echo on; f; echo on",
+        "f() { trap 'echo E' ERR; }; f; g() { false; echo g; }; g; false; echo end",
+        "f() { g; false; echo f; }; g() { trap 'echo E' ERR; }; f; false; echo on",
+        "eval 'trap \"echo E\" ERR; false'; echo on; eval false",
+        "f() { trap 'echo D' DEBUG; echo f; g; }; g() { echo g; }; f; echo on; g",
+        "( trap 'echo D' DEBUG; echo a; (echo s); f() { echo f; }; f; echo b )",
+        "trap '' ERR; f() { trap; trap 'echo E' ERR; false; }; f; false; trap",
+        // What else the handler can do.
+        "for i in 1 2 3; do trap 'echo E; continue' ERR; false; echo no; done; echo $?",
+        "for i in 1 2; do for j in 1 2; do trap 'echo E; break 2' ERR; sh -c 'exit 3'; echo no; done; done; echo $?",
+        "f() { trap 'echo E; return' ERR; g; echo no; }; g() { return 3; }; f; echo on; f() { trap 'trap - ERR; echo E' ERR; false; false; }; f; false",
+    ])
+    .await
+}
+
 /// `[ … ] && …` as the last command of a loop, an `if` or `{ }` ended the script with `set -e`,
 /// and the ERR trap ran once more for each command around the one that failed.
 #[tokio::test]
