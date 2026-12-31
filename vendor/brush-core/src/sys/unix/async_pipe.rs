@@ -15,6 +15,12 @@ impl AsyncPipeReader {
         ))?))
     }
 
+    /// JBash: waits for some bytes, and drops them.
+    pub(crate) async fn wait(&mut self) -> io::Result<()> {
+        use tokio::io::AsyncReadExt;
+        self.0.read(&mut [0; 64]).await.map(drop)
+    }
+
     pub(crate) async fn read_to_string(&mut self) -> io::Result<String> {
         use tokio::io::AsyncReadExt;
         let mut s = String::new();

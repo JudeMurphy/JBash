@@ -1087,24 +1087,10 @@ async fn finish_pipeline(
     // Update exit status.
     shell.set_last_exit_status(result.exit_code.into());
 
-    // JBash: run trap commands between pipelines, outside signal context.
+    // JBash: run trap commands between pipelines.
     #[cfg(target_os = "macos")]
-    if shell.owns_process() || shell.traps().background.is_some() {
-        let signals = if let Some(background) = &shell.traps().background {
-            background.take()
-        } else {
-            if shell.traps().changed {
-                sys::unix::pending::update(shell.traps_mut())?;
-            }
-            sys::unix::pending::take().collect()
-        };
-        for signal in signals {
-            let handler = shell.invoke_trap_handler(signal, params).await?;
-            if !handler.is_normal_flow() {
-                shell.set_last_exit_status(handler.exit_code.into());
-                return Ok(handler);
-            }
-        }
+    if let Some(ended) = shell.run_signal_handlers(params).await? {
+        return Ok(ended);
     }
 
     let counted = matches!(pipeline.seq.as_slice(), [ast::Command::Compound(command, _)] if !fails_itself(command));
@@ -1402,6 +1388,9 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                             continue;
                         };
                         // As in Bash the command fails, and the script goes on.
+                        if let Some(ended) = err.from_handler() {
+                            return Ok(ended.into());
+                        }
                         let commands::ShellForCommand::ParentShell(shell) = shell else {
                             return Err(err);
                         };
@@ -2144,6 +2133,9 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                 CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
                     if let Err(e) = setup_redirect(&mut context.shell, &mut params, redirect).await
                     {
+                        if let Some(ended) = e.from_handler() {
+                            return Ok(ended.into());
+                        }
                         if e.is_arithmetic() {
                             return Err(e);
                         }
@@ -2764,7 +2756,7 @@ pub(crate) async fn setup_redirect(
             }
 
             let expanded_file_path = expanded_fields.remove(0);
-            setup_redirect_output_and_error_to(shell, params, &expanded_file_path, *append)?;
+            setup_redirect_output_and_error_to(shell, params, &expanded_file_path, *append).await?;
         }
 
         ast::IoRedirect::File(specified_fd_num, kind, target) => {
@@ -2831,14 +2823,8 @@ pub(crate) async fn setup_redirect(
 
                     let fd_num = specified_fd_num.unwrap_or(default_fd_if_unspecified);
 
-                    let opened_file = shell
-                        .open_file(&options, &expanded_file_path, params)
-                        .map_err(|err| {
-                            error::ErrorKind::RedirectionFailure(
-                                expanded_file_path.to_string_lossy().to_string(),
-                                err.to_string(),
-                            )
-                        })?;
+                    let opened_file =
+                        open_redirected(shell, params, kind, &options, &expanded_file_path).await?;
 
                     params.open_files.set_fd(fd_num, opened_file);
                 }
@@ -2906,7 +2892,8 @@ pub(crate) async fn setup_redirect(
                         // given by `expanded`.
                         setup_redirect_output_and_error_to(
                             shell, params, &expanded, false, /* append? */
-                        )?;
+                        )
+                        .await?;
                     } else {
                         return Err(error::ErrorKind::InvalidRedirection.into());
                     }
@@ -2984,8 +2971,8 @@ pub(crate) async fn setup_redirect(
 /// * `params` - The execution parameters to modify.
 /// * `file_path` - The path to the file to redirect output and error to.
 /// * `append` - Whether to append. If `false`, the file will be truncated.
-fn setup_redirect_output_and_error_to(
-    shell: &Shell<impl extensions::ShellExtensions>,
+async fn setup_redirect_output_and_error_to(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &mut ExecutionParameters,
     file_path: &str,
     append: bool,
@@ -2999,14 +2986,8 @@ fn setup_redirect_output_and_error_to(
         .truncate(!append)
         .append(append);
 
-    let stdout_file = shell
-        .open_file(&file_options, &abs_file_path, params)
-        .map_err(|err| {
-            error::ErrorKind::RedirectionFailure(
-                abs_file_path.to_string_lossy().to_string(),
-                err.to_string(),
-            )
-        })?;
+    let kind = ast::IoFileRedirectKind::Write;
+    let stdout_file = open_redirected(shell, params, &kind, &file_options, &abs_file_path).await?;
 
     let stderr_file = stdout_file.clone();
 
@@ -3014,6 +2995,34 @@ fn setup_redirect_output_and_error_to(
     params.open_files.set_fd(OpenFiles::STDERR_FD, stderr_file);
 
     Ok(())
+}
+
+/// Opens the file of a redirection.
+async fn open_redirected(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    kind: &ast::IoFileRedirectKind,
+    options: &std::fs::OpenOptions,
+    path: &Path,
+) -> Result<OpenFile, error::Error> {
+    let failed = |err: std::io::Error| {
+        let path = path.to_string_lossy().to_string();
+        error::ErrorKind::RedirectionFailure(path, err.to_string()).into()
+    };
+    #[cfg(target_os = "macos")]
+    if shell.has_to_wait_for(path) {
+        use nix::fcntl::OFlag;
+        let access = match kind {
+            ast::IoFileRedirectKind::Read | ast::IoFileRedirectKind::DuplicateInput => {
+                OFlag::O_RDONLY
+            }
+            ast::IoFileRedirectKind::ReadAndWrite => OFlag::O_RDWR,
+            _ => OFlag::O_WRONLY,
+        };
+        let opened = Box::pin(shell.open_fifo(path, access, true, params)).await?;
+        return opened.map_err(failed);
+    }
+    shell.open_file(options, path, params).map_err(failed)
 }
 
 const fn get_default_fd_for_redirect_kind(kind: &ast::IoFileRedirectKind) -> ShellFd {
@@ -3073,9 +3082,10 @@ fn setup_process_substitution(
     child_params.give_files(&mut subshell);
     let mut job = Some((list, subshell, child_params));
     // JBash: a thread shares the files of the process, which become those of the job next. It
-    // would read what it writes. As in Bash the substitution is a process of its own there.
+    // would read what it writes. As in Bash the substitution is a process of its own there. A
+    // shell with a signal handler has one too, as `exit` would wait for a thread.
     #[cfg(target_os = "macos")]
-    if shell.prepares_job()
+    if (shell.prepares_job() || shell.watch_traps().is_some())
         && sys::unix::fork::is_possible()
         && let Some(child) = start_process(&mut job, true)
     {

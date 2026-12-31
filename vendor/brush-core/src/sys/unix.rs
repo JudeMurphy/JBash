@@ -2,6 +2,8 @@ pub mod async_pipe;
 pub(crate) mod commands;
 pub(crate) mod env;
 pub mod fd;
+#[cfg(target_os = "macos")]
+pub(crate) mod fifo;
 pub mod fs;
 pub mod input;
 pub mod limits;

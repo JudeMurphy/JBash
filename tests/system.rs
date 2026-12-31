@@ -251,6 +251,9 @@ async fn a_script_reads_from_a_terminal_as_bash_does() -> io::Result<()> {
         ("echo one; read x y; on; read -r x; on", &[("one\r\n", Type(" a  b \nc\\d\n"))]),
         ("read -t 9 -p 'x? ' x </dev/tty; on", &[("x? ", Type("ab\n"))]),
         ("trap 'echo bye' EXIT; read -p 'x? ' x; on", &[("x? ", Type("\x03"))]),
+        ("trap 'echo got; exit 7' INT; read -p 'x? ' x; on", &[("x? ", Type("\x03"))]),
+        ("trap 'echo got' INT; read -p 'x? ' x; on", &[("x? ", Type("a\x03")), ("got\r\n", Type("b\n"))]),
+        ("trap 'echo got' TERM; read -sp 'x! ' x; on", &[("x! ", Send(SIGTERM)), ("got\r\n", Type("b\n"))]),
         // Without what is typed on the screen, or without an end of the line.
         ("read -sp 'x! ' x; on", &[("x! ", Type("ab\x7fc\n"))]),
         ("read -sp 'x! ' x; on", &[("x! ", Type("ab\x03"))]),

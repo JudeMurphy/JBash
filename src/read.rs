@@ -8,16 +8,14 @@ use brush_core::{
     extensions::DefaultShellExtensions,
     fields::Words,
     openfiles::OpenFile,
-    sys::poll::wait_for_read,
+    sys::poll::{Input, Kind},
     terminal::{AutoModeGuard, Settings},
+    traps::Watch,
     variables::{ArrayLiteral, ShellValueLiteral, ShellVariable},
 };
 use nix::{
-    sys::{
-        stat::{SFlag, fstat},
-        termios::{LocalFlags, tcgetattr},
-    },
-    unistd::{Whence, isatty, lseek},
+    sys::termios::{LocalFlags, tcgetattr},
+    unistd::{Whence, lseek},
 };
 use std::{
     io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _},
@@ -25,26 +23,39 @@ use std::{
     time::{Duration, Instant},
 };
 
-static GENERAL: OnceLock<Registration<DefaultShellExtensions>> = OnceLock::new();
-
 /// Reads a line like Bash. The general `read` drops control characters, forgets which
 /// characters a backslash protects and takes more of the shell's own input than the line. At a
 /// terminal it takes the keys for signals and editing as text.
 /// It still reports wrong options, and reads what somebody types into an interactive shell.
-pub struct Read(Vec<String>);
+pub type Read = Reader<false>;
 
-impl Read {
+/// `mapfile` without `-C`. The general one takes single bytes, ends at some control characters
+/// and loses bytes that are no text. It still reports wrong options.
+pub type MapFile = Reader<true>;
+
+pub struct Reader<const LINES: bool>(Vec<String>);
+
+impl<const LINES: bool> Reader<LINES> {
     pub fn wrap(builtin: &mut Registration<DefaultShellExtensions>) {
-        let _ = GENERAL.set(std::mem::replace(builtin, Registration::of::<Self>()));
-        builtin.set_fast(fast);
+        let general = std::mem::replace(builtin, Registration::of::<Self>());
+        let _ = Self::place().set(general);
+        builtin.set_fast(if LINES { map_file } else { fast });
+    }
+
+    fn place() -> &'static OnceLock<Registration<DefaultShellExtensions>> {
+        static GENERAL: [OnceLock<Registration<DefaultShellExtensions>>; 2] =
+            [const { OnceLock::new() }; 2];
+        &GENERAL[usize::from(LINES)]
     }
 
     fn general() -> &'static Registration<DefaultShellExtensions> {
-        GENERAL.get().expect("only a wrapped read is registered")
+        Self::place()
+            .get()
+            .expect("only a wrapped one is registered")
     }
 }
 
-impl ParseArgs for Read {
+impl<const LINES: bool> ParseArgs for Reader<LINES> {
     fn content(name: &str, kind: ContentType, options: &ContentOptions) -> Result<String, Error> {
         Self::general().content(name, kind, options)
     }
@@ -55,22 +66,24 @@ impl ParseArgs for Read {
     }
 }
 
-impl Builtin<DefaultShellExtensions> for Read {
+impl<const LINES: bool> Builtin<DefaultShellExtensions> for Reader<LINES> {
     type Error = Error;
 
     async fn execute(self, ctx: ExecutionContext<'_>) -> Result<ExecutionResult, Error> {
+        if LINES {
+            return self.map_file(ctx).await;
+        }
         let options = Options::parse(self.0.iter().map(String::as_str));
         if let Some(time) = options.as_ref().and_then(|o| o.wrong_time) {
             writeln!(ctx.stderr(), "read: {time}: invalid timeout specification")?;
             return Ok(ExecutionResult::general_error());
         }
         let input = options.and_then(|o| Some((input(&ctx, o.fd)?, o)));
-        let Some((input, mut options)) = input else {
-            let args = std::iter::once(ctx.command_name.clone()).chain(self.0);
-            let args = args.map(CommandArg::String).collect();
+        let Some((mut input, mut options)) = input else {
+            let args = self.args(&ctx);
             return Self::general().execute(ctx, args).await;
         };
-        options.limit_time(ctx.shell, input.1);
+        options.limit_time(ctx.shell, &input);
         let mut stderr = ctx.stderr();
         let mut wrong = |name: &str| {
             writeln!(stderr, "read: `{name}': not a valid identifier")?;
@@ -79,17 +92,26 @@ impl Builtin<DefaultShellExtensions> for Read {
         if let Some(name) = options.targets().next().filter(|name| !assignable(name)) {
             return wrong(name);
         }
-        let terminal = input.1 == Kind::Terminal && options.timeout != Some(Duration::ZERO);
+        let terminal = input.kind == Kind::Terminal && options.timeout != Some(Duration::ZERO);
         // Before the prompt: who sees it may type a password at once.
-        let mode = terminal.then(|| options.set_up(&input.0));
+        let mode = terminal.then(|| options.set_up(&input.file));
         if terminal && let Some(prompt) = options.prompt {
             let mut stderr = ctx.stderr();
             // Bash reads as well where nobody can see the prompt.
             let _ = write!(stderr, "{prompt}").and_then(|()| stderr.flush());
         }
-        let read = options.read(input);
+        let mut line = Line::default();
+        input.deadline = options.deadline();
+        let status = loop {
+            input.traps = ctx.shell.watch_traps();
+            if let Some(status) = options.read(&mut input, &mut line)? {
+                break status;
+            }
+            if let Some(ended) = ctx.shell.run_signal_handlers(&ctx.params).await? {
+                return Ok(ended);
+            }
+        };
         drop(mode);
-        let (line, status) = read?;
         let ifs = ctx.shell.ifs().into_owned();
         if options.array.is_some() {
             assign_array(ctx.shell, &options, &line, &ifs)?;
@@ -109,6 +131,31 @@ impl Builtin<DefaultShellExtensions> for Read {
             }
         }
         Ok(ExecutionResult::new(status))
+    }
+}
+
+impl<const LINES: bool> Reader<LINES> {
+    fn args(self, ctx: &ExecutionContext<'_>) -> Vec<CommandArg> {
+        let args = std::iter::once(ctx.command_name.clone()).chain(self.0);
+        args.map(CommandArg::String).collect()
+    }
+
+    async fn map_file(self, ctx: ExecutionContext<'_>) -> Result<ExecutionResult, Error> {
+        let args = self.args(&ctx);
+        let mut map = match Map::new(&ctx, &args) {
+            None => return Self::general().execute(ctx, args).await,
+            Some(Err(status)) => return Ok(ExecutionResult::new(status)),
+            Some(Ok(map)) => map,
+        };
+        loop {
+            if let Some(status) = map.read(ctx.shell.watch_traps())? {
+                map.assign(ctx.shell)?;
+                return Ok(ExecutionResult::new(status));
+            }
+            if let Some(ended) = ctx.shell.run_signal_handlers(&ctx.params).await? {
+                return Ok(ended);
+            }
+        }
     }
 }
 
@@ -138,6 +185,11 @@ fn plain(shell: &Shell, name: &str) -> bool {
     valid_variable_name(name) && !shell.env_var(name).is_some_and(special)
 }
 
+/// Whether a signal handler could have to run before the input is there.
+fn may_stop(shell: &Shell, input: &Input) -> bool {
+    input.waits() && shell.watch_traps().is_some()
+}
+
 /// Reads into variables to which assigning runs nothing. Decides before it reads.
 fn fast(
     ctx: &mut ExecutionContext<'_, DefaultShellExtensions>,
@@ -147,10 +199,15 @@ fn fast(
     if options.wrong_time.is_some() || !options.targets().all(|name| plain(ctx.shell, name)) {
         return None;
     }
-    let input = input(ctx, options.fd).filter(|(_, kind)| *kind != Kind::Terminal)?;
-    options.limit_time(ctx.shell, input.1);
+    let mut input = input(ctx, options.fd)?;
+    if input.kind == Kind::Terminal || may_stop(ctx.shell, &input) {
+        return None;
+    }
+    options.limit_time(ctx.shell, &input);
+    input.deadline = options.deadline();
     Some((|| {
-        let (line, status) = options.read(input)?;
+        let mut line = Line::default();
+        let status = options.read(&mut input, &mut line)?.unwrap_or(142);
         let ifs = ctx.shell.ifs().into_owned();
         if options.array.is_some() {
             assign_array(ctx.shell, &options, &line, &ifs)?;
@@ -198,130 +255,143 @@ fn assign_array(
     )
 }
 
-/// `mapfile` without `-C`. The general one takes single bytes, ends at some control characters
-/// and loses bytes that are no text. It still reports wrong options.
-pub fn map_file(
+/// Fills the array at once where no signal handler can come in between.
+fn map_file(
     ctx: &mut ExecutionContext<'_, DefaultShellExtensions>,
     args: &[CommandArg],
 ) -> Option<Result<u8, Error>> {
-    let mut words = words(args)?;
-    let (mut end, mut chop, mut most, mut skip, mut fd) = (b'\n', false, 0, 0_usize, 0);
-    let mut origin = None;
-    let name = each_option(&mut words, "dnOsuCc", |flag, value| {
-        match flag {
-            'd' => end = *value.as_bytes().first().unwrap_or(&0),
-            't' => chop = true,
-            'n' => most = value.parse().ok()?,
-            's' => skip = value.parse().ok()?,
-            'u' => fd = value.parse().ok().filter(|fd| *fd >= 0)?,
-            'O' => origin = Some(value.parse::<u32>().ok()?.to_string()),
-            _ => return None,
-        }
-        Some(())
-    })?;
-    let name = name.or_else(|| words.next()).unwrap_or("MAPFILE");
-    if !valid_variable_name(name) {
-        let command = &ctx.command_name;
-        let said = writeln!(ctx.stderr(), "{command}: `{name}': not a valid identifier");
-        return Some(
-            said.map(|()| if name.is_empty() { 2 } else { 1 })
-                .map_err(Into::into),
-        );
-    }
-    let keys = |v: &ShellVariable| v.value().is_associative_array();
-    if !plain(ctx.shell, name) || ctx.shell.env_var(name).is_some_and(keys) {
-        return None;
-    }
-    let (file, kind) = input(ctx, fd).filter(|(_, kind)| *kind != Kind::Folder)?;
+    let mut map = match Map::new(ctx, args)? {
+        Ok(map) if may_stop(ctx.shell, map.input.get_ref()) => return None,
+        Ok(map) => map,
+        Err(status) => return Some(Ok(status)),
+    };
     Some((|| {
-        let seekable = kind == Kind::File;
-        // Others may read what follows the last line.
-        let whole = most == 0 || seekable || kind == Kind::Terminal && gives_lines(&file);
-        let ahead = if whole { 1 << 16 } else { 1 };
-        let waits = kind.waits();
-        let mut input = BufReader::with_capacity(ahead, Input { file, waits });
-        let mut lines = Vec::new();
-        let mut status = 0;
-        while most == 0 || lines.len() < most {
-            let mut line = Line::default();
-            match input.read_until(end, &mut line.bytes) {
-                Ok(0) => break,
-                Ok(_) if skip > 0 => skip -= 1,
-                Ok(_) => {
-                    if chop && line.bytes.last() == Some(&end) {
-                        line.bytes.pop();
-                    }
-                    let nul = line.bytes.iter().position(|byte| *byte == 0);
-                    line.bytes.truncate(nul.unwrap_or(line.bytes.len()));
-                    line.finish();
-                    lines.push((None, line.text));
-                }
-                // A signal ends the shell.
-                Err(e) if e.kind() == ErrorKind::TimedOut => {
-                    status = 142;
-                    break;
-                }
-                Err(e) => return Err(e.into()),
-            }
-        }
-        if seekable && !input.buffer().is_empty() {
-            let back = i64::try_from(input.buffer().len()).unwrap_or_default();
-            let fd = input.get_ref().file.try_borrow_as_fd()?;
-            lseek(fd, -back, Whence::SeekCur).map_err(std::io::Error::from)?;
-        }
-        let env = ctx.shell.env_mut();
-        if let Some(line) = lines.first_mut() {
-            line.0.clone_from(&origin);
-        }
-        let lines = ShellValueLiteral::Array(ArrayLiteral::new(lines));
-        if origin.is_some()
-            && let Some((_, var)) = env.get_mut(name)
-        {
-            var.assign(lines, true)?;
-            return Ok(status);
-        }
-        env.update_or_add(
-            name,
-            lines,
-            |_| Ok(()),
-            EnvironmentLookup::Anywhere,
-            EnvironmentScope::Global,
-        )?;
+        let status = map.read(None)?.unwrap_or(142);
+        map.assign(ctx.shell)?;
         Ok(status)
     })())
 }
 
-struct Input {
-    file: OpenFile,
-    /// It may have nothing yet, and a signal must end the wait.
-    waits: bool,
+/// What `mapfile` does, and how far it is.
+struct Map<'a> {
+    name: &'a str,
+    origin: Option<String>,
+    end: u8,
+    chop: bool,
+    most: usize,
+    skip: usize,
+    input: BufReader<Input>,
+    /// The one that has begun.
+    line: Line,
+    lines: Vec<(Option<String>, String)>,
 }
 
-impl std::io::Read for Input {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.waits && !wait_for_read(&self.file, None)? {
-            return Err(ErrorKind::TimedOut.into());
+impl<'a> Map<'a> {
+    /// Returns the status if the name can't be one, and nothing if the general builtin has to do it.
+    fn new(
+        ctx: &ExecutionContext<'_, DefaultShellExtensions>,
+        args: &'a [CommandArg],
+    ) -> Option<Result<Self, u8>> {
+        let mut words = words(args)?;
+        let (mut end, mut chop, mut most, mut skip, mut fd) = (b'\n', false, 0, 0, 0);
+        let mut origin = None;
+        let name = each_option(&mut words, "dnOsuCc", |flag, value| {
+            match flag {
+                'd' => end = *value.as_bytes().first().unwrap_or(&0),
+                't' => chop = true,
+                'n' => most = value.parse().ok()?,
+                's' => skip = value.parse().ok()?,
+                'u' => fd = value.parse().ok().filter(|fd| *fd >= 0)?,
+                'O' => origin = Some(value.parse::<u32>().ok()?.to_string()),
+                _ => return None,
+            }
+            Some(())
+        })?;
+        let name = name.or_else(|| words.next()).unwrap_or("MAPFILE");
+        if !valid_variable_name(name) {
+            let command = &ctx.command_name;
+            let _ = writeln!(ctx.stderr(), "{command}: `{name}': not a valid identifier");
+            return Some(Err(if name.is_empty() { 2 } else { 1 }));
         }
-        self.file.read(buf)
+        let keys = |v: &ShellVariable| v.value().is_associative_array();
+        if !plain(ctx.shell, name) || ctx.shell.env_var(name).is_some_and(keys) {
+            return None;
+        }
+        let input = input(ctx, fd).filter(|input| input.kind != Kind::Folder)?;
+        // Others may read what follows the last line.
+        let whole = match input.kind {
+            Kind::File => true,
+            Kind::Terminal => most == 0 || gives_lines(&input.file),
+            _ => most == 0,
+        };
+        let ahead = if whole { 1 << 16 } else { 1 };
+        Some(Ok(Self {
+            name,
+            origin,
+            end,
+            chop,
+            most,
+            skip,
+            input: BufReader::with_capacity(ahead, input),
+            line: Line::default(),
+            lines: Vec::new(),
+        }))
     }
-}
 
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    /// It can go back to a place, and never waits.
-    File,
-    Folder,
-    /// Such as `/dev/zero`. macOS can't say that one is ready.
-    Device,
-    Terminal,
-    /// A pipe or a socket.
-    Stream,
-}
+    /// Returns the status, or nothing if a signal handler has to run before this can go on.
+    fn read(&mut self, traps: Option<Watch>) -> Result<Option<u8>, Error> {
+        self.input.get_mut().traps = traps;
+        while self.most == 0 || self.lines.len() < self.most {
+            match self.input.read_until(self.end, &mut self.line.bytes) {
+                Ok(_) => {}
+                Err(e) if e.kind() == Input::TRAPPED => return Ok(None),
+                // A signal ends the shell.
+                Err(e) if e.kind() == ErrorKind::TimedOut => return Ok(Some(142)),
+                Err(e) => return Err(e.into()),
+            }
+            let mut line = std::mem::take(&mut self.line);
+            if line.bytes.is_empty() {
+                break;
+            }
+            if self.skip > 0 {
+                self.skip -= 1;
+                continue;
+            }
+            if self.chop && line.bytes.last() == Some(&self.end) {
+                line.bytes.pop();
+            }
+            let nul = line.bytes.iter().position(|byte| *byte == 0);
+            line.bytes.truncate(nul.unwrap_or(line.bytes.len()));
+            line.finish();
+            self.lines.push((None, line.text));
+        }
+        let input = self.input.get_ref();
+        if input.kind == Kind::File && !self.input.buffer().is_empty() {
+            let back = i64::try_from(self.input.buffer().len()).unwrap_or_default();
+            let fd = input.file.try_borrow_as_fd()?;
+            lseek(fd, -back, Whence::SeekCur).map_err(std::io::Error::from)?;
+        }
+        Ok(Some(0))
+    }
 
-impl Kind {
-    /// Whether it may have nothing yet.
-    const fn waits(self) -> bool {
-        matches!(self, Self::Terminal | Self::Stream)
+    fn assign(mut self, shell: &mut Shell) -> Result<(), Error> {
+        let env = shell.env_mut();
+        if let Some(line) = self.lines.first_mut() {
+            line.0.clone_from(&self.origin);
+        }
+        let lines = ShellValueLiteral::Array(ArrayLiteral::new(self.lines));
+        if self.origin.is_some()
+            && let Some((_, var)) = env.get_mut(self.name)
+        {
+            return var.assign(lines, true);
+        }
+        env.update_or_add(
+            self.name,
+            lines,
+            |_| Ok(()),
+            EnvironmentLookup::Anywhere,
+            EnvironmentScope::Global,
+        )
     }
 }
 
@@ -332,23 +402,15 @@ fn gives_lines(terminal: &OpenFile) -> bool {
     mode.is_some_and(|mode| mode.is_ok_and(|mode| mode.local_flags.contains(LocalFlags::ICANON)))
 }
 
-/// The input and its kind, unless it is missing. Ctrl-C would end an interactive shell, so the
-/// general `read` takes it from a terminal there.
-fn input(ctx: &ExecutionContext<'_, DefaultShellExtensions>, fd: i32) -> Option<(OpenFile, Kind)> {
+/// The input, unless it is missing. Ctrl-C would end an interactive shell, so the general `read`
+/// takes it from a terminal there.
+fn input(ctx: &ExecutionContext<'_, DefaultShellExtensions>, fd: i32) -> Option<Input> {
     let file = ctx.try_fd(fd)?;
     if matches!(file, OpenFile::Stream(_)) {
         return None;
     }
-    let fd = file.try_borrow_as_fd().ok()?;
-    let kind = match SFlag::from_bits_truncate(fstat(fd).ok()?.st_mode) & SFlag::S_IFMT {
-        SFlag::S_IFREG => Kind::File,
-        SFlag::S_IFDIR => Kind::Folder,
-        SFlag::S_IFCHR if !isatty(fd).ok()? => Kind::Device,
-        SFlag::S_IFCHR if ctx.shell.options().interactive => return None,
-        SFlag::S_IFCHR => Kind::Terminal,
-        _ => Kind::Stream,
-    };
-    Some((file, kind))
+    let typed = |input: &Input| input.kind == Kind::Terminal && ctx.shell.options().interactive;
+    Input::new(file).filter(|input| !typed(input))
 }
 
 /// Goes through the options, each with its value if `valued` names it. Returns the first word
@@ -437,8 +499,8 @@ impl<'a> Options<'a> {
     }
 
     /// `TMOUT` counts where no option says how long to wait. Files never wait.
-    fn limit_time(&mut self, shell: &Shell, kind: Kind) {
-        if self.timeout.is_none() && kind != Kind::File {
+    fn limit_time(&mut self, shell: &Shell, input: &Input) {
+        if self.timeout.is_none() && input.kind != Kind::File {
             let seconds = shell.env_str("TMOUT").and_then(|value| seconds(&value));
             self.timeout = seconds
                 .filter(|seconds| *seconds > 0.0)
@@ -492,44 +554,44 @@ impl<'a> Options<'a> {
         Some(guard)
     }
 
-    /// Reads up to the end of the line and not a byte further.
-    fn read(&self, (mut file, kind): (OpenFile, Kind)) -> Result<(Line, u8), Error> {
-        let mut line = Line::default();
-        let seekable = kind == Kind::File;
-        let waits = kind.waits();
-        let deadline = self.timeout.and_then(|t| Instant::now().checked_add(t));
+    fn deadline(&self) -> Option<Instant> {
+        self.timeout.and_then(|t| Instant::now().checked_add(t))
+    }
+
+    /// Reads up to the end of the line and not a byte further. Returns the status, or nothing if a
+    /// signal handler has to run before this can go on.
+    fn read(&self, input: &mut Input, line: &mut Line) -> Result<Option<u8>, Error> {
         if self.timeout == Some(Duration::ZERO) {
-            let ready = !waits || wait_for_read(&file, deadline)?;
-            return Ok((line, u8::from(!ready)));
+            return Ok(Some(u8::from(!input.ready()?)));
         }
         if self.limit == Some(0) {
-            return Ok((line, 0));
+            return Ok(Some(0));
         }
+        let seekable = input.kind == Kind::File;
         let mut block = [0; 4096];
-        let mut size = match kind {
+        let mut size = match input.kind {
             Kind::File => 512,
-            Kind::Terminal if self.by_line() && gives_lines(&file) => block.len(),
+            Kind::Terminal if self.by_line() && gives_lines(&input.file) => block.len(),
             _ => 1,
         };
         let status = 'status: loop {
             // There is always more in /dev/zero, and in a pipe that somebody keeps filling.
-            let late = !seekable && deadline.is_some_and(|end| Instant::now() >= end);
-            if late || waits && !wait_for_read(&file, deadline)? {
+            if !seekable && input.deadline.is_some_and(|end| Instant::now() >= end) {
                 break 142;
             }
-            let count = match file.read(&mut block[..size]) {
+            let count = match input.read(&mut block[..size]) {
                 Ok(0) => break 1,
                 Ok(count) => count,
                 Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                // A signal ends the shell.
+                Err(e) if e.kind() == Input::TRAPPED => return Ok(None),
                 Err(e) if e.kind() == ErrorKind::TimedOut => break 142,
                 Err(e) => return Err(e.into()),
             };
             for (at, byte) in block[..count].iter().enumerate() {
-                if self.take(&mut line, *byte) {
+                if self.take(line, *byte) {
                     if at + 1 < count {
                         let back = i64::try_from(count - at - 1).unwrap_or_default();
-                        let fd = file.try_borrow_as_fd()?;
+                        let fd = input.file.try_borrow_as_fd()?;
                         lseek(fd, -back, Whence::SeekCur).map_err(std::io::Error::from)?;
                     }
                     break 'status 0;
@@ -543,7 +605,7 @@ impl<'a> Options<'a> {
             line.bytes.push(b'\\');
         }
         line.finish();
-        Ok((line, status))
+        Ok(Some(status))
     }
 
     /// Adds a byte. Returns whether it ends the line.

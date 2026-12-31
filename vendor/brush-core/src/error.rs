@@ -43,8 +43,12 @@ pub enum ErrorKind {
     ConvertingIndexedArrayToAssociativeArray,
 
     /// An error occurred while sourcing the indicated script file.
-    #[error("failed to source file: {0}")]
+    #[error("failed to source file: {0}: {1}")]
     FailedSourcingFile(PathBuf, #[source] std::io::Error),
+
+    /// JBash: a signal handler has ended the command that waited, such as with `exit`.
+    #[error("ended by a signal handler")]
+    EndedByHandler(results::ExecutionControlFlow, results::ExecutionExitCode),
 
     /// The process or process group does not exist.
     #[error("no such process")]
@@ -459,6 +463,17 @@ impl Error {
         self.unwinds
     }
 
+    /// JBash: returns the result of the signal handler that has ended the command, if one has.
+    pub(crate) fn from_handler(&self) -> Option<results::ExecutionResult> {
+        let ErrorKind::EndedByHandler(next_control_flow, exit_code) = *self.kind else {
+            return None;
+        };
+        Some(results::ExecutionResult {
+            next_control_flow,
+            exit_code,
+        })
+    }
+
     /// JBash: returns whether an assignment to a read-only variable failed.
     pub(crate) fn is_readonly(&self) -> bool {
         match &*self.kind {
@@ -541,6 +556,9 @@ impl Error {
         self,
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> results::ExecutionResult {
+        if let Some(result) = self.from_handler() {
+            return result;
+        }
         let next_control_flow = self.to_control_flow(shell);
         let exit_code = match results::ExecutionExitCode::from(&self) {
             // JBash: where the signal is off, this is an error like any other.

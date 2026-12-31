@@ -44,28 +44,167 @@ pub fn poll_for_input(file: &OpenFile, timeout: Duration) -> std::io::Result<boo
     poll_fd_for_input(fd, deadline)
 }
 
-/// Wait for input or an EXIT signal, even if it arrives just before the wait.
-///
-/// # Errors
-/// Returns the error from borrowing or watching the input descriptor.
+/// What a file is to somebody who reads it.
 #[cfg(target_os = "macos")]
-pub fn wait_for_read(file: &OpenFile, deadline: Option<Instant>) -> std::io::Result<bool> {
-    use std::os::fd::AsRawFd as _;
-    let wake = super::pending::wake_fd();
-    if wake < 0 && deadline.is_none() {
-        return Ok(true);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// It can go back to a place, and never waits.
+    File,
+    /// It can't be read.
+    Folder,
+    /// Such as `/dev/zero`. macOS can't say that one is ready.
+    Device,
+    /// It has a prompt and settings.
+    Terminal,
+    /// A pipe with a name.
+    Fifo,
+    /// A pipe without one, or a socket.
+    Stream,
+}
+
+/// JBash: a file to read until the time is over or a signal comes, even one that comes just before
+/// the read. If that ends the shell, or the time is over, a read fails as
+/// [`std::io::ErrorKind::TimedOut`].
+#[cfg(target_os = "macos")]
+pub struct Input {
+    /// The file itself.
+    pub file: OpenFile,
+    /// What it is.
+    pub kind: Kind,
+    /// When a read gives up. Files and devices don't.
+    pub deadline: Option<Instant>,
+    /// From [`crate::Shell::watch_traps`] if the caller runs signal handlers. Then a read that waits
+    /// fails as [`Input::TRAPPED`] if one has to run first.
+    pub traps: Option<crate::traps::Watch>,
+}
+
+#[cfg(target_os = "macos")]
+impl Input {
+    /// The system never says this of a read.
+    pub const TRAPPED: std::io::ErrorKind = std::io::ErrorKind::ResourceBusy;
+
+    /// Returns nothing if the file has no descriptor.
+    pub fn new(file: OpenFile) -> Option<Self> {
+        use nix::sys::stat::{SFlag, fstat};
+
+        let fd = file.try_borrow_as_fd().ok()?;
+        let stat = fstat(fd).ok()?;
+        let kind = match SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT {
+            SFlag::S_IFREG => Kind::File,
+            SFlag::S_IFDIR => Kind::Folder,
+            SFlag::S_IFCHR if nix::unistd::isatty(fd).ok()? => Kind::Terminal,
+            SFlag::S_IFCHR => Kind::Device,
+            // Others are on no volume.
+            SFlag::S_IFIFO if stat.st_dev != 0 => Kind::Fifo,
+            _ => Kind::Stream,
+        };
+        Some(Self {
+            file,
+            kind,
+            deadline: None,
+            traps: None,
+        })
     }
-    let input = file
-        .try_borrow_as_fd()
-        .map_err(|e| std::io::Error::other(e.to_string()))?
-        .as_raw_fd();
+
+    /// Returns whether it may have nothing yet.
+    pub const fn waits(&self) -> bool {
+        matches!(self.kind, Kind::Terminal | Kind::Fifo | Kind::Stream)
+    }
+
+    /// Returns whether a read has something now, or the end.
+    ///
+    /// # Errors
+    /// Returns the error from borrowing or watching the descriptor.
+    pub fn ready(&self) -> std::io::Result<bool> {
+        let now = Some(Instant::now());
+        Ok(!self.waits() || wait_for_read(self.fd()?, now, None)? == Woken::Ready)
+    }
+
+    fn fd(&self) -> std::io::Result<BorrowedFd<'_>> {
+        let fd = self.file.try_borrow_as_fd();
+        fd.map_err(|e| std::io::Error::other(e.to_string()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl std::io::Read for Input {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let watched = self.deadline.is_some() || super::pending::wake_fd() >= 0;
+        if !(watched && self.waits()) || buf.is_empty() {
+            return self.file.read(buf);
+        }
+        // Once somebody has read the end of a FIFO, `select` doesn't tell of it again. Whoever still
+        // waits after a millisecond asks with a read.
+        let soon = Instant::now() + Duration::from_millis(1);
+        let asks = self.kind == Kind::Fifo && self.deadline.is_none_or(|end| soon < end);
+        let deadline = if asks { Some(soon) } else { self.deadline };
+        let mut woken = wait_for_read(self.fd()?, deadline, self.traps.as_ref())?;
+        if asks && woken == Woken::Over && !super::pending::ending() {
+            let file = self.file.clone();
+            let read = move || {
+                let fd = file.try_borrow_as_fd().map_err(|_| nix::Error::EBADF)?;
+                let mut byte = [0];
+                nix::unistd::read(fd, &mut byte).map(|count| (count, byte))
+            };
+            match super::fifo::call(read, self.deadline, self.traps.as_ref())? {
+                Ok((count, byte)) => {
+                    buf[..count].copy_from_slice(&byte[..count]);
+                    return Ok(count);
+                }
+                Err(other) => woken = other,
+            }
+        }
+        match woken {
+            Woken::Ready => self.file.read(buf),
+            Woken::Over => Err(std::io::ErrorKind::TimedOut.into()),
+            Woken::Trapped => Err(Self::TRAPPED.into()),
+        }
+    }
+}
+
+/// Why [`wait_for_read`] has returned.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Woken {
+    /// There is input, or its end.
+    Ready,
+    /// The time is over, or a signal ends the shell.
+    Over,
+    /// A signal has come whose handler has to run before the wait goes on.
+    Trapped,
+}
+
+/// Waits for input or a signal, see [`Input`].
+#[cfg(target_os = "macos")]
+pub(super) fn wait_for_read(
+    input: BorrowedFd<'_>,
+    deadline: Option<Instant>,
+    traps: Option<&crate::traps::Watch>,
+) -> std::io::Result<Woken> {
+    use super::pending;
+    use std::os::fd::AsRawFd as _;
+
+    let (input, wake) = (input.as_raw_fd(), pending::wake_fd());
     loop {
-        if super::pending::ending() {
-            return Ok(false);
+        if pending::ending() {
+            // Whoever ends the shell must not miss it, if this has taken the notice.
+            pending::wake();
+            return Ok(Woken::Over);
+        }
+        // What has arrived comes before the handlers, as in Bash. This is faster than a wait.
+        let mut count = 0;
+        // SAFETY: this only fills in the number.
+        if unsafe { libc::ioctl(input, libc::FIONREAD, &raw mut count) } == 0 && count > 0 {
+            return Ok(Woken::Ready);
+        }
+        if traps.is_some_and(|traps| traps.signal().is_some()) {
+            return Ok(Woken::Trapped);
         }
         let left = deadline.map(|end| end.saturating_duration_since(Instant::now()));
         match readable([input, wake], left) {
-            Ok([input, wake]) => return Ok(input && !wake),
+            Ok([_, true]) => pending::taken_notice(),
+            Ok([true, _]) => return Ok(Woken::Ready),
+            Ok(_) => return Ok(Woken::Over),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
@@ -79,23 +218,20 @@ fn readable(fds: [i32; 2], limit: Option<Duration>) -> std::io::Result<[bool; 2]
         0.. => Ok(()),
         _ => Err(std::io::Error::last_os_error()),
     };
-    let mut watched = fds.map(|fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    });
-    let ms = limit.map_or(-1, |limit| {
-        i32::try_from(limit.as_millis()).unwrap_or(i32::MAX)
-    });
-    // SAFETY: both entries are initialized and writable for this synchronous call.
-    ended(unsafe { libc::poll(watched.as_mut_ptr(), 2, ms) })?;
-    if watched[0].revents & libc::POLLNVAL == 0 {
-        return Ok(watched.map(|one| one.revents != 0));
-    }
-
-    // `/dev/tty` works with `select` only, which takes numbers up to 1,023.
+    // `select` takes numbers up to 1,023. `poll` doesn't know `/dev/tty`, and doesn't tell of the
+    // end of a FIFO.
     if fds.iter().any(|fd| *fd >= 1024) {
-        return Ok([true, false]);
+        let mut watched = fds.map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        let ms = limit.map_or(-1, |limit| {
+            i32::try_from(limit.as_millis()).unwrap_or(i32::MAX)
+        });
+        // SAFETY: both entries are initialized and writable for this synchronous call.
+        ended(unsafe { libc::poll(watched.as_mut_ptr(), 2, ms) })?;
+        return Ok(watched.map(|one| one.revents != 0));
     }
     // SAFETY: zeros are an empty set.
     let mut set: libc::fd_set = unsafe { std::mem::zeroed() };

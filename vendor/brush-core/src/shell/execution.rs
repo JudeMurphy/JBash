@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crate::{
     ExecutionControlFlow, ExecutionParameters, ExecutionResult, ProcessGroupPolicy, SourceInfo,
-    arithmetic::Evaluatable as _, callstack, error, interp::Execute as _, openfiles,
+    arithmetic::Evaluatable as _, callstack, error, interp::Execute as _,
 };
 
 impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
@@ -121,8 +121,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let mut options = std::fs::File::options();
         options.read(true);
 
-        let mut opened_file: openfiles::OpenFile = self
-            .open_file(&options, path, params)
+        #[cfg(target_os = "macos")]
+        let fifo = if self.has_to_wait_for(path) {
+            let access = nix::fcntl::OFlag::O_RDONLY;
+            match Box::pin(self.open_fifo(path, access, false, params)).await {
+                Ok(opened) => Some(opened),
+                Err(err) => return err.from_handler().ok_or(err),
+            }
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "macos"))]
+        let fifo = None;
+        let mut opened_file = fifo
+            .unwrap_or_else(|| self.open_file(&options, path, params))
             .map_err(|e| error::ErrorKind::FailedSourcingFile(path.to_owned(), e))?;
 
         if opened_file.is_dir() {
@@ -135,6 +147,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
         let source_info = crate::SourceInfo::from(path.to_owned());
         let mut text = Vec::new();
+        #[cfg(target_os = "macos")]
+        if !opened_file.is_file() {
+            match Box::pin(self.read_all(&opened_file, params)).await? {
+                Ok(all) => text = all,
+                Err(ended) => return Ok(ended),
+            }
+        }
         let _ = std::io::Read::read_to_end(&mut opened_file, &mut text);
         if matches!(call_type, callstack::ScriptCallType::Run)
             && opened_file.is_file()

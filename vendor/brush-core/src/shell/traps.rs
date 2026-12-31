@@ -16,6 +16,135 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         self.depth == 0 || self.traps.own_process
     }
 
+    /// JBash: runs the handlers of the signals that have come, outside signal context. Returns the
+    /// result of one that ends more than itself, such as with `exit`.
+    ///
+    /// # Arguments
+    ///
+    /// * `params` - Execution parameters to use for the handlers.
+    #[cfg(target_os = "macos")]
+    pub async fn run_signal_handlers(
+        &mut self,
+        params: &ExecutionParameters,
+    ) -> Result<Option<ExecutionResult>, error::Error> {
+        let signals = if let Some(background) = &self.traps.background {
+            background.take()
+        } else if self.owns_process() {
+            if self.traps.changed {
+                crate::sys::unix::pending::update(&mut self.traps)?;
+            }
+            crate::sys::unix::pending::take().collect()
+        } else {
+            return Ok(None);
+        };
+        for signal in signals {
+            let ended = self.invoke_trap_handler(signal, params).await?;
+            if !ended.is_normal_flow() {
+                self.set_last_exit_status(ended.exit_code.into());
+                return Ok(Some(ended));
+            }
+        }
+        Ok(None)
+    }
+
+    /// JBash: returns whether opening the file can take for ever and a signal needs the shell
+    /// meanwhile. Then [`Self::open_fifo`] has to do it.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The path to the file.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn has_to_wait_for(&self, path: &std::path::Path) -> bool {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        let is_fifo = |meta: std::fs::Metadata| meta.file_type().is_fifo();
+        // What is in `/dev/fd` is open already.
+        crate::sys::unix::pending::wake_fd() >= 0
+            && !path.starts_with("/dev")
+            && std::fs::metadata(self.absolute_path(path)).is_ok_and(is_fifo)
+    }
+
+    /// JBash: opens a FIFO and handles signals until somebody opens its other side.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The path to the FIFO.
+    /// * `access` - Whether to read or to write.
+    /// * `again` - Whether to go on after a handler, as redirections do in Bash 5.3.
+    /// * `params` - Execution parameters to use for the handlers.
+    ///
+    /// # Errors
+    /// Returns [`error::ErrorKind::EndedByHandler`] if a handler ends the command, such as with `exit`.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn open_fifo(
+        &mut self,
+        path: &std::path::Path,
+        access: nix::fcntl::OFlag,
+        again: bool,
+        params: &ExecutionParameters,
+    ) -> Result<std::io::Result<crate::openfiles::OpenFile>, error::Error> {
+        use crate::sys::unix::{fifo, poll::Woken};
+        use nix::{fcntl::OFlag, sys::stat::Mode};
+
+        let path = self.absolute_path(path);
+        loop {
+            let path = path.clone();
+            let open = move || nix::fcntl::open(&path, access | OFlag::O_CLOEXEC, Mode::empty());
+            match fifo::call(open, None, self.watch_traps().as_ref()) {
+                Err(failed) => return Ok(Err(failed)),
+                Ok(Ok(file)) => return Ok(Ok(std::fs::File::from(file).into())),
+                // The handler runs after the command, which has failed then.
+                Ok(Err(Woken::Trapped)) if !again => {
+                    return Ok(Err(nix::errno::Errno::EINTR.into()));
+                }
+                Ok(Err(Woken::Trapped)) => {
+                    if let Some(ended) = self.run_signal_handlers(params).await? {
+                        let (flow, code) = (ended.next_control_flow, ended.exit_code);
+                        let ended = error::ErrorKind::EndedByHandler(flow, code);
+                        return Err(error::Error::from(ended).into_unwinding());
+                    }
+                }
+                // Whoever waits for the signal drops this future.
+                Ok(Err(_)) => std::future::pending().await,
+            }
+        }
+    }
+
+    /// JBash: reads a file up to its end and handles signals meanwhile. Returns the result of a
+    /// handler that ends the command instead.
+    ///
+    /// # Arguments
+    ///
+    /// * `file` - The file to read.
+    /// * `params` - Execution parameters to use for the handlers.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn read_all(
+        &mut self,
+        file: &crate::openfiles::OpenFile,
+        params: &ExecutionParameters,
+    ) -> Result<Result<Vec<u8>, ExecutionResult>, error::Error> {
+        use crate::sys::unix::poll::Input;
+        use std::io::{ErrorKind, Read as _};
+
+        let mut text = Vec::new();
+        let Some(mut input) = Input::new(file.clone()) else {
+            return Ok(Ok(text));
+        };
+        loop {
+            input.traps = self.watch_traps();
+            match input.read_to_end(&mut text) {
+                Err(e) if e.kind() == Input::TRAPPED => {
+                    if let Some(ended) = self.run_signal_handlers(params).await? {
+                        return Ok(Err(ended));
+                    }
+                }
+                // Whoever waits for the signal drops this future. What has come is no whole script.
+                Err(e) if e.kind() == ErrorKind::TimedOut => std::future::pending().await,
+                _ => return Ok(Ok(text)),
+            }
+        }
+    }
+
     /// Runs any exit steps for the shell.
     ///
     /// This currently includes invoking the `EXIT` trap handler, if any. If the handler

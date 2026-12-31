@@ -229,7 +229,7 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     }
     for name in ["mapfile", "readarray"] {
         if let Some(builtin) = shell.builtins_mut().get_mut(name) {
-            builtin.set_fast(read::map_file);
+            read::MapFile::wrap(builtin);
         }
     }
     if let Some(builtin) = shell.builtins_mut().get_mut("echo") {

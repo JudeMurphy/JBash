@@ -9,7 +9,7 @@ use nix::{
     sys::signal::{Signal, kill, killpg},
     unistd::Pid,
 };
-use std::{io, os::unix::process::ExitStatusExt, path::Path, time::Duration};
+use std::{io, os::unix::process::ExitStatusExt, path::Path, process::ExitStatus, time::Duration};
 use support::{Group, TempDir, finish, run, shell};
 use tokio::{process::Command, time::timeout};
 
@@ -359,6 +359,66 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
         .buffer_unordered(6)
         .try_collect()
         .await
+}
+
+/// A signal with a handler had to wait for input, in front of a FIFO for ever. With any handler
+/// the shell never saw the end of a FIFO.
+#[tokio::test]
+async fn a_handler_runs_while_the_shell_waits() -> io::Result<()> {
+    let done = ExitStatus::default();
+    let seven = ExitStatus::from_raw(7 << 8);
+    let ended = ExitStatus::from_raw(Signal::SIGTERM as i32);
+    // The answers are those of Bash 5.3. Its `$(< p)` is not here: like 3.2 the shell opens `p` first.
+    #[rustfmt::skip]
+    let checks = [
+        ("trap 'echo got; exit 7' TERM; read x < <(kill $$; sleep 9)", "got\n", seven),
+        // The substitution goes on without the shell.
+        ("trap 'echo got; exit 7' TERM; read x < <(kill $$; sleep 9; echo x)", "got\n", seven),
+        ("trap 'echo got; exit 7' TERM; while read -t 9 x; do :; done < <(kill $$; sleep 9)", "got\n", seven),
+        ("trap 'echo got; exit 7' TERM; mapfile a < <(echo 1; kill $$; sleep 9)", "got\n", seven),
+        ("trap 'echo got; exit 7' TERM; . <(echo echo 1; kill $$; sleep 9)", "got\n", seven),
+        ("trap 'echo bye' EXIT; . <(printf 'echo cut'; kill $$; sleep 9)", "bye\n", ended),
+        // Nothing gets lost, and no time is won.
+        ("trap 'echo got; >f' TERM; read x < <(printf a; w; echo b); echo $x", "got\nab\n", done),
+        ("trap 'echo got; >f' TERM; read -t .1 x < <(printf a; w; sleep 9); echo $? $x", "got\n142 a\n", done),
+        ("trap 'echo got; >f' TERM; mapfile -t a < <(echo 1; printf 2; w; echo 3); echo ${a[*]}", "got\n1 23\n", done),
+        ("trap 'echo got; >f' TERM; . <(printf 'echo 1; '; w; echo echo 2)", "got\n1\n2\n", done),
+        // Nobody opens the other side of the FIFO.
+        ("trap 'echo bye' EXIT; (kill $$) & read x < p", "bye\n", ended),
+        ("trap 'echo bye' EXIT; (kill $$) & cat f > p", "bye\n", ended),
+        ("trap 'echo got; exit 7' TERM; (kill $$) & while read x; do :; done < p", "got\n", seven),
+        ("trap 'echo got; exit 7' TERM; (kill $$) & exec 3> p", "got\n", seven),
+        ("trap 'echo got; exit 7' TERM; (kill $$) & . ./p", "error: .: failed to source file: ./p: Interrupted system call (os error 4)\ngot\n", seven),
+        ("trap 'echo got $?; >f' TERM; (w) & . ./p; echo $?", "error: .: failed to source file: ./p: Interrupted system call (os error 4)\ngot 1\n1\n", done),
+        ("f() { trap 'echo got; return 5' TERM; read x < p; echo no; }; (kill $$) & f; echo $?", "got\n5\n", done),
+        // Or only after the handler.
+        ("trap 'echo got; >f' TERM; (w; echo hi > p) & read x < p; echo $x", "got\nhi\n", done),
+        ("trap 'echo got; >f' TERM; (w; cat p) & echo hi > p; wait", "got\nhi\n", done),
+        // The end of a FIFO, once and again.
+        ("trap 'echo bye' EXIT; (echo a) > p & while read x; do echo $x; done < p", "a\nbye\n", done),
+        ("trap 'echo bye' EXIT; (echo a) > p & exec 3< p; cat <&3; read x <&3; echo $?", "a\n1\nbye\n", done),
+        ("(echo a) > p & exec 3< p; for i in 1 2 3; do read -t 9 x <&3; echo $?; done", "0\n1\n1\n", done),
+    ];
+    let checks = checks.iter().map(|(code, output, status)| async move {
+        let tmp = TempDir::new()?;
+        let log = std::fs::File::create(tmp.path().join("log"))?;
+        let code =
+            format!("mkfifo p; w() {{ kill $$; until [ -e f ]; do sleep .01; done; }}; {code}");
+        let mut child = jbash(tmp.path())
+            .args(["-c", &code])
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .spawn()?;
+        // Ends also what goes on without the shell.
+        let _group = Group(Some(Pid::from_raw(child.id().unwrap() as i32)));
+        let limit = Duration::from_secs(6);
+        let ended = timeout(limit, child.wait()).await.expect(&code)?;
+        let said = std::fs::read_to_string(tmp.path().join("log"))?;
+        assert_eq!((said.as_str(), ended), (*output, *status), "{code}");
+        io::Result::Ok(())
+    });
+    futures::future::try_join_all(checks).await?;
+    Ok(())
 }
 
 /// Compares two loops in the same shell version, so that a busy computer slows both. The first
