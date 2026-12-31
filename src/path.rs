@@ -76,6 +76,8 @@ pub fn hash_again(
             match letter {
                 'r' => forgets = true,
                 'd' => deletes = true,
+                // Bash asks for it only where it lists.
+                'l' => {}
                 'p' => {
                     let value = &option[at + 1..];
                     place = Some(if value.is_empty() {

@@ -150,6 +150,8 @@ async fn a_place_from_hash_p_wins_over_a_planted_file() -> io::Result<()> {
         "-p /bin/cat -r",
         "-dp/bin/cat",
         "-p /bin/cat -d",
+        "-lrp /bin/cat",
+        "-l -d -p /bin/cat",
     ] {
         codes.push(format!("{make}.:$s; hash {options} cat; echo $?; {runs}"));
     }
