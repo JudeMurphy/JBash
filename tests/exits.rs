@@ -349,6 +349,16 @@ async fn printf_reports_a_bad_number() -> io::Result<()> {
     .await
 }
 
+/// `printf '%b' 'a\"b'` lost the backslash, which broke JSON.
+#[tokio::test]
+async fn printf_takes_the_escapes_of_bash() -> io::Result<()> {
+    like_bash(&[
+        r#"printf '%b\n' 'a\"b' '{"a":"\"b\""}' 'a\\"b' 'a\\\"b' '\"'; printf '%b|%s' '\"' '\"'"#,
+        r#"printf '%s%b' 1 '\"\c\"' 2; echo; printf -v v '%b' 'a\"b\tc'; echo "$v"; printf 'a\"%b"' 'b\"'"#,
+    ])
+    .await
+}
+
 /// The format ended at `\c` and started again as long as an argument was left: endless output, or
 /// all memory with `-v`. macOS enforces no limit for memory, so one second of work is the limit.
 #[tokio::test]

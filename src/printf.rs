@@ -127,7 +127,11 @@ fn check(args: &mut Vec<String>, mut stderr: impl Write) -> io::Result<bool> {
             Spec::Text => continue,
             Spec::Escapes => {
                 // `\\c` ends all output.
-                if ends_output(arg) {
+                let last = ends_output(arg);
+                if arg.contains('\\') {
+                    *arg = escapes(arg);
+                }
+                if last {
                     args.truncate(at + 1);
                 }
                 continue;
@@ -158,6 +162,23 @@ fn plain_backslashes(format: &str) -> String {
         if sign == '\\' {
             let next = signs.next_if(|next| !matches!(next, 'c' | '%'));
             plain.push(next.unwrap_or('\\'));
+        }
+    }
+    plain
+}
+
+/// Rewrites an argument for `%b`, where Bash keeps the backslash of `\"`. The general printf removes
+/// it, which broke JSON.
+fn escapes(arg: &str) -> String {
+    let mut plain = String::with_capacity(arg.len() + 1);
+    let mut signs = arg.chars();
+    while let Some(sign) = signs.next() {
+        plain.push(sign);
+        if sign == '\\' {
+            match signs.next() {
+                Some('"') => plain.push_str(r#"\""#),
+                next => plain.extend(next),
+            }
         }
     }
     plain
