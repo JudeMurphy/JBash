@@ -355,6 +355,9 @@ async fn printf_takes_the_escapes_of_bash() -> io::Result<()> {
     like_bash(&[
         r#"printf '%b\n' 'a\"b' '{"a":"\"b\""}' 'a\\"b' 'a\\\"b' '\"'; printf '%b|%s' '\"' '\"'"#,
         r#"printf '%s%b' 1 '\"\c\"' 2; echo; printf -v v '%b' 'a\"b\tc'; echo "$v"; printf 'a\"%b"' 'b\"'"#,
+        // In a format these are the signs alone.
+        r#"printf "\'%s\'\?\n" a b; printf '%%\?%5s\?\\?\\\?\n' a; printf -v v "\'%b\?" '\?'; echo "$v""#,
+        r#"printf "%\'d\n" 1000 2>/dev/null; echo $?; printf "%'d\n" 5; printf '\E[1m%b\n' 'a\E[0m\e' '\\E'"#,
     ])
     .await
 }

@@ -153,15 +153,27 @@ fn check(args: &mut Vec<String>, mut stderr: impl Write) -> io::Result<bool> {
 }
 
 /// Doubles the backslashes that are text in Bash, those before `c` and `%`. The general printf ends
-/// a format at `\c`, and as long as arguments are left it started again there, without an end.
+/// a format at `\c`, and as long as arguments are left it started again there, without an end. It
+/// also printed `\'`, `\?` and `\E` as they are.
 fn plain_backslashes(format: &str) -> String {
     let mut plain = String::with_capacity(format.len() + 2);
     let mut signs = format.chars().peekable();
     while let Some(sign) = signs.next() {
         plain.push(sign);
-        if sign == '\\' {
-            let next = signs.next_if(|next| !matches!(next, 'c' | '%'));
-            plain.push(next.unwrap_or('\\'));
+        if sign == '%' {
+            // In a field a backslash is an error.
+            let field = |sign: &char| "-+ #0'123456789*.hlLjzt".contains(*sign);
+            plain.extend(std::iter::from_fn(|| signs.next_if(field)));
+            plain.extend(signs.next());
+        } else if sign == '\\' {
+            match signs.next_if(|next| !matches!(next, 'c' | '%')) {
+                Some(next @ ('\'' | '?')) => {
+                    plain.pop();
+                    plain.push(next);
+                }
+                Some('E') => plain.push('e'),
+                next => plain.push(next.unwrap_or('\\')),
+            }
         }
     }
     plain
@@ -177,6 +189,7 @@ fn escapes(arg: &str) -> String {
         if sign == '\\' {
             match signs.next() {
                 Some('"') => plain.push_str(r#"\""#),
+                Some('E') => plain.push('e'),
                 next => plain.extend(next),
             }
         }
