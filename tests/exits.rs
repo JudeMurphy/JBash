@@ -1434,6 +1434,32 @@ async fn only_the_command_that_failed_counts() -> io::Result<()> {
     .await
 }
 
+/// A trap for ERR or DEBUG that called a subshell started itself again in there, and so on until the
+/// shell hung or the memory was full. With `( )`, a job or a group in a pipe Bash 5.3 does so, too.
+/// Then this follows macOS Bash. The check at the start ends that before it does harm.
+#[tokio::test]
+async fn a_trap_does_not_start_itself_in_a_subshell() -> io::Result<()> {
+    let codes = [
+        "set -E; trap '@x=$(false); echo e $? $x' ERR; false; echo a",
+        "set -Eeuo pipefail; trap '@echo \"failed $(false)\"' ERR; echo a; false; echo b",
+        "set -E; trap '@echo e $(false; echo c)' ERR; false; (false; echo s); x=$(false; echo t); echo $x",
+        "set -E; trap '@(false; echo s); echo e' ERR; false; echo a; (false; echo b)",
+        "set -E; trap '@{ false; echo p; } | cat; echo e' ERR; false; echo a",
+        "set -E; trap '@cat <(false; echo p); echo e' ERR; false; echo a",
+        "set -E; trap '@{ false; echo j; } & wait $!; echo e' ERR; false; echo a",
+        "set -E; trap '@eval \"x=\\$(false; echo v)\"; echo e $x' ERR; false; eval false; echo $?",
+        "set -E; f() { g; }; g() { false; }; trap '@echo \"e $FUNCNAME $(false; f; echo in)\"' ERR; f; g | cat; x=$(f); echo $x",
+        "set -E; f() { false; echo f; }; trap '@x=$(y=$(false; f); echo $y; f); echo e $x' ERR; false; f; echo a",
+        "set -T; trap '@echo t $x; x=$(echo d; echo d)' DEBUG; echo a; echo b",
+        "set -T; trap '@(echo t)' DEBUG; echo a; (echo b)",
+        "set -T; trap '@echo t | cat' DEBUG; echo a; echo b",
+        // Other traps still run in there.
+        "set -ET; trap 'echo err' ERR; trap '@x=$(false)' DEBUG; echo a; echo $x",
+    ]
+    .map(|code| code.replace('@', "[ $BASH_SUBSHELL -lt 5 ] || exit; "));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
 /// A file that can't be opened ended the rest of the line, not only its command. What is in
 /// brackets is an expression for one kind of array and a key for the other.
 #[tokio::test]

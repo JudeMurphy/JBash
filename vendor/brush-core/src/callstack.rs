@@ -611,8 +611,13 @@ impl CallStack {
     /// Clears the set of active trap signals. This should be called when
     /// creating subshells so they start with fresh trap execution state
     /// independent of the parent shell's currently-executing traps.
+    ///
+    /// JBash: a subshell inherits the traps that stay in the set. They would start themselves again
+    /// in there without end.
     pub fn clear_active_trap_signals(&mut self) {
-        self.active_trap_signals.clear();
+        use traps::TrapSignal::{Debug, Err, Return};
+        self.active_trap_signals
+            .retain(|signal| matches!(signal, Debug | Err | Return));
     }
 
     /// Returns whether the given trap signal is currently suppressed.
