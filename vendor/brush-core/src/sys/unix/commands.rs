@@ -68,7 +68,11 @@ fn can_start(folder: &Path, program: &Path) -> std::io::Result<()> {
         let mut start = [0; 512];
         let read = std::fs::File::open(&program).and_then(|mut file| file.read(&mut start));
         let line = read.ok().and_then(|n| start[..n].strip_prefix(b"#!"));
-        let line = line.and_then(|line| line.split(|b| b"\n#".contains(b)).next());
+        // Without an end of this line there is no interpreter, and the shell runs the file.
+        let line = line.and_then(|line| {
+            let end = line.iter().position(|b| b"\n#".contains(b))?;
+            Some(&line[..end])
+        });
         let mut words = line.into_iter().flat_map(|line| line.split(|b| b" \t".contains(b)));
         // The interpreter of an interpreter doesn't count.
         match words.find(|word| !word.is_empty()) {

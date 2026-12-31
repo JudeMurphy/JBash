@@ -776,6 +776,15 @@ async fn a_failed_exec_takes_no_file_from_the_shell() -> io::Result<()> {
     codes.push(format!(
         "{make}cp /bin/cat c; chmod 111 c; exec 8<t; exec ./c t"
     ));
+    // macOS looks for the end of the first line in 512 bytes. Without it the shell runs the file.
+    codes.extend([500, 501, 600].map(|n| {
+        format!(
+            "{make}printf '#!/none/sh %0{n}d\necho ran\n' 1 > i; chmod +x i; exec 8<t; exec ./i; echo on"
+        )
+    }));
+    codes.push(format!(
+        "{make}printf '#!/none/sh' > i; chmod +x i; exec 8<t; exec ./i; echo on"
+    ));
     like_bash(&codes.iter().map(String::as_str).collect::<Vec<_>>()).await?;
     // The handler runs in the shell that could not start the program. The older Bash runs none.
     let dir = TempDir::new()?;
