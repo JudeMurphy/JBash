@@ -2279,6 +2279,11 @@ async fn searches_run_without_the_program_of_ripgrep() -> io::Result<()> {
         ),
         ("cat src/a.rs | rg fn | rg -v two", "fn one\n"),
         (
+            "mkdir many; for i in {1..300}; do echo \"fn $i\" > many/$i.py; done; rg -c fn many/*.py \
+             | wc -l; rg -I 'fn 29.' many/*.py none 2>/dev/null | sort | head -2; rm -r many",
+            "     300\nfn 290\nfn 291\n",
+        ),
+        (
             "for f in src/a.rs src/b/c.txt; do rg -c fn $f; done",
             "2\n1\n",
         ),
@@ -2332,12 +2337,21 @@ async fn ripgrep_starts_when_its_answer_could_be_another() -> io::Result<()> {
     let home = tmp.path();
     searched(home)?;
     fs::write(home.join(".env"), "fn secret\n")?;
+    fs::create_dir(home.join("keys"))?;
+    fs::write(home.join("keys/a"), "fn secret\n")?;
+    std::os::unix::fs::symlink("keys", home.join("harmless"))?;
+    std::os::unix::fs::symlink(".env", home.join("plain"))?;
     let bin = home.join("bin");
     stand_in(home, "15.2.0")?;
     for code in [
         "rg --json fn src",
         "rg -j1 fn src/none src",
         "rg fn .env",
+        // Only what is behind these links has a private name.
+        "rg fn harmless",
+        "rg fn harmless/a",
+        "rg fn src harmless/a none",
+        "rg fn plain",
         "export RIPGREP_CONFIG_PATH=$HOME/config; rg fn src",
         "RIPGREP_CONFIG_PATH=config rg fn src",
         "HOME=$PWD/other; rg fn src",

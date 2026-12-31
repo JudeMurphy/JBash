@@ -26,6 +26,9 @@ use std::{
 // An early head can change upstream PIPESTATUS through SIGPIPE. A Darwin pipe takes this
 // much before its writer has to wait, so up to here the writer may also end with 0.
 const SHORT: usize = 65536;
+/// A search often names all files of a folder with `folder/*.py`. The size of all words has its
+/// own limit.
+const SEARCH_WORDS: usize = 4096;
 /// The filters of macOS write so much at a time into a pipe.
 const BLOCK: usize = 16 << 10;
 
@@ -351,7 +354,8 @@ async fn expand(
         } else {
             return None;
         }
-        if argv.len() > 64 {
+        let search = tool == "rg" || tool == "jutils" && argv.get(1).is_some_and(|word| word == "rg");
+        if argv.len() > if search { SEARCH_WORDS } else { 64 } {
             return None;
         }
     }
