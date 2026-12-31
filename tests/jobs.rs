@@ -341,7 +341,8 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
                 let status = timeout(Duration::from_secs(20), child.wait()).await;
                 let _ = killpg(pid, Signal::SIGKILL);
                 let log = std::fs::read_to_string(tmp.path().join("log")).unwrap_or_default();
-                results.push((status.ok().transpose()?.map(|status| status.signal()), log));
+                let status = status.ok().transpose()?;
+                results.push((status.map(|status| status.to_string()), log));
             }
             assert_eq!(results[0], results[1], "{signal} {code}");
             io::Result::Ok(())

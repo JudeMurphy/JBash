@@ -435,7 +435,9 @@ async fn patterns_on_a_long_text_take_little_memory() -> io::Result<()> {
     });
     let letters: Vec<_> = letters.take(60_000).collect();
     // In the second case they take turns, which left holes in the memory.
-    for (length, rounds, most) in [(60_000, 1, 64), (6_000, 10, 32)] {
+    // Translated from Intel by Rosetta the first takes 77 MB instead of 25.
+    let intel = if cfg!(target_arch = "x86_64") { 2 } else { 1 };
+    for (length, rounds, most) in [(60_000, 1, 64 * intel), (6_000, 10, 32 * intel)] {
         fs::write(home.path().join("text"), &letters[..length])?;
         let code = format!(
             "t=$(<text); for r in {{1..{rounds}}}; do for i in {{1..32}}; do \
