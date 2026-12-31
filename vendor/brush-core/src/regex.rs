@@ -20,7 +20,7 @@ struct Compiled {
 struct RegexCache {
     /// The last used one is the last.
     regexes: Vec<Compiled>,
-    /// How much text they have searched since only the last one kept anything.
+    /// How much text they have searched since only the last one kept anything, see `count`.
     searched: usize,
 }
 
@@ -28,7 +28,7 @@ impl RegexCache {
     /// How many regexes stay compiled.
     const MOST: usize = 64;
     /// What a regex keeps grows with the text that it searches, for some to megabytes. After this
-    /// many bytes of text all but the last one start anew.
+    /// many bytes of text in short lines, or a few long texts, all but the last one start anew.
     const TEXT: usize = 128 << 10;
 
     fn get(
@@ -57,6 +57,8 @@ impl RegexCache {
             return;
         };
         last.used = true;
+        // Lines often repeat and build little. A long text counts more, for each KB as a whole.
+        let length = length * length.div_ceil(1 << 10);
         self.searched += length;
         if self.searched > Self::TEXT {
             self.searched = length;
@@ -305,18 +307,25 @@ mod tests {
     /// All 64 kept what their searches had built, some patterns 169 MB together.
     #[test]
     fn after_much_text_only_the_last_regex_keeps_what_it_built() {
-        let compile = |n: usize, length| {
-            compile_regex(format!("a[0-9]{{{n}}}"), false, false, length).unwrap()
+        let compile = |length| {
+            let regexes = (1..=12).map(|n| format!("a[0-9]{{{n}}}"));
+            let compile = |regex| compile_regex(regex, false, false, length).unwrap();
+            regexes.map(compile).collect::<Vec<_>>()
         };
-        let text = RegexCache::TEXT / 4;
-        let first: Vec<_> = (1..=8).map(|n| compile(n, text)).collect();
-        let again: Vec<_> = (1..=8).map(|n| compile(n, 0)).collect();
-        let kept = first.iter().zip(&again).map(|(a, b)| Arc::ptr_eq(a, b));
-        let expected = [false, false, false, false, true, true, true, true];
-        assert_eq!(kept.collect::<Vec<_>>(), expected);
-        // Short texts leave them all as they are.
-        let short: Vec<_> = (1..=8).map(|n| compile(n, 100)).collect();
-        assert!((1..=8).all(|n| Arc::ptr_eq(&compile(n, 100), &short[n - 1])));
+        let kept = |old: &[Arc<_>], new: &[Arc<_>]| {
+            let same = old.iter().zip(new).map(|(old, new)| Arc::ptr_eq(old, new));
+            same.collect::<Vec<_>>()
+        };
+        // Each of these counts as 16 KB, so the ninth is too much.
+        let some = compile(4 << 10);
+        let again = compile(0);
+        assert_eq!(kept(&some, &again), [[false; 4], [false; 4], [true; 4]].concat());
+        // One long text is enough.
+        let long = compile(60_000);
+        assert_eq!(kept(&long, &compile(0)), [false; 12]);
+        // Lines leave them as they are.
+        let lines = compile(100);
+        assert_eq!(kept(&lines, &compile(100)), [true; 12]);
     }
 
     #[test]

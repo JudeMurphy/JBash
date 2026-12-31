@@ -433,21 +433,25 @@ async fn patterns_on_a_long_text_take_little_memory() -> io::Result<()> {
         seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
         b'a' + (seed >> 16) as u8 % 26
     });
-    fs::write(
-        home.path().join("text"),
-        letters.take(60_000).collect::<Vec<_>>(),
-    )?;
-    let code = "t=$(<text); for i in {1..32}; do \
-        [[ $t =~ ([a-z]+)[a-f]{2,9}(x|y|$i)*[^0-9]{1,40}q ]] && n=$i; done; echo $n";
-    let mut command = shell("/usr/bin/time".as_ref(), home.path());
-    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
-    let output = finish(command.arg("-l").arg(own).args(["-c", code]).spawn()?, 20).await?;
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "32\n");
-    let stats = String::from_utf8_lossy(&output.stderr);
-    let peak = stats
-        .lines()
-        .find_map(|s| s.strip_suffix("maximum resident set size"));
-    let peak = peak.unwrap().trim().parse::<u64>().unwrap() >> 20;
-    assert!(peak < 64, "{peak} MB");
+    let letters: Vec<_> = letters.take(60_000).collect();
+    // In the second case they take turns, which left holes in the memory.
+    for (length, rounds, most) in [(60_000, 1, 64), (6_000, 10, 32)] {
+        fs::write(home.path().join("text"), &letters[..length])?;
+        let code = format!(
+            "t=$(<text); for r in {{1..{rounds}}}; do for i in {{1..32}}; do \
+            [[ $t =~ ([a-z]+)[a-f]{{2,9}}(x|y|$i)*[^0-9]{{1,40}}q ]] && n=$i; done; done; echo $n"
+        );
+        let mut command = shell("/usr/bin/time".as_ref(), home.path());
+        let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+        command.arg("-l").arg(own).args(["-c", &code]);
+        let output = finish(command.spawn()?, 20).await?;
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "32\n");
+        let stats = String::from_utf8_lossy(&output.stderr);
+        let peak = stats
+            .lines()
+            .find_map(|s| s.strip_suffix("maximum resident set size"));
+        let peak = peak.unwrap().trim().parse::<u64>().unwrap() >> 20;
+        assert!(peak < most, "{peak} MB for {length} letters");
+    }
     Ok(())
 }
