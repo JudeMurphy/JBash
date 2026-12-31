@@ -92,6 +92,33 @@ pub fn check_signalable(pid: sys::process::ProcessId) -> Result<(), error::Error
     Ok(())
 }
 
+/// JBash: returns whether a process is a child of this one. Once that has ended and its status is read,
+/// the number is free for any other.
+///
+/// # Arguments
+/// * `pid` - The process ID to look for.
+pub(crate) fn is_child(pid: sys::process::ProcessId) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use nix::sys::wait::WaitPidFlag as Flag;
+        waitid_one(pid, Flag::WEXITED | Flag::WNOHANG | Flag::WNOWAIT).is_ok()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+/// JBash: returns whether a process is in the process group of this one.
+///
+/// # Arguments
+/// * `pid` - The process ID to look for.
+pub(crate) fn in_own_group(pid: sys::process::ProcessId) -> bool {
+    nix::unistd::getpgid(Some(nix::unistd::Pid::from_raw(pid)))
+        .is_ok_and(|group| nix::unistd::getpgid(None) == Ok(group))
+}
+
 /// Checks whether a process group exists and can be signaled.
 ///
 /// # Arguments

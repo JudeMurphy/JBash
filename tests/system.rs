@@ -175,6 +175,38 @@ async fn terminal() -> io::Result<()> {
     Ok(())
 }
 
+/// `fg` gave a background pipeline no terminal: Ctrl-C ended the shell instead, and `kill %1` left the
+/// programs running.
+#[tokio::test]
+async fn a_background_pipeline_comes_to_the_foreground() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    fs::write(tmp.path().join(".bashrc"), "PS1='READY> '\n")?;
+    let mut t = Terminal::open(tmp.path())?;
+    let shell = t.child.id().map(|id| id as i32);
+    t.until(b"READY> ")?;
+    t.master.write_all(b"/bin/sleep 9 | /bin/sleep 9 &\r")?;
+    t.until(b"[1]+")?;
+    for (key, status) in [(b"\x1a", "status=146"), (b"\x03", "status=130")] {
+        t.master.write_all(b"fg\r")?;
+        t.until(b"/bin/sleep 9\r\n")?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Some(tcgetpgrp(&t.master)?.as_raw()) == shell {
+            assert!(Instant::now() < deadline, "the job has no terminal");
+            sleep(Duration::from_millis(2)).await;
+        }
+        t.master.write_all(key)?;
+        t.until(b"/bin/sleep 9\r\n")?;
+        t.command(b"echo status=$?", status)?;
+    }
+    t.master.write_all(b"/bin/sleep 9 | /bin/sleep 9 &\r")?;
+    t.until(b"[1]+")?;
+    t.command(
+        b"p=\"$(jobs -p) $!\"; kill %1; wait; echo status=$?",
+        "status=0",
+    )?;
+    t.command(b"kill -0 $p 2>/dev/null; echo gone=$?", "gone=1")
+}
+
 /// What somebody does at a terminal.
 enum Do {
     Type(&'static str),

@@ -47,6 +47,14 @@ pub fn check_signalable(_pid: sys::process::ProcessId) -> Result<(), error::Erro
     Err(error::ErrorKind::NotSupportedOnThisPlatform("checking process").into())
 }
 
+pub(crate) const fn is_child(_pid: sys::process::ProcessId) -> bool {
+    false
+}
+
+pub(crate) const fn in_own_group(_pid: sys::process::ProcessId) -> bool {
+    false
+}
+
 /// Sends a signal to a specific process.
 ///
 /// This is a stub implementation that returns an error.

@@ -158,6 +158,51 @@ async fn background_jobs_report_their_status() -> io::Result<()> {
     Ok(())
 }
 
+/// A copy of the shell ran `a | b &`. `$!` was that copy: a signal to it left both programs running,
+/// and one that they handle themselves never came.
+#[tokio::test]
+async fn a_background_pipeline_is_its_programs() -> io::Result<()> {
+    // Bash 3.2 gives up opening a FIFO when a child ends meanwhile, so this one stays open.
+    let start = "up() { until [ -s $1 ]; do sleep 0.01; done; }; mkfifo go; exec 3<>go
+        gone() { kill -0 $(cat $1) 2>/dev/null && echo lives || echo gone; }\n";
+    let codes = [
+        // `$!` is the last program, `jobs -p` the first. The last one has the status.
+        "sh -c 'exit 3' | sh -c 'echo $$ >b; exit 4' & wait $!; echo $?; [ $! = $(cat b) ] && echo last",
+        "sh -c 'echo $$ >a; read x <go; exit 3' | sh -c 'cat; exit 4' & up a; p=$(jobs -p)
+            [ $p = $(cat a) ] && echo first; echo >go; wait $p; echo $?; wait $!; echo $?",
+        "f() { echo a; read x <go; return 3; }; g() { cat; return 6; }; f | g &
+            [ $(jobs -p) = $! ] || echo two; echo >go; wait $!; echo $?",
+        "for i in 1 2 3; do true | sh -c \"exit $i\" & P=\"$P $!\"; done; for p in $P; do wait $p; echo $?; done",
+        "set -o pipefail; sh -c 'exit 3' | true & wait $!; echo $?; { exit 3; } | sh -c 'exit 4' | { cat; } & wait %1; echo $?",
+        "! sh -c 'exit 3' | sh -c 'exit 4' & wait $!; echo $?; ! false & wait $!; echo $?; ! true && false & wait $!; echo $?",
+        "echo a | nosuch 2>/dev/null & wait $!; echo $?; nosuch 2>/dev/null | cat & wait $!; echo $?",
+        "cat <nofile 2>/dev/null | sh -c 'exit 3' & wait $!; echo $?; echo a | cat 2>/dev/null >no/f & wait $!; echo $?",
+        "shopt -s lastpipe 2>/dev/null; sh -c 'exit 2' | { exit 3; } & wait $!; echo $?; echo a | read x & wait; echo $x",
+        "f() { return 3; }; { f | f & wait $!; echo $?; x=$(true | f & wait $!; echo $?); echo $x; } | cat",
+        "{ echo $BASH_SUBSHELL; (echo $BASH_SUBSHELL); } | cat & wait; (echo $BASH_SUBSHELL) | cat & wait",
+        "set -E; trap 'echo err' ERR; sh -c 'exit 2' | sh -c 'exit 3' & wait $!; echo on",
+        // Who gets a signal.
+        "sh -c 'read x <go' | sh -c 'echo $$ >b; exec sleep 9' & up b; kill $!; echo >go; wait $!; echo $?; gone b",
+        "sh -c 'echo $$ >a; exec sleep 9' | sh -c 'echo $$ >b; exec sleep 9' & up a; up b
+            kill %1; wait $!; echo $?; gone a; gone b",
+        "sh -c 'echo $$ >a; exec sleep 9' | cat & up a; kill $(jobs -p); wait; echo $?; gone a",
+        "sleep 9 & x=$(kill %1; echo $?); wait $!; echo $x $?; sleep 9 | sleep 9 & x=$(kill %1; echo $?); wait $!; echo $x $?",
+        "sleep 9 & x=$(: $BASHPID; kill %1; echo $?); wait $!; echo $x $?
+            sleep 9 | sleep 9 & x=$(: $BASHPID; echo $(: $BASHPID; kill %1; echo $?)); wait $!; echo $x $?",
+        "{ read x <go; } | { trap 'echo got; exit 3' TERM; echo >b; while :; do sleep 0.01; done; } &
+            up b; kill $!; echo >go; wait $!; echo $?",
+        "read x <go | sh -c 'echo $$ >b; cat; echo on' & up b; kill -INT $!; echo >go; wait $!; echo $?",
+        // This one is a subshell in Bash, too.
+        "(sh -c 'echo $$ >a; read x <go' | cat) & up a; kill $!; wait $!; echo $?; echo >go",
+        // The input and the files.
+        "echo in >i; cat <i | tr a-z A-Z & wait; cat | wc -c | tr -d ' ' & wait; i=0; echo $((i++)) | cat >f$i & wait; cat f0",
+        "a=(x y); i=0; /bin/echo hi >${a[i++]} & wait; cat x; w=pq; /bin/echo hi >${w:i++:1} | cat & wait; cat p",
+        "sh -c 'read x <go' | sh -c 'cat; exit 3' & jobs | tr -s ' '; echo >go; wait; f() { echo a | cat; }; type f",
+    ];
+    let codes = codes.map(|code| format!("{start}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
 #[tokio::test]
 async fn kill_asks_a_job_to_end_unless_told_otherwise() -> io::Result<()> {
     like_bash(&[

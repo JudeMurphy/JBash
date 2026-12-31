@@ -190,7 +190,8 @@ pub struct LaunchRequest {
     /// Whether to kill the process if the shell drops the [`ChildProcess`] for it
     /// before it exits.
     pub kill_on_drop: bool,
-    /// A directly launched coprocess inherits the background shell's ignored interrupts.
+    /// A directly launched coprocess inherits the background shell's ignored interrupts. JBash: so does
+    /// a program in a background pipeline.
     #[cfg(target_os = "macos")]
     pub(crate) coprocess: bool,
     /// JBash: whether the process ignores SIGPIPE, as this shell does for its script.

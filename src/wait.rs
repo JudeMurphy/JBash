@@ -93,10 +93,7 @@ impl Wait {
         for id in &self.ids {
             let number = id.parse::<i32>().ok();
             let job = match number {
-                Some(n) => jobs
-                    .jobs
-                    .iter_mut()
-                    .find(|j| j.representative_pid() == Some(n)),
+                Some(n) => jobs.jobs.iter_mut().find(|j| j.pids().any(|pid| pid == n)),
                 None => jobs.resolve_job_spec(id),
             }
             .filter(|j| !j.inherited);
@@ -104,7 +101,7 @@ impl Wait {
                 if self.next {
                     selected.push(job.id);
                 } else {
-                    pid = job.representative_pid();
+                    pid = number.or(job.last_pid());
                     status = job.wait().await?.exit_code.into();
                 }
                 continue;
@@ -136,7 +133,7 @@ impl Wait {
                 })
                 .map(|j| {
                     Box::pin(async move {
-                        let pid = j.representative_pid();
+                        let pid = j.last_pid();
                         (pid, j.wait().await)
                     })
                 })

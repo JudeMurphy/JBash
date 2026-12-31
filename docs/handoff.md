@@ -29,7 +29,7 @@ A clean offline rebuild of the follow-up produced the same ARM64 executable as t
 
 ## Next work in priority order
 
-1. Extend native job handling to dynamic arguments, redirects and background pipelines, including retention of completed PID status, cancellation during waits and foreground group ownership. Add PTY cases before changing the launcher.
+1. Extend native job handling to dynamic arguments and redirects, including retention of completed PID status, cancellation during waits and foreground group ownership. Add PTY cases before changing the launcher.
 2. Add oracle cases for incremental parsing, aliases, option changes, errors, startup ordering, invalid encodings and nested expansion. Recheck signal handling around foreground commands, ignored inherited signals and shell-only termination.
 3. Profile ordinary startup and expansions against macOS Bash and Dash. Keep warm no-op results separate. Repeat on a controlled cold host and use longer session runs to assess memory and descriptors over time.
 

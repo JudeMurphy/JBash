@@ -530,6 +530,7 @@ async fn break_stays_in_its_function() -> io::Result<()> {
 async fn background_code_outlives_the_script() -> io::Result<()> {
     like_bash(&[
         "(sleep 0.1; echo late) & exit 4",
+        "{ sleep 0.1; echo late; } | { cat; } & exit 4",
         "sleep 0.1 && echo late & echo first",
         "f() { sleep 0.1; echo late; }; f & (exit 7)",
         "f() { sleep 0.1; }; (f; f; echo late) & exit 2",
@@ -604,6 +605,7 @@ async fn a_job_goes_on_without_its_script() -> io::Result<()> {
         format!("f() {{ {beat}; }}; f >/dev/null 2>&1 & echo $!"),
         format!("x=$( ({beat}) >/dev/null 2>&1 & echo $!); echo $x"),
         format!("(: | cat; {beat}) >/dev/null 2>&1 & echo $!"),
+        format!(": | {{ {beat}; }} >/dev/null 2>&1 & echo $!"),
         format!("( ({beat}) & echo $! )"),
         format!("(exec >log 2>&1; {beat}) & echo $!"),
         format!("f() {{ exec >>log 2>/dev/null; {beat}; }}; f & echo $!"),

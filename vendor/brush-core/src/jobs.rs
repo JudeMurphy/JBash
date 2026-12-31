@@ -49,6 +49,20 @@ impl JobTask {
         matches!(self, Self::External(_))
     }
 
+    /// JBash: returns a task that has ended.
+    pub(crate) fn ended(result: Result<ExecutionResult, error::Error>) -> Self {
+        Self::Internal(tasks::TaskHandle::from_future(std::future::ready(Ok(
+            result,
+        ))))
+    }
+
+    fn pid(&self) -> Option<sys::process::ProcessId> {
+        match self {
+            Self::External(process) => process.pid(),
+            Self::Internal(_) => None,
+        }
+    }
+
     /// Waits for the task to complete. Returns the result of the wait.
     pub async fn wait(&mut self) -> Result<JobTaskWaitResult, error::Error> {
         match self {
@@ -125,6 +139,8 @@ impl JobManager {
             command_line: job.command_line.clone(),
             state: job.state.clone(),
             pid: job.pid,
+            parts: job.parts.clone(),
+            pipefail: false,
             status: 0,
             reported: false,
             inherited: true,
@@ -141,8 +157,8 @@ impl JobManager {
         let ended = &mut self.ended;
         self.jobs.retain(|job| {
             let done = matches!(job.state, JobState::Done) && job.reported;
-            if done && let Some(pid) = job.pid {
-                ended.push((pid, job.status));
+            if done {
+                ended.extend(job.pids().map(|pid| (pid, job.status)));
             }
             !done
         });
@@ -240,13 +256,13 @@ impl JobManager {
         while i != self.jobs.len() {
             if let Some(result) = self.jobs[i].poll_done()? {
                 let job = self.jobs.remove(i);
-                self.ended.extend(job.pid.map(|pid| (pid, job.status)));
+                self.ended.extend(job.pids().map(|pid| (pid, job.status)));
                 results.push((job, result));
             } else if matches!(self.jobs[i].state, JobState::Done) {
                 // TODO(jobs): This is a workaround to remove jobs that are done but for which we
                 // don't know what happened.
                 let job = self.jobs.remove(i);
-                self.ended.extend(job.pid.map(|pid| (pid, job.status)));
+                self.ended.extend(job.pids().map(|pid| (pid, job.status)));
                 let result = ExecutionResult::new(job.status);
                 results.push((job, Ok(result)));
             } else {
@@ -337,6 +353,10 @@ pub struct Job {
 
     // JBash: the number `$!` gives, also after the job has ended, and what it returned.
     pid: Option<sys::process::ProcessId>,
+    /// JBash: the numbers of all parts of a pipeline that are processes.
+    parts: Vec<sys::process::ProcessId>,
+    /// JBash: whether the status is that of the last part that failed.
+    pipefail: bool,
     status: u8,
     reported: bool,
     /// JBash: a job of the shell this one is a subshell of. It is listed, as in `$(jobs -p)`,
@@ -383,12 +403,21 @@ impl Job {
             command_line,
             state,
             pid: None,
+            parts: Vec::new(),
+            pipefail: false,
             status: 0,
             reported: false,
             inherited: false,
         };
-        job.pid = job.task_pid();
+        job.pid = job.tasks.back().and_then(JobTask::pid);
+        job.parts = job.tasks.iter().filter_map(JobTask::pid).collect();
         job
+    }
+
+    /// JBash: as in Bash, `pipefail` counts as it is when the job starts.
+    pub(crate) const fn with_pipefail(mut self, pipefail: bool) -> Self {
+        self.pipefail = pipefail;
+        self
     }
 
     /// JBash: gives a job without a process of its own the number `$!` gives.
@@ -400,7 +429,7 @@ impl Job {
     /// Returns a pid-style string for the job.
     pub fn to_pid_style_string(&self) -> String {
         let display_pid = self
-            .representative_pid()
+            .last_pid()
             .map_or(Cow::Borrowed("<pid unknown>"), |pid| {
                 Cow::Owned(pid.to_string())
             });
@@ -443,10 +472,10 @@ impl Job {
             match task.poll() {
                 Some(r) => {
                     self.tasks.remove(0);
-                    self.status = match &r {
+                    self.count(match &r {
                         Ok(result) => result.exit_code.into(),
                         Err(error) => crate::ExecutionExitCode::from(error).into(),
-                    };
+                    });
                     result = Some(r);
                 }
                 None => {
@@ -462,16 +491,20 @@ impl Job {
         Ok(result)
     }
 
+    /// JBash: takes the status of the next part of a pipeline. That of the last one counts.
+    const fn count(&mut self, status: u8) {
+        if status != 0 || !self.pipefail {
+            self.status = status;
+        }
+    }
+
     /// Waits for the job to complete.
     pub async fn wait(&mut self) -> Result<ExecutionResult, error::Error> {
-        let mut result = ExecutionResult::new(self.status);
-
-        while let Some(task) = self.tasks.back_mut() {
+        while let Some(task) = self.tasks.front_mut() {
             match task.wait().await? {
-                JobTaskWaitResult::Completed(execution_result) => {
-                    result = execution_result;
-                    self.status = result.exit_code.into();
-                    self.tasks.pop_back();
+                JobTaskWaitResult::Completed(result) => {
+                    self.tasks.pop_front();
+                    self.count(result.exit_code.into());
                 }
                 JobTaskWaitResult::Stopped => {
                     self.state = JobState::Stopped;
@@ -483,7 +516,7 @@ impl Job {
         self.state = JobState::Done;
         self.reported = true;
 
-        Ok(result)
+        Ok(ExecutionResult::new(self.status))
     }
 
     /// Moves the job to execute in the background.
@@ -523,10 +556,8 @@ impl Job {
     fn continue_processes(&self) -> Result<(), error::Error> {
         if let Some(pgid) = self.own_process_group() {
             sys::signal::continue_process_group(pgid)
-        } else if let Some(pid) = self.representative_pid() {
-            sys::signal::continue_process(pid)
         } else {
-            Err(error::ErrorKind::FailedToSendSignal.into())
+            self.for_each_process(sys::signal::continue_process)
         }
     }
 
@@ -539,11 +570,24 @@ impl Job {
             result
         } else if let Some(pgid) = self.own_process_group() {
             sys::signal::check_process_group_signalable(pgid)
-        } else if let Some(pid) = self.representative_pid() {
-            sys::signal::check_signalable(pid)
         } else {
-            Err(error::ErrorKind::FailedToSendSignal.into())
+            self.for_each_process(sys::signal::check_signalable)
         }
+    }
+
+    /// JBash: does something with each process that still runs. The number of one that has ended may
+    /// belong to a stranger by now. `$( )` in a process of its own is no parent, but in the same group.
+    fn for_each_process(
+        &self,
+        act: impl Fn(sys::process::ProcessId) -> Result<(), error::Error>,
+    ) -> Result<(), error::Error> {
+        let mut result = Err(error::ErrorKind::FailedToSendSignal.into());
+        for pid in self.parts.iter().copied() {
+            if sys::signal::is_child(pid) || (self.inherited && sys::signal::in_own_group(pid)) {
+                result = act(pid).or(result);
+            }
+        }
+        result
     }
 
     /// Kills the job: sends the signal to all of its process group, if it has one. A job sent
@@ -561,10 +605,8 @@ impl Job {
         }
         if let Some(pgid) = self.own_process_group() {
             sys::signal::kill_process_group(pgid, signal)?;
-        } else if let Some(pid) = self.representative_pid() {
-            sys::signal::kill_process(pid, signal)?;
         } else {
-            return Err(error::ErrorKind::FailedToSendSignal.into());
+            self.for_each_process(|pid| sys::signal::kill_process(pid, signal))?;
         }
 
         // As bash does, continue a stopped job sent SIGTERM or SIGHUP, so that it acts on it;
@@ -576,23 +618,21 @@ impl Job {
         Ok(())
     }
 
-    /// Tries to retrieve a "representative" pid for the job.
-    pub const fn representative_pid(&self) -> Option<sys::process::ProcessId> {
+    /// Tries to retrieve a "representative" pid for the job. JBash: as in Bash that is the one of the
+    /// first program in a pipeline.
+    pub fn representative_pid(&self) -> Option<sys::process::ProcessId> {
+        self.parts.first().copied().or(self.pid)
+    }
+
+    /// JBash: returns the number that `$!` gives, that of the last program in a pipeline.
+    pub const fn last_pid(&self) -> Option<sys::process::ProcessId> {
         self.pid
     }
 
-    fn task_pid(&self) -> Option<sys::process::ProcessId> {
-        for task in &self.tasks {
-            match task {
-                JobTask::External(p) => {
-                    if let Some(pid) = p.pid() {
-                        return Some(pid);
-                    }
-                }
-                JobTask::Internal(_) => (),
-            }
-        }
-        None
+    /// JBash: returns the numbers by which `wait` knows the job.
+    pub fn pids(&self) -> impl Iterator<Item = sys::process::ProcessId> {
+        let own = self.pid.filter(|pid| !self.parts.contains(pid));
+        self.parts.iter().copied().chain(own)
     }
 
     /// Tries to retrieve the process group ID (PGID) of the job: that of its own process group,

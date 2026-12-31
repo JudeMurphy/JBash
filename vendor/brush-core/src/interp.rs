@@ -362,7 +362,7 @@ pub(crate) async fn finish_list(
         } else if matches!(separator, ast::SeparatorOperator::Async) {
             let job = start_background(and_or, shell, params).await?;
             let job_formatted = job.to_pid_style_string();
-            shell.jobs_mut().last_background_pid = job.representative_pid();
+            shell.jobs_mut().last_background_pid = job.last_pid();
             shell.set_last_exit_status(0);
 
             if shell.options().interactive && !shell.is_subshell() {
@@ -479,10 +479,10 @@ fn spawn_compound_in_subshell<SE: extensions::ShellExtensions>(
     })
 }
 
-/// JBash: returns the program that a background list is, if it is just that. It then starts
-/// right away and has a process ID. The rest runs as a task, and so does whatever could hold
-/// up the shell here: substitutions, here documents and named pipes.
-async fn background_program<'a, SE: extensions::ShellExtensions>(
+/// JBash: returns the pipeline or the program that a background list is, if it is just that. This
+/// shell then starts each part itself. As in Bash `$!` is the last one, which gets the signals and
+/// whose status counts. The rest runs as a task.
+async fn background_pipeline<'a, SE: extensions::ShellExtensions>(
     mut list: &'a ast::AndOrList,
     shell: &mut Shell<SE>,
     params: &ExecutionParameters,
@@ -496,22 +496,49 @@ async fn background_program<'a, SE: extensions::ShellExtensions>(
             list.first.seq.as_slice()
         && let [ast::CompoundListItem(inner, ast::SeparatorOperator::Sequence)] =
             sub.list.0.as_slice()
+        && inner.first.seq.len() == 1
     {
         list = inner;
     }
-    let [ast::Command::Simple(cmd)] = list.first.seq.as_slice() else {
-        return None;
-    };
-    let plain = |word: &str| !word.contains("$(") && !word.contains('`');
-    let name = cmd.word_or_name.as_ref()?.value.as_str();
+    let parts = list.first.seq.as_slice();
     if !single(list)
-        || !plain(name)
         || shell.options().do_not_execute_commands
         || shell.traps().handles(crate::traps::TrapSignal::Debug)
-        || (shell.options().shell_functions_inherit_err_trap
+        || (parts.len() == 1
+            && shell.options().shell_functions_inherit_err_trap
             && shell.traps().handles(crate::traps::TrapSignal::Err))
     {
         return None;
+    }
+    #[cfg(target_os = "macos")]
+    let any =
+        parts.len() > 1 && !shell.options().enable_job_control && sys::unix::fork::is_possible();
+    #[cfg(not(target_os = "macos"))]
+    let any = false;
+    for part in parts {
+        if !any && !starts_at_once(part, shell, params).await {
+            return None;
+        }
+    }
+    Some(&list.first)
+}
+
+/// JBash: whether a command is a program and nothing in it could hold up the shell here, such as
+/// substitutions, here documents and named pipes.
+async fn starts_at_once<SE: extensions::ShellExtensions>(
+    command: &ast::Command,
+    shell: &mut Shell<SE>,
+    params: &ExecutionParameters,
+) -> bool {
+    let ast::Command::Simple(cmd) = command else {
+        return false;
+    };
+    let Some(name) = cmd.word_or_name.as_ref().map(|name| name.value.as_str()) else {
+        return false;
+    };
+    let plain = |word: &str| !word.contains("$(") && !word.contains('`');
+    if !plain(name) {
+        return false;
     }
     // Only a program has a slash in its name.
     let variable = name.trim_matches('"').strip_prefix('$');
@@ -525,7 +552,7 @@ async fn background_program<'a, SE: extensions::ShellExtensions>(
         name.contains('/')
     };
     if !is_program {
-        return None;
+        return false;
     }
 
     let prefix = cmd.prefix.iter().flat_map(|prefix| &prefix.0);
@@ -558,25 +585,32 @@ async fn background_program<'a, SE: extensions::ShellExtensions>(
                 _,
                 ast::IoFileRedirectTarget::Fd(_),
             )) => continue,
-            _ => return None,
+            _ => return false,
         };
         if !plain(&word.value) {
-            return None;
+            return false;
         }
     }
-    // Opening anything but a file can wait for its other end.
+    // Opening anything but a file can wait for its other end. The look happens in a copy, as a word
+    // such as `${a[i++]}` counts up.
+    let mut copy = None;
     for file in files {
-        let path = expansion::basic_expand_word(shell, params, &file.value)
-            .await
-            .ok()?;
+        let shell = if crate::literal::literal(file.value.as_bytes()) {
+            &mut *shell
+        } else {
+            copy.get_or_insert_with(|| shell.clone())
+        };
+        let Ok(path) = expansion::basic_expand_word(shell, params, &file.value).await else {
+            return false;
+        };
         if path != "/dev/null"
             && std::fs::metadata(shell.absolute_path(&path))
                 .is_ok_and(|found| !found.is_file() && !found.is_dir())
         {
-            return None;
+            return false;
         }
     }
-    Some(&list.first)
+    true
 }
 
 async fn start_background<'a, SE: extensions::ShellExtensions>(
@@ -584,27 +618,26 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
     shell: &'a mut Shell<SE>,
     params: &ExecutionParameters,
 ) -> Result<&'a jobs::Job, error::Error> {
-    let keeps_input = keeps_input(list, shell, params);
+    let title = list.to_string();
+    // As in Bash, `! program &` gives the status of the program.
+    let mut list = list.clone();
+    list.first.bang &= !list.additional.is_empty();
+    let keeps_input = keeps_input(&list, shell, params);
     let mut sub = shell.clone();
     sub.options_mut().interactive = false;
-    let Some(pipeline) = background_program(list, &mut sub, params).await else {
+    let Some(pipeline) = background_pipeline(&list, &mut sub, params).await else {
         // Redirect stdin to null, per spec.
         let mut params = params.clone();
         if !keeps_input && let Ok(null) = openfiles::null() {
             params.set_fd(OpenFiles::STDIN_FD, null);
         }
-        return Ok(spawn_async_ao_list_in_task(
-            list.clone(),
-            list.to_string(),
-            shell,
-            params,
-        ));
+        return Ok(spawn_async_ao_list_in_task(list, title, shell, params));
     };
     let mut child_params = params.clone();
     if !keeps_input {
         child_params.set_fd(OpenFiles::STDIN_FD, openfiles::null()?);
     }
-    start_program(pipeline, list.to_string(), shell, &mut sub, &child_params).await
+    start_pipeline(pipeline, title, shell, &mut sub, &child_params).await
 }
 
 /// JBash: whether a background job starts with the input of the shell. As in Bash it does if its
@@ -646,33 +679,29 @@ fn keeps_input(
     }
 }
 
-async fn start_program<'a, SE: extensions::ShellExtensions>(
+async fn start_pipeline<'a, SE: extensions::ShellExtensions>(
     pipeline: &ast::Pipeline,
     title: String,
     shell: &'a mut Shell<SE>,
     sub: &mut Shell<SE>,
     child_params: &ExecutionParameters,
 ) -> Result<&'a jobs::Job, error::Error> {
-    let started = spawn_pipeline_processes(pipeline, sub, child_params).await;
-    let task = match started.map(|stages| stages.into_iter().next()) {
-        Ok(Some(ExecutionSpawnResult::StartedProcess(child))) => {
+    let started = spawn_pipeline_processes(pipeline, sub, child_params, true).await;
+    let parts = started.unwrap_or_else(|err| {
+        let ended = sub.end_subshell(Err(err), || child_params.try_stderr(sub));
+        vec![ended.into()]
+    });
+    let tasks = parts.into_iter().map(|part| match part {
+        ExecutionSpawnResult::StartedProcess(child) => {
             jobs::JobTask::External(child.reaped_by(shell.task_spawner()))
         }
-        Ok(Some(ExecutionSpawnResult::StartedTask(task))) => jobs::JobTask::Internal(task),
-        Ok(Some(ExecutionSpawnResult::Completed(result))) => ended_task(result),
-        Ok(None) => return Err(error::ErrorKind::ChildCreationFailure.into()),
-        Err(err) => ended_task(sub.end_subshell(Err(err), || child_params.try_stderr(sub))),
-    };
-    let job = jobs::Job::new([task], title, jobs::JobState::Running);
-    Ok(shell
-        .jobs_mut()
-        .add_as_current(job.or_pid(background::number)))
-}
-
-fn ended_task(result: ExecutionResult) -> jobs::JobTask {
-    jobs::JobTask::Internal(tasks::TaskHandle::from_future(std::future::ready(Ok(Ok(
-        result,
-    )))))
+        ExecutionSpawnResult::StartedTask(task) => jobs::JobTask::Internal(task),
+        ExecutionSpawnResult::Completed(result) => jobs::JobTask::ended(Ok(result)),
+    });
+    let job = jobs::Job::new(tasks, title, jobs::JobState::Running)
+        .with_pipefail(shell.options().return_last_failure_from_pipeline)
+        .or_pid(background::number);
+    Ok(shell.jobs_mut().add_as_current(job))
 }
 
 async fn run_background(
@@ -866,6 +895,7 @@ fn start_subshell<SE: extensions::ShellExtensions>(
     command: ast::Command,
     mut subshell: Shell<SE>,
     params: ExecutionParameters,
+    background: bool,
 ) -> Result<crate::processes::ChildProcess, Box<(Shell<SE>, ExecutionParameters)>> {
     if subshell.options().interactive || !sys::unix::fork::is_possible() {
         return Err(Box::new((subshell, params)));
@@ -880,7 +910,7 @@ fn start_subshell<SE: extensions::ShellExtensions>(
     };
     let fuses = std::mem::replace(&mut subshell.options_mut().fuse_pipelines, false);
     let mut job = Some((list, subshell, params));
-    if let Some(child) = start_process(&mut job, false) {
+    if let Some(child) = start_process(&mut job, background) {
         return Ok(child);
     }
     let Some((_, mut subshell, params)) = job else {
@@ -904,7 +934,7 @@ pub(crate) async fn run_subshell<SE: extensions::ShellExtensions>(
             loc: brush_parser::SourceSpan::default(),
         });
         let command = ast::Command::Compound(command, None);
-        match start_subshell(command, subshell, params) {
+        match start_subshell(command, subshell, params, false) {
             Ok(mut child) => loop {
                 if let crate::processes::ProcessWaitResult::Completed(result) = child.wait().await?
                 {
@@ -1122,7 +1152,8 @@ impl Execute for ast::Pipeline {
                 .await?;
             (Some(result), Vec::new())
         } else {
-            (None, spawn_pipeline_processes(self, shell, &params).await?)
+            let stages = spawn_pipeline_processes(self, shell, &params, false).await?;
+            (None, stages)
         };
         if single
             .iter()
@@ -1204,6 +1235,7 @@ async fn spawn_pipeline_processes(
     pipeline: &ast::Pipeline,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
+    background: bool,
 ) -> Result<Vec<ExecutionSpawnResult>, error::Error> {
     let pipeline_len = pipeline.seq.len();
     let mut pipe_readers = vec![];
@@ -1239,7 +1271,8 @@ async fn spawn_pipeline_processes(
         let run_in_current_shell = pipeline_len == 1
             || (current_pipeline_index == pipeline_len - 1
                 && shell.options().run_last_pipeline_cmd_in_current_shell
-                && !shell.options().enable_job_control);
+                && !shell.options().enable_job_control
+                && !background);
 
         // Set up parameters appropriate for this command.
         let mut cmd_params = params.clone();
@@ -1275,6 +1308,29 @@ async fn spawn_pipeline_processes(
             // JBash: as in Bash, `break` alone ends such a stage silently.
             if !matches!(command, ast::Command::Simple(_)) {
                 *target.loops_mut() = 0;
+            }
+            // JBash: what is no program needs a shell, which is a process of its own in a job.
+            #[cfg(target_os = "macos")]
+            if background {
+                // `shell` is a copy for the job already. Both are one subshell.
+                target.replace_depth(shell.depth());
+                if starts_at_once(command, &mut target, &cmd_params).await {
+                    // Programs ignore interrupts as such a shell does.
+                    cmd_params.coprocess = !shell.options().enable_job_control;
+                } else {
+                    match start_subshell(command.clone(), *target, cmd_params, true) {
+                        Ok(child) => {
+                            spawn_results.push(ExecutionSpawnResult::StartedProcess(child));
+                            continue;
+                        }
+                        // As in the foreground a thread runs it when there can't be a process.
+                        Err(back) => {
+                            let shell;
+                            (shell, cmd_params) = *back;
+                            target = Box::new(shell);
+                        }
+                    }
+                }
             }
             PipelineExecutionContext {
                 shell: commands::ShellForCommand::OwnedShell {
@@ -1377,6 +1433,11 @@ async fn wait_for_pipeline_processes_and_update_status(
                 if !result.is_success() {
                     last_failure_exit_code = Some(result.exit_code);
                 }
+                // JBash: the last part has the status of the job, also if it has ended.
+                if !stopped_children.is_empty() {
+                    let ended = ExecutionResult::new(result.exit_code.into());
+                    stopped_children.push(jobs::JobTask::ended(Ok(ended)));
+                }
             }
             ExecutionWaitResult::Stopped(child) => {
                 result = ExecutionResult::stopped();
@@ -1439,7 +1500,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                 commands::ShellForCommand::OwnedShell { target, parent }
                     if stage_needs_process(self, &target) =>
                 {
-                    match start_subshell(self.clone(), *target, params) {
+                    match start_subshell(self.clone(), *target, params, false) {
                         Ok(child) => return Ok(ExecutionSpawnResult::StartedProcess(child)),
                         Err(back) => {
                             let target;
@@ -1664,11 +1725,11 @@ impl Execute for ast::CoprocessCommand {
             let mut sub = shell.clone();
             sub.options_mut().interactive = false;
             sub.options_mut().fuse_pipelines = false;
-            if let Some(pipeline) = background_program(&list, &mut sub, &child_params).await
+            if let Some(pipeline) = background_pipeline(&list, &mut sub, &child_params).await
                 && sub.resolve_external_command(&word.value).is_some()
             {
                 child_params.coprocess = true;
-                Some(start_program(pipeline, title.clone(), shell, &mut sub, &child_params).await?)
+                Some(start_pipeline(pipeline, title.clone(), shell, &mut sub, &child_params).await?)
             } else {
                 None
             }
@@ -1681,7 +1742,7 @@ impl Execute for ast::CoprocessCommand {
             Some(job) => job,
             None => spawn_async_ao_list_in_task(list, title, shell, child_params),
         };
-        let pid = job.representative_pid();
+        let pid = job.last_pid();
         shell.jobs_mut().last_background_pid = pid;
 
         // Allocate new fds in the (parent) shell for the read end of the coprocess's stdout
