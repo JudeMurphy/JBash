@@ -57,7 +57,8 @@ impl Config {
             if *echo_input {
                 self.termios.local_flags |= nix::sys::termios::LocalFlags::ECHO;
             } else {
-                self.termios.local_flags -= nix::sys::termios::LocalFlags::ECHO;
+                use nix::sys::termios::LocalFlags as Local;
+                self.termios.local_flags -= Local::ECHO | Local::ECHOK | Local::ECHONL;
             }
         }
 
@@ -65,7 +66,21 @@ impl Config {
             if *line_input {
                 self.termios.local_flags |= nix::sys::termios::LocalFlags::ICANON;
             } else {
-                self.termios.local_flags -= nix::sys::termios::LocalFlags::ICANON;
+                // JBash: as in Bash each key comes at once and Ctrl-C is a signal, also after a
+                // `stty raw` or `stty min 0`.
+                use nix::sys::termios::{
+                    InputFlags as In, LocalFlags as Local, OutputFlags as Out,
+                    SpecialCharacterIndices as At,
+                };
+                let now = &mut self.termios;
+                now.local_flags -= Local::ICANON;
+                now.local_flags |= Local::ISIG | Local::IEXTEN;
+                now.input_flags |= In::ICRNL;
+                now.input_flags -= In::INLCR;
+                now.output_flags |= Out::OPOST | Out::ONLCR;
+                now.output_flags -= Out::OCRNL | Out::ONOCR | Out::ONLRET;
+                now.control_chars[At::VMIN as usize] = 1;
+                now.control_chars[At::VTIME as usize] = 0;
             }
         }
 

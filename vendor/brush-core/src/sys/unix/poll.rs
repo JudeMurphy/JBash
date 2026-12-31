@@ -87,6 +87,13 @@ impl Input {
     pub fn new(file: OpenFile) -> Option<Self> {
         use nix::sys::stat::{SFlag, fstat};
 
+        // A terminal is one file for all three, but only copies of the outputs can be read.
+        let file = match file {
+            OpenFile::Stdout(_) | OpenFile::Stderr(_) => {
+                std::fs::File::from(file.try_clone_to_owned().ok()?).into()
+            }
+            file => file,
+        };
         let fd = file.try_borrow_as_fd().ok()?;
         let stat = fstat(fd).ok()?;
         let kind = match SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT {

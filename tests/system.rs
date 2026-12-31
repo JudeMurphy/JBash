@@ -265,6 +265,15 @@ async fn a_script_reads_from_a_terminal_as_bash_does() -> io::Result<()> {
         ("read -n 3 -p 'x! ' x; on | cat -v", &[("x! ", Type("a\x7f\x04"))]),
         ("read -d x -p 'x! ' x; on", &[("x! ", Type("a\nbx"))]),
         ("for i in 1 2; do read -sn 1 -p 'x! ' x; on; done; read x; on", &[("x! ", Type("k")), ("x! ", Type("l")), ("l] on\r\n", Type("m\n"))]),
+        // Whatever the settings are: `min 0` was the end of the input, `min 5` waited for five keys,
+        // and Ctrl-C was one.
+        ("s=$(stty -g); stty -icanon min 0; read -n1 -p 'x! ' x; on; stty $s", &[("x! ", Type("k"))]),
+        ("s=$(stty -g); stty -icanon min 5; read -n1 -p 'x! ' x; on; stty $s", &[("x! ", Type("k"))]),
+        ("s=$(stty -g); stty raw; read -n1 -p 'x! ' x; stty $s; on", &[("x! ", Type("\r"))]),
+        ("s=$(stty -g); trap 'stty $s' EXIT; stty raw; read -n1 -p 'x! ' x; on", &[("x! ", Type("\x03"))]),
+        // The outputs are the same terminal.
+        ("read -p 'x? ' x <&2; on; read -p 'y? ' x <&1; on", &[("x? ", Type("ab\n")), ("y? ", Type("c\n"))]),
+        ("exec 3<&1; read -u 3 -p 'x? ' x; on; read -u 2 -p 'y? ' x; on", &[("x? ", Type("ab\n")), ("y? ", Type("c\n"))]),
     ];
     for (script, steps) in cases {
         let script = format!("on() {{ echo \"$? [$x] on\"; }}; {script}");
