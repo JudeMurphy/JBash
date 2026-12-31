@@ -2908,15 +2908,14 @@ pub(crate) async fn setup_redirect(
                         | ast::IoFileRedirectKind::Append
                         | ast::IoFileRedirectKind::ReadAndWrite
                         | ast::IoFileRedirectKind::Clobber => {
-                            let (substitution_fd, substitution_file) = setup_process_substitution(
+                            // JBash: only an argument needs a number of its own. `exec` would
+                            // keep the file open under it.
+                            let (_, target_file) = setup_process_substitution(
                                 shell,
                                 params,
                                 substitution_kind,
                                 subshell_cmd,
                             )?;
-
-                            let target_file = substitution_file.clone();
-                            params.open_files.set_fd(substitution_fd, substitution_file);
 
                             let fd_num = specified_fd_num
                                 .unwrap_or_else(|| get_default_fd_for_redirect_kind(kind));

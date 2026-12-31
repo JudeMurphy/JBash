@@ -1782,6 +1782,22 @@ async fn a_command_substitution_copies_a_process_substitution() -> io::Result<()
     .await
 }
 
+/// `exec 3< <(echo $i)` in a loop ended with an error after 60 rounds: the pipe stayed open under a
+/// second number, 63, then 62 and so on. A reader behind `exec 3> >( )` never saw the end.
+#[tokio::test]
+async fn exec_keeps_a_substitution_only_under_its_number() -> io::Result<()> {
+    like_bash(&[
+        "for i in {1..100}; do exec 3< <(echo $i); read x <&3 || break; done; echo $i $x",
+        "f() { exec 3< <(echo $1); }; for i in {1..70}; do f $i; done; read x <&3; echo $x",
+        "exec 3> >(cat > o; echo end >> o); echo hi >&3; exec 3>&-
+         until grep -q end o; do sleep 0.01; done 2>/dev/null; cat o",
+        "n() { ls /dev/fd | wc -l; }; exec 3< <(:); a=$(n); for i in {1..9}; do exec 3< <(:); done
+         [ $a = $(n) ]; echo $?",
+        "exec 63<<<file 3< <(echo a); cat /dev/fd/3 /dev/fd/63; cat <(echo b) - < <(echo c)",
+    ])
+    .await
+}
+
 /// `f() { cat $1 <(echo in); }; f <(echo out)` printed only `in`, without an error: both had the
 /// number 63. So it was with a script that got one from its caller.
 #[tokio::test]
