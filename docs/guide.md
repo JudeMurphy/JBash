@@ -102,7 +102,7 @@ Git itself still runs for every other option, for errors, for settings or `GIT_`
 
 Searches with `rg` need no process either: files, folders, `--files`, input from a pipe or `<file`, inside `$(...)` and in front of the filters above. The shell takes the options that [`jutils rg`](https://github.com/JudeMurphy/JUtils/blob/main/docs/guide.md) knows and gives the same rows as ripgrep, sorted by path. It does so when the `rg` on `PATH` is Homebrew's 15.2 or 16.0, because other releases can have other rules. With `| head -N` a search of folders stops when enough has been found.
 
-ripgrep itself still runs for other options such as `-o` or `-q`, for errors, for a file over 8 MiB, for private files such as `.env` and keys, for output to a terminal, in front of loops and other programs, with `RIPGREP_CONFIG_PATH`, and after the script has changed `HOME` or `XDG_CONFIG_HOME`. `--no-fuse` always starts it.
+ripgrep itself still runs for other options such as `-o` or `-q`, for errors, for a file over 8 MiB, for private files such as `.env` and keys that the call names, for output to a terminal, in front of loops and other programs, with `RIPGREP_CONFIG_PATH`, and after the script has changed `HOME` or `XDG_CONFIG_HOME`. `--no-fuse` always starts it. A search of folders shows what ripgrep shows, also rows of a key file that is neither hidden nor ignored.
 
 When `head` leaves early, the codes in `PIPESTATUS` depend on how far each program got. For a search of folders JBash gives those that the programs end with on a Mac that has little else to do. The first `rg` has 0. A filter has 141, or 1 if it is an `rg`, when it still had to write: most of them write 16 KiB at a time, `rg` 8 KiB, and `sort` everything at once.
 
