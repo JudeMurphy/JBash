@@ -2222,10 +2222,10 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     let installed_fd_num = (4..64)
                         .rev()
                         .chain(64..)
-                        .find(|fd| {
-                            !params.open_files.contains_fd(*fd)
-                                && !context.shell.persistent_open_files().contains_fd(*fd)
-                                && !openfiles::is_inherited(*fd)
+                        .find(|fd| match params.fd_entry(&context.shell, *fd) {
+                            openfiles::OpenFileEntry::Open(_) => false,
+                            openfiles::OpenFileEntry::NotPresent => true,
+                            openfiles::OpenFileEntry::NotSpecified => !openfiles::is_inherited(*fd),
                         })
                         .ok_or(error::ErrorKind::InvalidRedirection)?;
 

@@ -1888,6 +1888,8 @@ async fn a_substitution_leaves_the_others_alone() -> io::Result<()> {
         "g() { cat \"$@\"; }; f() { g \"$@\" <(echo c); }; f <(echo a) <(echo b)",
         "f() { [ $1 = 5 ] && cat $2 $3 $4 $5 <(echo z) || f $(($1+1)) \"${@:2}\" <(echo $1); }; f 1",
         "exec 63<<<file; cat <(echo a) /dev/fd/63; exec 62<<<two 61<&-; cat <(echo a) /dev/fd/63 /dev/fd/62",
+        // A number that was closed is free.
+        "exec 63<&-; cat <(echo a) 62<<<file; \"$BASH\" -c 'exec 63<&-; cat <(echo b) 62<<<file' 63<<<two",
         "echo 'cat $1 <(echo in)' > s; . ./s <(echo out)",
     ]
     .map(String::from)
