@@ -41,6 +41,23 @@ async fn builtins_read_from_process_substitutions() -> io::Result<()> {
     Ok(())
 }
 
+/// `export` asks for the user's shell in a thread of its own. When `cat` started at that moment,
+/// macOS killed it and its output was missing, in about one of 40 runs.
+#[tokio::test]
+async fn a_program_starts_while_a_thread_first_asks_for_the_user() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let runs = (0..400).map(|n| {
+        let mut ours = jbash(tmp.path());
+        let code = format!("cat <(export) {}", "$no ".repeat(n % 20));
+        async move { finish(ours.args(["-c", &code]).spawn()?, 20).await }
+    });
+    let runs = futures::stream::iter(runs).buffer_unordered(8);
+    let ended: Vec<_> = runs.try_collect().await?;
+    let wrong = ended.iter().filter(|ended| !ended.status.success());
+    assert_eq!(wrong.count(), 0, "of {} runs", ended.len());
+    Ok(())
+}
+
 #[tokio::test]
 async fn background_jobs_report_their_status() -> io::Result<()> {
     like_bash(&[

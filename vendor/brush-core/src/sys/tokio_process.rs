@@ -90,6 +90,8 @@ fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
     command.kill_on_drop(kill_on_drop);
     let io = super::tasks::enter_io()?;
     let child = if forks {
+        #[cfg(target_os = "macos")]
+        super::unix::fork::finish_notifications();
         let _alone = pipes::alone();
         command.spawn()?
     } else {

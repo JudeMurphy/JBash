@@ -12,7 +12,7 @@ use std::{
         unix::{net::UnixStream, process::ExitStatusExt as _},
     },
     process::Output,
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, Once, OnceLock, PoisonError},
 };
 
 use nix::{
@@ -66,6 +66,21 @@ fn kind(fd: RawFd) -> Option<libc::mode_t> {
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
     // SAFETY: as above.
     (unsafe { libc::fstat(fd, &raw mut stat) } == 0).then_some(stat.st_mode & libc::S_IFMT)
+}
+
+/// Finishes what macOS prepares once for notifications, as when a program first asks for a user.
+/// While another thread is in the middle of that, the system kills each new process of a `fork`.
+pub(crate) fn finish_notifications() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: this only looks for a name.
+        let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"notify_is_valid_token".as_ptr()) };
+        if !found.is_null() {
+            // SAFETY: notify.h declares it like this.
+            let is_valid: extern "C" fn(i32) -> bool = unsafe { std::mem::transmute(found) };
+            is_valid(0);
+        }
+    });
 }
 
 /// Returns whether [`start`] may be used now.
