@@ -37,7 +37,7 @@ pub fn eval_expr(
             extendedtests::apply_unary_predicate_to_str(op, operand, shell, params)
         }
         brush_parser::ast::TestExpr::BinaryTest(op, left, right) => {
-            extendedtests::apply_binary_predicate_to_strs(op, left.as_str(), right.as_str(), shell)
+            extendedtests::apply_binary_predicate_to_strs(op, left, right, shell, params)
         }
     }
 }

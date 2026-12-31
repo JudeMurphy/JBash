@@ -1278,6 +1278,10 @@ async fn wait_for_pipeline_processes_and_update_status(
     }
 
     for child in process_spawn_results {
+        // JBash: `wait` and a group in braces pass on what they waited for. Only the command that
+        // started the program says how it ended.
+        #[cfg(target_os = "macos")]
+        let started = matches!(child, ExecutionSpawnResult::StartedProcess(_));
         let wait_result = match child {
             ExecutionSpawnResult::Completed(result) => ExecutionWaitResult::Completed(result),
             child if !stopped_children.is_empty() => child.poll().await?,
@@ -1294,7 +1298,8 @@ async fn wait_for_pipeline_processes_and_update_status(
             ExecutionWaitResult::Completed(current_result) => {
                 result = current_result;
                 #[cfg(target_os = "macos")]
-                if matches!(result.exit_code, ExecutionExitCode::Signaled(sig) if i32::from(sig) == libc::SIGTERM)
+                if started
+                    && matches!(result.exit_code, ExecutionExitCode::Signaled(sig) if i32::from(sig) == libc::SIGTERM)
                     && pipeline.seq.len() == 1
                     && !shell.options().interactive
                 {
@@ -2147,12 +2152,23 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                     }
                 }
                 CommandPrefixOrSuffixItem::ProcessSubstitution(kind, subshell_command) => {
-                    let (installed_fd_num, substitution_file) = setup_process_substitution(
+                    let substitution_file = setup_process_substitution(
                         &context.shell,
                         &params,
                         kind,
                         subshell_command,
                     )?;
+                    // JBash: as in Bash the highest free number below 64, or one above. The program
+                    // gets the files of the shell and those of its caller, too.
+                    let installed_fd_num = (4..64)
+                        .rev()
+                        .chain(64..)
+                        .find(|fd| {
+                            !params.open_files.contains_fd(*fd)
+                                && !context.shell.persistent_open_files().contains_fd(*fd)
+                                && !openfiles::is_inherited(*fd)
+                        })
+                        .ok_or(error::ErrorKind::InvalidRedirection)?;
 
                     params
                         .open_files
@@ -2910,7 +2926,7 @@ pub(crate) async fn setup_redirect(
                         | ast::IoFileRedirectKind::Clobber => {
                             // JBash: only an argument needs a number of its own. `exec` would
                             // keep the file open under it.
-                            let (_, target_file) = setup_process_substitution(
+                            let target_file = setup_process_substitution(
                                 shell,
                                 params,
                                 substitution_kind,
@@ -3017,7 +3033,7 @@ fn setup_process_substitution(
     params: &ExecutionParameters,
     kind: &ast::ProcessSubstitutionKind,
     subshell_cmd: &ast::SubshellCommand,
-) -> Result<(ShellFd, OpenFile), error::Error> {
+) -> Result<OpenFile, error::Error> {
     // TODO(execute): Don't execute synchronously!
     // Execute in a subshell.
     let mut subshell = shell.clone();
@@ -3077,21 +3093,7 @@ fn setup_process_substitution(
         });
     }
 
-    // Starting at 63 (a.k.a. 64-1)--and decrementing--look for an
-    // available fd.
-    let mut candidate_fd_num = 63;
-    // JBash: the program gets the files of the shell and those of its caller, too.
-    while params.open_files.contains_fd(candidate_fd_num)
-        || shell.persistent_open_files().contains_fd(candidate_fd_num)
-        || openfiles::is_inherited(candidate_fd_num)
-    {
-        candidate_fd_num -= 1;
-        if candidate_fd_num == 0 {
-            return error::unimp("no available file descriptors");
-        }
-    }
-
-    Ok((candidate_fd_num, target_file))
+    Ok(target_file)
 }
 
 fn setup_open_file_with_contents(contents: &str) -> Result<OpenFile, error::Error> {

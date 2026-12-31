@@ -1791,9 +1791,63 @@ async fn exec_keeps_a_substitution_only_under_its_number() -> io::Result<()> {
         "f() { exec 3< <(echo $1); }; for i in {1..70}; do f $i; done; read x <&3; echo $x",
         "exec 3> >(cat > o; echo end >> o); echo hi >&3; exec 3>&-
          until grep -q end o; do sleep 0.01; done 2>/dev/null; cat o",
-        "n() { ls /dev/fd | wc -l; }; exec 3< <(:); a=$(n); for i in {1..9}; do exec 3< <(:); done
-         [ $a = $(n) ]; echo $?",
+        "exec 3< <(:); a=$(/bin/ls /dev/fd); for i in {1..9}; do exec 3< <(:); done
+         [ \"$a\" = \"$(/bin/ls /dev/fd)\" ]; echo $?",
         "exec 63<<<file 3< <(echo a); cat /dev/fd/3 /dev/fd/63; cat <(echo b) - < <(echo c)",
+    ])
+    .await
+}
+
+/// `kill $k; wait $k 2>/dev/null` said "Terminated: 15" on stderr: the message came again from each
+/// command that passed on the end of the program, and there without its redirection.
+#[tokio::test]
+async fn only_the_command_that_starts_a_program_says_how_it_ended() -> io::Result<()> {
+    like_bash(&[
+        "exec 2>&1; sleep 9 & k=$!; kill $k; wait $k 2>/dev/null; echo $?",
+        "exec 2>&1; { sleep 9; } & k=$!; { kill $k && wait $k; } 2>/dev/null; echo $?",
+        "exec 2>&1; f() { sleep 9 & kill $!; wait $! 2>/dev/null; }; f; echo $?; f || echo $?",
+        "exec 2>&1; { \"$BASH\" -c 'kill $$'; } 2>/dev/null; echo $?",
+        "{ sh -c 'kill $$'; } 2>&1 | grep -c Terminated",
+    ])
+    .await
+}
+
+/// With 61 of them open the shell stopped with an error. Bash takes a number above 63 then.
+#[tokio::test]
+async fn more_substitutions_than_numbers_below_64() -> io::Result<()> {
+    like_bash(&[
+        "f() { if [ $1 -lt 70 ]; then f $(($1+1)) <(echo $1); else echo deep; fi; }; f 0",
+        "c=cat; for i in {1..70}; do c=\"$c <(echo $i)\"; done; eval \"$c 9< /dev/null\"",
+    ])
+    .await
+}
+
+/// `f() { [ -p /dev/stdin ] && cat; }; echo a | f` printed nothing, and `[ -e "$1" ]` was false for
+/// `f <(echo a)`: the tests asked for the files of the process instead of those of the shell.
+#[tokio::test]
+async fn file_tests_see_the_files_of_the_shell() -> io::Result<()> {
+    like_bash(&[
+        "f() { [ -p /dev/stdin ] && cat; }; echo a | f; echo b | (test -p /dev/fd/0 && cat)",
+        "f() { if [ ! -e $1 ]; then echo missing; return 1; fi; cat $1; }; f <(echo a); echo $?",
+        "echo data > file; mkdir dir; exec 9>&1
+         ops() {
+           for o in e f d p c r w L O; do [ -$o $1 ] && printf $o; done
+           [[ -e $1 && ! -p $1 ]]; echo $?
+         }
+         t() { for f in stdin stdout fd/0 fd/1 fd/5 fd/7; do ops /dev/$f >&9; done; }
+         t < file; t > out; t < dir; t 5< file 7>> out; t <&-; echo | t; t < /dev/null 5< <(:)",
+        ": > old; echo > new; touch -t 202001010000 old
+         f() {
+           [ /dev/fd/5 -nt no ]; echo $?; [ no -ot /dev/fd/5 ]; echo $?; [ /dev/fd/6 -nt no ]; echo $?
+           [[ /dev/fd/5 -ot new ]]; echo $?; [ /dev/fd/5 -ef /dev/fd/7 ]; echo $?
+           [ -e /dev/fd/+1 ]; echo $?; [ -e /dev/fd/x ]; echo $?; chmod 0 old; [ old -ef old ]; echo $?
+         }
+         f 5< old 7< new",
+        ": > f; touch -a -t 203001010000 f; [ -N f ]; echo $?
+         touch -m -t 203101010000 f; [[ -N f ]]; echo $?; [ -N no ]; echo $?",
+        "echo a > f; \"$BASH\" -c '[ -f /dev/fd/5 ] && cat /dev/fd/5' 5< f",
+        // The shell read this folder itself and showed its own files.
+        "ln -s /dev/fd d; [ \"$(ls d/)\" = \"$(/bin/ls d/)\" ]; echo $?",
     ])
     .await
 }

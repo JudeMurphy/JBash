@@ -350,6 +350,32 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
+    /// Gets the path that a file test asks about. JBash: `/dev/stdin` and `/dev/fd/3` are the files
+    /// of the shell, and those have other numbers in this process.
+    ///
+    /// # Arguments
+    ///
+    /// * `path` - The operand of the test.
+    /// * `params` - Execution parameters.
+    pub(crate) fn tested_path(&self, path: &str, params: &ExecutionParameters) -> PathBuf {
+        let path = self.absolute_path(path);
+        #[cfg(target_os = "macos")]
+        if let Some(fd_num) = shell_fd_path_to_fd(&path) {
+            use std::os::fd::AsRawFd as _;
+
+            // The table keeps the file open. Nothing has the empty name.
+            return match params.try_fd(self, fd_num) {
+                Some(file) => file.try_borrow_as_fd().map_or_else(
+                    |_| PathBuf::new(),
+                    |fd| format!("/dev/fd/{}", fd.as_raw_fd()).into(),
+                ),
+                None if openfiles::is_inherited(fd_num) => path,
+                None => PathBuf::new(),
+            };
+        }
+        path
+    }
+
     /// Opens the given file, using the context of this shell and the provided execution parameters.
     ///
     /// # Arguments
@@ -435,9 +461,10 @@ fn shell_fd_path_to_fd(path: &Path) -> Option<ShellFd> {
 
     if let Some(parent) = path.parent()
         && parent == Path::new("/dev/fd")
-        && let Some(filename) = path.file_name()
+        && let Some(filename) = path.file_name()?.to_str()
+        && filename.bytes().all(|byte| byte.is_ascii_digit())
     {
-        filename.to_string_lossy().parse::<ShellFd>().ok()
+        filename.parse::<ShellFd>().ok()
     } else {
         None
     }
