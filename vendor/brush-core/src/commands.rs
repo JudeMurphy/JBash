@@ -821,7 +821,12 @@ pub(crate) fn execute_external_command(
         request.argv0 = "jutils".to_owned();
         request.args.insert(0, "grep".to_owned());
     } else if !child_stdout_is_terminal
-        && let Some(jutils) = crate::fuse::git_state(context.shell, executable_path, &request.args)
+        && let Some(jutils) = crate::fuse::git_state(
+            context.shell,
+            executable_path,
+            &request.args,
+            context.params.piped,
+        )
     {
         request.program = jutils;
         request.argv0 = "jutils".to_owned();

@@ -2318,17 +2318,18 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
         "cd repo/below; git diff --stat; git diff -- ../text | grep -c '^+'; cat ../text",
         "cd repo; export COLUMNS=30; git diff --stat HEAD~1; unset COLUMNS; git diff --stat HEAD~1",
         "cd repo; { git status -s; git diff; } > new; cat new; rm new",
+        // Longer than a pipe takes at once.
+        "cd repo; cp text ../keep; seq 20000 > text; git diff | head -n 5; cp ../keep text",
     ];
     let answered = [
         "cd repo; git status -s > ../out; git diff --stat >> ../out; cat ../out",
         "cd repo; GIT_OPTIONAL_LOCKS=0 git status --short",
         "cd repo; git diff --exit-code HEAD~1 -- text > ../out; echo $?; cat ../out",
+        "cd repo; git diff | awk 'NR > 2'; git diff | sed 's/line/row/'",
         "cd repo; git grep -n line; echo $?; git --no-optional-locks grep -c other -- '*xt'",
-        "x=$(git -C repo grep -l line); echo \"$x\"; cd repo; git grep -n e | head -1",
+        "x=$(git -C repo grep -l line); echo \"$x\"; cd repo; git grep -n line",
+        "cd repo; git grep -n e | head -1",
     ];
-    // The shell has tried it already, so the JUtils next to it is not asked again.
-    let once =
-        ["cd repo; git status --short nothere below; echo $?; git diff -- ':(top)text' | cat"];
     let left = [
         "cd repo; exec git diff --stat",
         "cd repo; git grep -n line HEAD; git grep -w line; git grep '('; echo $?",
@@ -2338,10 +2339,49 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
         "cd repo; PATH=/none /usr/bin/git status --short; echo $?",
         "cd /; git status --short; echo $?",
     ];
+    // The shell has tried it already, so the JUtils next to it is not asked again.
+    let mut once = vec![
+        "cd repo; git status --short nothere below; echo $?; git diff -- ':(top)text' | cat".into(),
+    ];
+    // That one writes everything at once, and only the code of Git shows that its reader left.
+    let readers = [
+        "head -n 1",
+        "head -c 5",
+        "cat | head -n 1",
+        "cut -c1-9 | head -n 1",
+        "tail -n +2 | head -n 1",
+        "grep -m1 1",
+        "grep -q 1",
+        "grep -l 1",
+        "sed 2q",
+        "awk 'NR == 1 { exit }'",
+    ];
+    for reader in readers {
+        for git in ["git diff", "git grep -n 1"] {
+            once.push(format!(
+                "cd repo; {git} | {reader}; echo \"${{PIPESTATUS[*]}}\"
+                set -eo pipefail; {git} | {reader} > ../out; echo went on"
+            ));
+        }
+    }
+    let lines: String = (1..20_000).map(|n| format!("{n}\n")).collect();
+    fs::write(home.join("repo/text"), lines)?;
+    // The shell takes this JUtils, but it does not run.
+    let broken = home.join("broken");
+    fs::create_dir(&broken)?;
+    fs::hard_link(&program, broken.join("jbash"))?;
+    fs::write(broken.join("jutils"), &fs::read(&jutils)?[..4096])?;
+    fs::set_permissions(broken.join("jutils"), fs::Permissions::from_mode(0o755))?;
+    for code in &once {
+        let mut cmd = shell(&broken.join("jbash"), home);
+        let actual = run(cmd.args(["-c", code]), "").await?;
+        let mut cmd = shell(Path::new("/bin/bash"), home);
+        assert_eq!(actual, run(cmd.args(["-c", code]), "").await?, "{code}");
+    }
+    fs::write(home.join("repo/text"), "line 1\nother\n")?;
     let all = [
         (&inside[..], "git|jutils"),
         (&answered, "git"),
-        (&once, "jutils"),
         (&left, ""),
     ];
     for (code, names) in all

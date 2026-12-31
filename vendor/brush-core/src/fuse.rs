@@ -708,6 +708,18 @@ fn read_all<'a>(
                 if input.is_some() {
                     return None;
                 }
+                if !single {
+                    let long = by_file(args);
+                    let mut readers = stages[1..].iter().take_while(|stage| !waits(stage));
+                    if long && !shell.statuses_unread() && readers.any(|stage| leaves(stage)) {
+                        return None;
+                    }
+                    // Nothing is read for a filter that is not known here, or for one that can end
+                    // before all changes are written.
+                    let text = vec![b'\n'; if long { 5000 } else { 1 }];
+                    let c = |index: usize| shell_c || scoped[index];
+                    pass(stages, 1, false, at_once, c, text, &mut [0; 8])?;
+                }
                 let name = commands[0].0.word_or_name.as_ref()?.value.as_str();
                 let (status, bytes) = git(shell, name, args, target())?;
                 (status, bytes, false)
@@ -990,7 +1002,7 @@ fn pass(
                     left(&stages[1..index], &sizes, end, &mut statuses[1..])?
                 };
                 folders = false;
-            } else if bytes.len() >= SHORT {
+            } else if bytes.len() >= SHORT && !(at_once && stages[0][0] == "git") {
                 return None;
             }
             bytes.truncate(end);
@@ -1289,6 +1301,27 @@ fn git(
 /// that out again.
 static FOR_GIT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Whether Git writes what it finds about one file after the other. Its code then shows whether its
+/// reader left before the last one.
+fn by_file(args: &[&str]) -> bool {
+    let whole = ["--stat", "--name-only", "--name-status", "--check"];
+    args.contains(&"grep")
+        || args.contains(&"diff") && !args.iter().any(|arg| whole.contains(arg))
+}
+
+/// Whether this filter can leave while there is more to read.
+fn leaves(stage: &[&str]) -> bool {
+    let first = |word: &str| match word.strip_prefix("--") {
+        Some(long) => ["files-with", "max-count", "quiet"]
+            .iter()
+            .any(|start| long.starts_with(start)),
+        None => word.starts_with('-') && word.contains(['l', 'L', 'm', 'q']),
+    };
+    head(stage).is_some()
+        || ends_early(stage, b"\n")
+        || matches!(stage[0], "grep" | "rg") && stage[1..].iter().any(|word| first(word))
+}
+
 /// Takes a redirection that a read can follow. Only a search has error messages here, and it is
 /// the first command. Another file that cannot be opened goes to the program.
 fn file<'a>(
@@ -1419,12 +1452,16 @@ pub(crate) fn git_state(
     shell: &Shell<impl ShellExtensions>,
     program: &Path,
     args: &[String],
+    piped: bool,
 ) -> Option<std::path::PathBuf> {
     let left = FOR_GIT.lock().is_ok_and(|mut left| std::mem::take(&mut *left) == args);
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
     if left
         || program.file_name().is_none_or(|name| name != "git")
         || !shell.options().fuse_pipelines
-        || !jutils_reads::git_state(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        || !jutils_reads::git_state(&args)
+        // JUtils writes everything at once.
+        || piped && by_file(&args) && !shell.statuses_unread()
         || !shell
             .env()
             .get("PATH")

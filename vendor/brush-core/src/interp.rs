@@ -38,6 +38,9 @@ pub struct ExecutionParameters {
     open_files: openfiles::OpenFiles,
     #[cfg(target_os = "macos")]
     pub(crate) grep_from_stdin: bool,
+    /// Whether another command of a pipeline reads what this one writes.
+    #[cfg(target_os = "macos")]
+    pub(crate) piped: bool,
     #[cfg(target_os = "macos")]
     pub(crate) coprocess: bool,
     /// Policy for how to manage spawned external processes.
@@ -1237,8 +1240,9 @@ async fn spawn_pipeline_processes(
         // Set up parameters appropriate for this command.
         let mut cmd_params = params.clone();
         #[cfg(target_os = "macos")]
-        if current_pipeline_index > 0 {
-            cmd_params.grep_from_stdin = false;
+        {
+            cmd_params.grep_from_stdin &= current_pipeline_index == 0;
+            cmd_params.piped |= current_pipeline_index + 1 < pipeline_len;
         }
 
         // Install pipes.
