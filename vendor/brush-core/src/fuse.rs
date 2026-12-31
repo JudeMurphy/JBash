@@ -1,7 +1,7 @@
 //! Automatic macOS reads and pipelines. Prepare every result before writing or delegating.
 use crate::{
-    ExecutionParameters, Shell, ShellExtensions, expansion, harmless, interp, literal,
-    openfiles::OpenFile,
+    ExecutionParameters, Shell, ShellExtensions, env::EnvironmentScope, expansion, harmless, interp,
+    literal, openfiles::OpenFile,
 };
 use brush_parser::ast::{
     Command, CommandPrefixOrSuffixItem as Item, IoFileRedirectKind as Kind,
@@ -243,7 +243,9 @@ pub(crate) async fn run(
     if let Some((name, arg)) = results.completed {
         // Only a bare command name belongs in the PATH cache.
         if name == commands[0].1 {
-            let _ = shell.resolve_external_command(name);
+            // In a scope of its own, as a command. The one around it can be that of an `eval`.
+            let mut scoped = shell.enter_scope(EnvironmentScope::Command);
+            let _ = scoped.resolve_external_command(name);
         }
         shell.update_last_arg_variable(Some(arg));
     }

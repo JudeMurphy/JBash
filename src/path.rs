@@ -54,21 +54,36 @@ impl Builtin<DefaultShellExtensions> for Dot {
     }
 }
 
-/// `hash -r NAME ...` looks for the names again. The general builtin only forgets all.
+/// `hash NAME ...` looks for the names again, and `hash -r NAME ...` forgets all others. The
+/// general builtin only forgets all, finds no functions and builtins, and works after `set +h`.
 pub fn hash_again(
     ctx: &mut ExecutionContext<'_, DefaultShellExtensions>,
     args: &[CommandArg],
 ) -> Option<Result<u8, Error>> {
-    let mut words = args.iter().skip(1).map(ToString::to_string);
-    let names = words.next().filter(|flag| flag == "-r").map(|_| words)?;
-    let names: Vec<_> = names.collect();
+    if !ctx.shell.options().remember_command_locations {
+        let written = writeln!(ctx.stderr(), "hash: hashing disabled");
+        return Some(written.map(|()| 1).map_err(Into::into));
+    }
+    let mut names: Vec<_> = args.iter().skip(1).map(ToString::to_string).collect();
+    let forgets = names.first().is_some_and(|flag| flag == "-r");
+    if forgets {
+        names.remove(0);
+    }
     if names.is_empty() || names.iter().any(|name| name.starts_with('-')) {
         return None;
     }
-    ctx.shell.program_location_cache_mut().reset();
+    if forgets {
+        ctx.shell.program_location_cache_mut().reset();
+    }
     let mut status = 0;
     for name in names.iter().filter(|name| !name.contains('/')) {
-        let found = ctx.shell.find_first_executable_in_path_using_cache(name);
+        let shell = &mut *ctx.shell;
+        let builtin = shell.builtins().get(name).is_some_and(|b| b.is_enabled());
+        if builtin || shell.funcs().get(name).is_some() {
+            continue;
+        }
+        shell.program_location_cache_mut().unset(name);
+        let found = shell.find_first_executable_in_path_using_cache(name);
         if found.is_none() {
             if let Err(err) = writeln!(ctx.stderr(), "hash: {name}: not found") {
                 return Some(Err(err.into()));

@@ -202,6 +202,19 @@ impl ShellEnvironment {
         None
     }
 
+    /// JBash: returns whether the present command has this variable for itself, as in
+    /// `NAME=value command`.
+    pub(crate) fn is_for_command(&self, name: &str) -> bool {
+        matches!(self.scopes.last(), Some((EnvironmentScope::Command, map)) if map.get(name).is_some())
+    }
+
+    /// JBash: returns the variable that counts without those that the present command has for itself.
+    pub(crate) fn get_around_command(&self, name: &str) -> Option<&ShellVariable> {
+        let own = matches!(self.scopes.last(), Some((EnvironmentScope::Command, _)));
+        let mut scopes = self.scopes.iter().rev().skip(usize::from(own));
+        scopes.find_map(|(_, map)| map.get(name))
+    }
+
     /// Tries to retrieve a mutable reference to the variable with the given name
     /// in the environment.
     ///

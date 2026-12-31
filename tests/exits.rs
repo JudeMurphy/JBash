@@ -47,13 +47,15 @@ async fn a_program_comes_from_the_present_path() -> io::Result<()> {
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 
-/// Behind `.` in PATH the shell kept the program of the folder it had been in before.
-#[tokio::test]
-async fn a_program_is_looked_up_again_after_cd() -> io::Result<()> {
-    let make = "export root=$PWD; for d in a b sub/bin; do mkdir -p $d; \
+/// Three folders with a program `foo` of their own, one of them with a `cat`, too.
+const FOLDERS: &str = "export root=$PWD; for d in a b sub/bin; do mkdir -p $d; \
         printf '#!/bin/sh\necho %s \"${0#$root/}\"\n' $d > $d/foo; chmod +x $d/foo; done; \
         printf '#!/bin/sh\necho own cat\n' > b/cat; chmod +x b/cat; echo text | tee t > b/t; \
         s=/usr/bin:/bin; PATH=";
+
+/// Behind `.` in PATH the shell kept the program of the folder it had been in before.
+#[tokio::test]
+async fn a_program_is_looked_up_again_after_cd() -> io::Result<()> {
     let codes = [
         ".:$PWD/b:$s; foo; cd a; foo; cd ..; foo; x=$(hash -t foo; type foo); echo ${x//$root/}",
         ":$PWD/b:$s; foo; cd a; foo | cat; x=$(foo); echo $x",
@@ -73,6 +75,99 @@ async fn a_program_is_looked_up_again_after_cd() -> io::Result<()> {
         "$PWD/a:$PWD/b:$s; foo; set +h; rm a/foo; foo; set -h; foo 2>/dev/null; echo $?",
         "$PWD/a:$PWD/b:$s; foo; rm a/foo; hash -r foo; echo $?; foo; hash -t foo | wc -l",
         "$PWD/a:$s; hash -r foo no/slash nowhere cat 2>/dev/null; echo $?; hash -t foo cat | wc -l",
+    ]
+    .map(|code| format!("{FOLDERS}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// `hash` did not find functions and builtins, which Bash passes over.
+#[tokio::test]
+async fn hash_passes_over_functions_and_builtins() -> io::Result<()> {
+    like_bash(&[
+        "f() { :; }; hash -r f; echo $?; hash f; echo $?; hash -r declare; echo $?; hash declare; echo $?",
+        "f() { :; }; hash -r f nowhere cat declare 2>/dev/null; echo $?; hash -t cat; hash nowhere; echo $?",
+        "hash f/g; echo $?; alias a=b; hash a; echo $?; hash if; echo $?; enable -n echo; hash echo; hash -t echo",
+    ])
+    .await
+}
+
+/// After `cd` the shell still said `./foo` where there is none, or the place behind `.`.
+#[tokio::test]
+async fn the_shell_names_the_program_that_it_would_run() -> io::Result<()> {
+    let codes = [
+        ".:$s; cd a; foo; cd ..; hash -t foo; echo $?; command -v foo; echo $?; type -p foo; echo $?; \
+            type foo; echo $?; command -V foo; echo $?; foo; echo $?",
+        ".:$PWD/b:$s; foo; cd a; hash -t foo; command -v foo; type -p foo; type -P foo; type foo; foo; \
+            cd ../sub; x=$(hash -t foo; type foo); echo ${x//$root/}",
+        ".:$PWD/b:$s; cd a; foo; cd ..; hash -t foo; echo $?; x=$(command -v foo; type foo); \
+            echo ${x//$root/}; foo; hash -d foo; cd a; hash -t foo; echo $?",
+        "a:$s; foo; hash -t foo; cd b; hash -t foo; type -p foo; foo; echo $?",
+        "../b:$s; cd a; foo; hash -t foo; cd ../b; foo; hash -t foo; rm foo; foo; echo $?",
+        "$s; hash -p foo foo; foo; echo $?; hash -t foo; cd a; foo; hash -t foo; cd ../b; mv foo ls; \
+            hash -p ls ls; ls; cd ..; ls > /dev/null; echo $?; hash -t ls",
+    ]
+    .map(|code| format!("{FOLDERS}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// With `.` in PATH a file in the present folder ran instead of the program that the script had
+/// named with `hash -p`, whoever had put it there.
+#[tokio::test]
+async fn a_place_from_hash_p_wins_over_a_planted_file() -> io::Result<()> {
+    let make = "printf '#!/bin/sh\necho planted\n' > cat; chmod +x cat; mkdir a; echo text > t; \
+        s=/usr/bin:/bin; PATH=";
+    let runs = "cat t; cat t | cat; x=$(cat t); echo $x; (cat t); cat t & wait; command cat t; \
+        f() { cat t; }; f; eval 'cat t'; type cat; type -p cat; command -v cat; hash -t cat; \
+        cd a; cat ../t; cd ..; exec cat t";
+    let paths = [
+        ".:$s",
+        ":$s",
+        ":/bin",
+        "/usr/bin:.:/bin",
+        "./.:$s",
+        "/bin::",
+        "a/..:$s",
+        "$s",
+    ];
+    let mut codes = paths
+        .map(|path| format!("{make}{path}; hash -p /bin/cat cat; {runs}"))
+        .to_vec();
+    codes.extend([
+        // Only what the search itself has found stands behind the folder.
+        format!("{make}.:$s; cd a; cat ../t; cd ..; {runs}"),
+        format!("{make}.:$s; cd a; cat ../t; cd ..; hash -p /bin/cat cat; {runs}"),
+        format!("{make}.:$s; cd a; hash cat; hash -r cat; cd ..; {runs}"),
+        format!("{make}$s; hash -p /bin/cat cat; PATH=.:$s; {runs}"),
+        format!("{make}$PWD/a:.:$s; hash -p $PWD/a/none cat; cat t 2>/dev/null; echo $?"),
+    ]);
+    like_bash(&codes.iter().map(String::as_str).collect::<Vec<_>>()).await
+}
+
+/// After one command with a PATH of its own the shell had forgotten what `hash -p` had said.
+#[tokio::test]
+async fn a_path_for_one_command_changes_no_places() -> io::Result<()> {
+    let make = "root=$PWD; for d in a b safe; do mkdir $d; for n in cat foo; do \
+        printf '#!/bin/sh\necho %s\n' $d > $d/$n; chmod +x $d/$n; done; done; echo text > t; \
+        g() { cat t; }; say() { x=$(type cat; hash -t foo); echo ${x//$root/}; }; exec 2>/dev/null; \
+        s=/usr/bin:/bin; PATH=$PWD/b:$s; hash -p $PWD/safe/cat cat; ";
+    let codes = [
+        "PATH=$s cat t; cat t; say",
+        "PATH=$s command cat t; cat t; say",
+        "PATH=$s env cat t; cat t; say",
+        "PATH=$PWD/a:$s cat t; PATH=$PATH cat t; cat t; say",
+        "x=$(PATH=$s cat t); echo $x; (PATH=$s cat t); PATH=$s cat t | cat; cat t; say",
+        "foo; PATH=$PWD/a:$s foo; foo; say",
+        "PATH=$PWD/a:$s foo; say; foo",
+        "PATH=$PWD/a:$s hash foo; say; foo; cat t",
+        "PATH=$s type cat | wc -l; PATH=$s hash -t cat | wc -l; PATH=$s hash -d cat; cat t; say",
+        "shopt -s execfail; PATH=$s exec ./none; cat t; say",
+        // It counts for all that these run, and then Bash forgets the places.
+        "PATH=$s g; cat t; say",
+        "PATH=$s eval 'cat t; g'; cat t; say",
+        "echo 'cat t; foo' > x; PATH=$PWD/a:$s . ./x; cat t; say",
+        "f() { local PATH=$s; cat t; }; f; cat t; say",
+        "PATH=$s; cat t; say",
+        "set +h; cat t; say; hash -p $PWD/a/cat cat; echo $?; hash cat; echo $?; set -h; cat t; say",
     ]
     .map(|code| format!("{make}{code}"));
     like_bash(&codes.each_ref().map(String::as_str)).await

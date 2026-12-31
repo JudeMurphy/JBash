@@ -557,23 +557,21 @@ impl<SE: extensions::ShellExtensions> ShellState for Shell<SE> {
         &mut self.last_pipeline_statuses
     }
 
-    /// Returns the shell's program location cache. JBash: it's empty with another PATH.
+    /// Returns the shell's program location cache. JBash: it's empty with another PATH. As in Bash,
+    /// one that only the command that asks has for itself doesn't count.
     pub fn program_location_cache(&self) -> &pathcache::PathCache {
-        static NONE: std::sync::LazyLock<pathcache::PathCache> =
-            std::sync::LazyLock::new(pathcache::PathCache::default);
-        if self.program_location_cache.is_for(&self.path_var()) {
-            &self.program_location_cache
-        } else {
-            &NONE
-        }
+        self.places_for(&self.path_around_command())
     }
 
     /// Returns a mutable reference to the shell's program location cache. JBash: it's empty with
-    /// another PATH.
+    /// another PATH, see [`Self::program_location_cache`].
     pub fn program_location_cache_mut(&mut self) -> &mut pathcache::PathCache {
-        if !self.program_location_cache.is_for(&self.path_var()) {
-            let path = self.path_var().into_owned();
-            self.program_location_cache.start(path);
+        if !self
+            .program_location_cache
+            .is_for(&self.path_around_command())
+        {
+            let path = self.path_around_command().into_owned();
+            self.program_location_cache.start(path, &self.working_dir);
         }
         &mut self.program_location_cache
     }
