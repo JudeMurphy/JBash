@@ -265,7 +265,7 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
             eprintln!("jbash: {}: {error}", path.display());
             return Ok(2);
         }
-        if source(&mut shell, path).await? {
+        if source(&mut shell, path, true).await? {
             return Ok(shell.last_exit_status());
         }
     }
@@ -374,7 +374,7 @@ async fn startup(shell: &mut Shell, args: &cli::Args) -> Result<Option<u8>> {
         _ => None,
     };
     for path in files {
-        if source(shell, path).await? {
+        if source(shell, path, false).await? {
             return Ok(Some(shell.last_exit_status()));
         }
     }
@@ -384,7 +384,7 @@ async fn startup(shell: &mut Shell, args: &cli::Args) -> Result<Option<u8>> {
         .map(|p| p.into_owned())
     {
         let path = shell.basic_expand_string(&params, value).await?;
-        if source(shell, path.into()).await? {
+        if source(shell, path.into(), false).await? {
             return Ok(Some(shell.last_exit_status()));
         }
     }
@@ -397,7 +397,8 @@ async fn startup(shell: &mut Shell, args: &cli::Args) -> Result<Option<u8>> {
     Ok(None)
 }
 
-async fn source(shell: &mut Shell, path: PathBuf) -> Result<bool> {
+/// Runs a file before the command. Returns whether it has ended the shell.
+async fn source(shell: &mut Shell, path: PathBuf, required: bool) -> Result<bool> {
     let mut params = shell.default_exec_params();
     params.process_group_policy = brush_core::ProcessGroupPolicy::SameProcessGroup;
     params.at_start = true;
@@ -409,7 +410,11 @@ async fn source(shell: &mut Shell, path: PathBuf) -> Result<bool> {
             shell.on_exit().await?;
             Ok(true)
         }
-        Err(e) if matches!(e.kind(), ErrorKind::FailedSourcingFile(_, io) if io.kind() == io::ErrorKind::NotFound) => {
+        // As in Bash, the shell starts without a file that it can't read.
+        Err(ref e) if !required && let ErrorKind::FailedSourcingFile(_, cause) = e.kind() => {
+            if cause.kind() != io::ErrorKind::NotFound {
+                shell.display_error(&mut params.stderr(shell), e)?;
+            }
             Ok(false)
         }
         Err(e) => Err(e.into()),

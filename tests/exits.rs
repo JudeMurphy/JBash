@@ -1981,6 +1981,26 @@ async fn a_folder_has_nothing_to_read() -> io::Result<()> {
     .await
 }
 
+/// Where `BASH_ENV` named a file that may not be read, as in a sandbox, every command failed with 126.
+#[tokio::test]
+async fn the_shell_starts_without_a_file_that_it_cannot_read() -> io::Result<()> {
+    let names = ["./e", ".", "/dev/null/x", "./no"];
+    let runs = names.map(|name| {
+        format!(
+            "echo 'echo e' > e; chmod 0 e; export BASH_ENV={name}; \"$BASH\" -c 'echo a $?'; echo $?
+             echo 'echo b; exit 3' > s; \"$BASH\" s; echo $?; echo 'echo c' | \"$BASH\"
+             # A file that isn't there is no error.
+             \"$BASH\" -c : 2>&1 | grep -c 'denied\\|irectory'"
+        )
+    });
+    let mut codes: Vec<_> = runs.iter().map(String::as_str).collect();
+    codes.push(
+        "echo 'echo e' > .bash_profile; chmod 0 .bash_profile; echo 'echo p' > .profile
+         HOME=$PWD \"$BASH\" --login -c 'echo a'; echo $?",
+    );
+    like_bash(&codes).await
+}
+
 /// `{ false | tee log; }` left one code in `PIPESTATUS`, that of the block, so a failure in the
 /// last pipeline of a block, a loop or an `if` read as success.
 #[tokio::test]
