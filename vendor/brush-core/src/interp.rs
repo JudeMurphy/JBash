@@ -41,6 +41,9 @@ pub struct ExecutionParameters {
     /// Whether another command of a pipeline reads what this one writes.
     #[cfg(target_os = "macos")]
     pub(crate) piped: bool,
+    /// How many lines the reader takes, when this is a search and that is known.
+    #[cfg(target_os = "macos")]
+    pub(crate) lines: Option<usize>,
     #[cfg(target_os = "macos")]
     pub(crate) coprocess: bool,
     /// Policy for how to manage spawned external processes.
@@ -1238,16 +1241,19 @@ impl Execute for ast::Pipeline {
         // heap-allocated queue. Keep the shared wait and status handling.
         #[cfg(target_os = "macos")]
         let fused = if shell.options().fuse_pipelines {
-            let mut original = None;
-            let result = crate::fuse::run(self, shell, &params, &mut original).await;
+            let mut left = crate::fuse::Left::default();
+            let result = crate::fuse::run(self, shell, &params, &mut left).await;
             if result.is_none()
-                && let Some(mut file) = original
+                && let Some(mut file) = left.original
             {
                 // Finish reading the original inode, even after rename or unlink.
                 use std::io::Seek as _;
                 file.rewind()?;
                 params.to_mut().set_fd(OpenFiles::STDIN_FD, file.into());
                 params.to_mut().grep_from_stdin = true;
+            }
+            if left.lines != params.lines {
+                params.to_mut().lines = left.lines;
             }
             result
         } else {
@@ -1439,6 +1445,7 @@ async fn spawn_pipeline_processes(
         {
             cmd_params.grep_from_stdin &= current_pipeline_index == 0;
             cmd_params.piped |= current_pipeline_index + 1 < pipeline_len;
+            cmd_params.lines = params.lines.filter(|_| current_pipeline_index == 0);
         }
 
         // Install pipes.

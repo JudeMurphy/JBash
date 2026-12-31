@@ -855,7 +855,11 @@ pub(crate) fn execute_external_command(
         )
     {
         request.program = jutils;
-        request.argv0 = "jutils".to_owned();
+        // A variable would go on to the programs that it starts, its own name does not.
+        request.argv0 = match context.params.lines {
+            Some(lines) => format!("jutils:{lines}"),
+            None => "jutils".to_owned(),
+        };
         request.args.insert(0, "git".to_owned());
     }
 

@@ -2424,6 +2424,85 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
     Ok(())
 }
 
+/// The JUtils next to the shell knows how many lines `head` takes, and nobody else does.
+#[tokio::test]
+async fn a_search_of_git_ends_when_head_has_its_lines() -> io::Result<()> {
+    let Some(jutils) = std::env::var_os("JBASH_TEST_JUTILS") else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    if !repository(home).await? {
+        return Ok(());
+    }
+    for i in 0..9 {
+        fs::write(home.join(format!("repo/a{i}")), format!("foo {i}:x\nfoo\n"))?;
+    }
+    fs::write(home.join("repo/shut"), "foo\n")?;
+    let mut cmd = shell(Path::new("/usr/bin/git"), home);
+    let out = run(cmd.args(["-C", "repo", "add", "."]), "").await?;
+    assert!(out.status.success(), "{out:?}");
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    let program = bin.join("jbash");
+    fs::copy(support::jbash(env!("CARGO_BIN_EXE_jbash")), &program)?;
+    fs::copy(&jutils, bin.join("jutils"))?;
+    let right = |mode| {
+        let mode = fs::Permissions::from_mode(mode);
+        fs::set_permissions(home.join("repo/shut"), mode)
+    };
+    let bash = async |code: &str| {
+        let mut cmd = shell(Path::new("/bin/bash"), home);
+        run(cmd.args(["-c", &format!("cd repo; {code}")]), "").await
+    };
+    // Neither Git nor the last file can be opened.
+    for code in [
+        "git grep -n foo | head -3",
+        "git grep -n foo | cut -c1-9 | head -n 3",
+        "git grep foo | head -5 | sort -r",
+        "git grep -h foo -- 'a*' shut | cut -d: -f1 | cut -c2- | head",
+        "for i in 1 2; do git --no-pager grep -c foo | head -$i; done",
+    ] {
+        let expected = bash(code).await?;
+        right(0)?;
+        let rules = "(version 1)(allow default)(deny process-exec (regex #\"/bin/git$\"))";
+        let mut cmd = shell(Path::new("/usr/bin/sandbox-exec"), home);
+        cmd.args(["-p", rules]).arg(&program);
+        let actual = run(cmd.args(["-c", &format!("cd repo; {code}")]), "").await?;
+        right(0o644)?;
+        assert_eq!(actual, expected, "{code}");
+    }
+    // `head` can need more lines than it takes, or the search is another one.
+    for code in [
+        "git grep -h foo | cut -s -d: -f2 | head -4",
+        "git grep foo | grep -v 'foo$' | head -4",
+        "git grep foo | sort -r | head -3",
+        "git grep foo | tail -n +5 | head -3",
+        "git grep foo | cut -c1-9 | tail -3",
+        "{ git grep foo; } | head -3",
+        "f() { git grep foo; }; f | head -3",
+        "git grep foo $(git grep -l foo | tail -2) | head -3",
+        "git grep \"$(git grep -h foo | tail -4 | head -1)\" | head -3",
+        "git grep -l foo | head -2 >/dev/null; git grep -l foo",
+        "x=$(git grep -l foo | head -n 2); echo \"$x\"",
+        "git grep foo | head -3; echo \"${PIPESTATUS[*]}\"",
+    ] {
+        let mut cmd = shell(&program, home);
+        let actual = run(cmd.args(["-c", &format!("cd repo; {code}")]), "").await?;
+        assert_eq!(actual, bash(code).await?, "{code}");
+    }
+    // Another program that is called `git`, which JUtils starts.
+    let other = home.join("other/git");
+    fs::write(&other, "#!/bin/bash\necho \"$0 $*\"\n/usr/bin/env\n/bin/ps -o args= -p $$\n")?;
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o755))?;
+    let code = "PATH=$HOME/other:$PATH; git grep foo | head -4711";
+    let mut cmd = shell(&program, home);
+    let out = String::from_utf8(run(cmd.args(["-c", code]), "").await?.stdout).unwrap();
+    assert!(out.contains("other/git grep foo\n") && out.contains("PATH="), "{out}");
+    assert!(!out.contains("4711"), "{out}");
+    Ok(())
+}
+
 /// A ripgrep that only says that it was started. The shell sees its release in the path.
 fn stand_in(home: &Path, release: &str) -> io::Result<()> {
     let bin = home.join("Cellar/ripgrep").join(release).join("bin");

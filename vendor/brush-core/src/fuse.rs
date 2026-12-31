@@ -102,6 +102,15 @@ enum Input {
     File(fs::File),
 }
 
+/// What the programs can use when this process has no answer.
+#[derive(Default)]
+pub(crate) struct Left {
+    /// The input of a `cat` whose filter has to read it again.
+    pub(crate) original: Option<fs::File>,
+    /// So many lines of a search are enough for its reader.
+    pub(crate) lines: Option<usize>,
+}
+
 struct Results<'a> {
     bytes: Vec<u8>,
     statuses: [u8; 8],
@@ -120,7 +129,7 @@ pub(crate) async fn run(
     pipeline: &Pipeline,
     shell: &mut Shell<impl ShellExtensions>,
     params: &ExecutionParameters,
-    original: &mut Option<fs::File>,
+    left: &mut Left,
 ) -> Option<[u8; 8]> {
     if !allowed(pipeline, shell) {
         return None;
@@ -219,7 +228,7 @@ pub(crate) async fn run(
             files.output.is_empty(),
             output.flatten(),
             files.errors,
-            original,
+            left,
         )
     })?;
     // A path that is missing now could be the file that the shell makes for the output.
@@ -552,7 +561,7 @@ fn read_all<'a>(
     in_place: bool,
     output: Option<(u64, u64)>,
     messages: Errors,
-    original: &mut Option<fs::File>,
+    left: &mut Left,
 ) -> Option<Results<'a>> {
     let opts = shell.options();
     let single = stages.len() == 1;
@@ -726,6 +735,7 @@ fn read_all<'a>(
                     let text = vec![b'\n'; if long { 5000 } else { 1 }];
                     let c = |index: usize| shell_c || scoped[index];
                     pass(stages, 1, false, at_once, c, text, &mut [0; 8])?;
+                    left.lines = taken(&stages[1..]).filter(|_| args.contains(&"grep"));
                 }
                 let name = commands[0].0.word_or_name.as_ref()?.value.as_str();
                 let (status, bytes) = git(shell, name, args, target())?;
@@ -826,10 +836,10 @@ fn read_all<'a>(
                     let (status, data) = regular_stdin(stdin, first, c)?;
                     (status, data, false)
                 } else {
-                    read(shell.working_dir(), first, second, c, original)?
+                    read(shell.working_dir(), first, second, c, &mut left.original)?
                 }
             } else {
-                read(shell.working_dir(), first, second, c, original)?
+                read(shell.working_dir(), first, second, c, &mut left.original)?
             };
             statuses[0] = status;
             if single {
@@ -1397,6 +1407,13 @@ fn regular_stdin(stdin: io::Stdin, argv: &[&str], c: bool) -> Option<(u8, Vec<u8
     let result = jutils_reads::filter(argv, &bytes, c)?;
     input.seek(SeekFrom::Start(meta.len())).ok()?;
     Some(result)
+}
+
+/// How many lines `head` takes, directly or behind `cut`, which writes one for each that it reads.
+fn taken(filters: &[Vec<&str>]) -> Option<usize> {
+    // With `-s` it leaves some out.
+    let cut = |stage: &Vec<&str>| stage[0] == "cut" && !stage.iter().any(|word| word.contains('s'));
+    head(filters.iter().find(|stage| !cut(stage))?)
 }
 
 fn head(stage: &[&str]) -> Option<usize> {
