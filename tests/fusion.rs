@@ -2379,11 +2379,7 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
         assert_eq!(actual, run(cmd.args(["-c", code]), "").await?, "{code}");
     }
     fs::write(home.join("repo/text"), "line 1\nother\n")?;
-    let all = [
-        (&inside[..], "git|jutils"),
-        (&answered, "git"),
-        (&left, ""),
-    ];
+    let all = [(&inside[..], "git|jutils"), (&answered, "git"), (&left, "")];
     for (code, names) in all
         .iter()
         .flat_map(|(codes, names)| codes.iter().map(move |code| (code, names)))
