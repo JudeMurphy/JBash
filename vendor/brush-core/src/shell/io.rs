@@ -57,9 +57,9 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
                 .value()
                 .to_cow_str(self)
                 .parse::<super::ShellFd>()
-            && let Some(file) = self.open_files.try_fd(fd)
+            && let Some(file) = self.open_files.find(fd)
         {
-            Some(file.clone())
+            Some(file)
         } else {
             params.try_stderr(self)
         };

@@ -269,6 +269,7 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             depth: 0,
             loops: 0,
             lent_files: 0,
+            unsettled_files: false,
             last: None,
             command_number: 1,
             name: None,

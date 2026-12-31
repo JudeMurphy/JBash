@@ -361,16 +361,17 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let path = self.absolute_path(path);
         #[cfg(target_os = "macos")]
         if let Some(fd_num) = shell_fd_path_to_fd(&path) {
+            use openfiles::OpenFileEntry;
             use std::os::fd::AsRawFd as _;
 
             // The table keeps the file open. Nothing has the empty name.
-            return match params.try_fd(self, fd_num) {
-                Some(file) => file.try_borrow_as_fd().map_or_else(
+            return match params.fd_entry(self, fd_num) {
+                OpenFileEntry::Open(file) => file.try_borrow_as_fd().map_or_else(
                     |_| PathBuf::new(),
                     |fd| format!("/dev/fd/{}", fd.as_raw_fd()).into(),
                 ),
-                None if openfiles::is_inherited(fd_num) => path,
-                None => PathBuf::new(),
+                OpenFileEntry::NotSpecified if openfiles::is_inherited(fd_num) => path,
+                _ => PathBuf::new(),
             };
         }
         path
@@ -426,23 +427,36 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         open_fds: impl Iterator<Item = (ShellFd, openfiles::OpenFile)>,
     ) {
         self.open_files = openfiles::OpenFiles::from(open_fds);
-        // Whoever reads from what a job had before must not wait for it any longer. A command with
-        // files of its own still needs those of the process after it.
+        self.settle_open_files();
+    }
+
+    /// JBash: closes what `exec` has replaced in this process, too. Whoever reads from that must
+    /// not wait for it any longer. A command with files of its own still needs those of the process
+    /// after it.
+    pub(crate) fn settle_open_files(&mut self) {
+        self.unsettled_files = self.lent_files > 0;
         #[cfg(target_os = "macos")]
-        if self.traps.own_process && self.lent_files == 0 {
-            let _ = self.open_files.settle();
+        if self.owns_process() && !self.unsettled_files {
+            if self.traps.own_process {
+                let _ = self.open_files.settle();
+            } else {
+                self.open_files.close_inherited();
+            }
         }
     }
 
-    /// JBash: notes that a command with files of its own starts or ends.
-    pub(crate) fn count_lent_files(&mut self, replaced: &openfiles::Replaced, starts: bool) {
-        if replaced.is_empty() {
-            return;
-        }
-        if starts {
-            self.lent_files += 1;
-        } else {
-            self.lent_files -= 1;
+    /// JBash: notes that a command with files of its own starts. It ends with
+    /// [`Self::give_back_files`].
+    pub(crate) fn lend_files(&mut self, replaced: &openfiles::Replaced) {
+        self.lent_files += usize::from(!replaced.is_empty());
+    }
+
+    /// JBash: puts back what the files of a command have replaced.
+    pub(crate) fn give_back_files(&mut self, replaced: openfiles::Replaced) {
+        self.lent_files -= usize::from(!replaced.is_empty());
+        self.open_files.give_back(replaced);
+        if self.unsettled_files {
+            self.settle_open_files();
         }
     }
 

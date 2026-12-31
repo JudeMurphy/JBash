@@ -1938,3 +1938,85 @@ async fn a_written_dash_moves_a_file() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// `echo hi >&3` did not know a file from the caller of the shell, and `3>&-` left it open for
+/// programs, so that who read from it waited for them.
+#[tokio::test]
+async fn files_of_the_caller_are_like_others() -> io::Result<()> {
+    let ours = [
+        // Reading and writing.
+        (
+            "echo hi >&3; read -u 4 x; read y <&4; echo $x $y; cat <&4",
+            "3>&1 4<f",
+        ),
+        (
+            "exec 5>&3; echo a >&5; echo b >&3; echo c >/dev/fd/3; exec 6>&3-; echo d >&3; echo e >&6",
+            "3>&1",
+        ),
+        (
+            "echo no >&5; echo $?; cat <&5; echo $?; [ -t 3 ]; echo $?",
+            "3>&1",
+        ),
+        (
+            "(echo sub >&3); { echo grp >&3; }; f() { echo fn >&3; }; f; echo pipe | cat >&3
+             x=$(echo in >&3); eval 'echo ev >&3'; echo job >&3 & wait; sh -c 'echo child >&3'",
+            "3>&1",
+        ),
+        (
+            "[ -p /dev/fd/3 ]; echo $?; [ -e /dev/fd/3 ] 3>&-; echo $?; exec 3>f; [ -f /dev/fd/3 ]; echo $?
+             exec 3>&-; [ -e /dev/fd/3 ]; echo $?; [ -e /dev/fd/7 ]; echo $?",
+            "3>&1 | cat",
+        ),
+        // Closing them, for one command and for good.
+        (
+            "sh -c 'echo a >&3' 3>&-; echo $?; sh -c 'echo b >&3'; exec sh -c 'echo c >&3; echo d' 3>&-",
+            "3>&1",
+        ),
+        (
+            "exec 3>&-; sh -c 'echo a >&3'; echo $?; echo b >&3; echo $?",
+            "3>&1",
+        ),
+        (
+            "{ sh -c 'echo a >&3'; echo b >&3; } 3>&-; echo $?; (exec 3>&-; sh -c 'echo c >&3'); echo d >&3",
+            "3>&1",
+        ),
+        (
+            "f() { sh -c 'echo a >&3'; }; f 3>&-; echo $?; { sh -c 'echo b >&3'; } 3>&- & wait $!; echo $?",
+            "3>&1",
+        ),
+        (
+            "exec 3>o; echo a >&3; sh -c 'echo b >&3'; exec 3>&-; echo c >&3; cat o",
+            "3>&1",
+        ),
+        (
+            "sh -c 'echo a >&3' 3>o; cat o; echo b >&3; exec 4>&3 3>&-; sh -c 'echo c >&4; echo d >&3'",
+            "3>&1",
+        ),
+    ];
+    let ours = ours.map(|(script, files)| {
+        let script = script.replace('\'', "'\\''");
+        format!("printf '1\\n2\\n3\\n' > f; \"$BASH\" -c '{script}' {files} 2>/dev/null; echo $?")
+    });
+    let mut codes: Vec<_> = ours.iter().map(String::as_str).collect();
+    // The reader sees the end although a program goes on.
+    codes.extend([
+        "{ \"$BASH\" -c 'sleep 30 3>&- >/dev/null 2>&1 & echo $! >p; echo a >&3' 3>&1 >/dev/null; } | cat
+         kill $(cat p); echo $?",
+        "{ \"$BASH\" -c '{ until [ -e o ]; do sleep .01; done; } 3>&- >/dev/null 2>&1 & echo a >&3' 3>&1 >/dev/null
+         } | cat; >o; echo end",
+        "{ \"$BASH\" -c 'echo a >&3; exec 3>&-; until [ -e seen ]; do sleep .01; done' 3>&1 >/dev/null & } |
+         { cat; >seen; echo end; }",
+        "{ \"$BASH\" -c 'f() { exec 3>&-; }; f >o; until [ -e seen ]; do sleep .01; done' 3>&1 >/dev/null & } |
+         { cat; >seen; echo end; }",
+        "{ { f() { exec >&-; }; f 2>o; until [ -e seen ]; do sleep .01; done; } & } | { cat; >seen; echo end; }",
+    ]);
+    like_bash(&codes).await?;
+    // None of the shell's own files can be reached.
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let here = TempDir::new()?;
+    let code = "cat <(echo a) >(cat) & wait; read -t .01 x < <(sleep .1)
+         for i in {3..60}; do echo x >&$i; cat <&$i; done; echo $?";
+    let out = finish(shell(&exe, here.path()).args(["-c", code]).spawn()?, 20).await?;
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "a\n1\n");
+    Ok(())
+}

@@ -112,6 +112,18 @@ pub(crate) fn is_inherited(fd: ShellFd) -> bool {
     }
 }
 
+/// JBash: returns the file that the caller of the shell has passed under this number. Programs get
+/// it without the shell, so its table has it only where a script redirects the number.
+pub(crate) fn inherited(fd: ShellFd) -> Option<OpenFile> {
+    if !is_inherited(fd) {
+        return None;
+    }
+    // SAFETY: the number is open, and stays so while it is copied.
+    let file = unsafe { std::os::fd::BorrowedFd::borrow_raw(fd) };
+    let copy = file.try_clone_to_owned().ok()?;
+    Some(std::fs::File::from(copy).into())
+}
+
 /// Returns an open file that will discard all I/O.
 pub fn null() -> Result<OpenFile, error::Error> {
     /// JBash: each background job reads from it, and hundreds of them may run.
@@ -487,7 +499,27 @@ impl OpenFiles {
             };
             self.set_fd(fd, file);
         }
+        self.close_inherited();
         Ok(())
+    }
+
+    /// JBash: returns the numbers under which the caller of the shell has passed files that are
+    /// closed here.
+    pub(crate) fn closed(&self) -> impl Iterator<Item = ShellFd> {
+        let closed = self.files.iter().filter(|(_, file)| file.is_none());
+        closed.map(|(fd, _)| *fd).filter(|fd| is_inherited(*fd))
+    }
+
+    /// JBash: closes what the caller of the shell has passed under numbers that now stand for
+    /// something else or nothing, unless code on another thread could still use it.
+    pub(crate) fn close_inherited(&self) {
+        if crate::background::needs_shell() {
+            return;
+        }
+        for fd in self.files.keys().filter(|fd| is_inherited(**fd)) {
+            // SAFETY: nothing in this process owns the number, the table has copies.
+            unsafe { libc::close(*fd) };
+        }
     }
 
     /// Updates the open files from the provided iterator of (fd number, `OpenFile`) pairs.
@@ -553,6 +585,12 @@ impl OpenFiles {
             })
     }
 
+    /// JBash: returns the file of this number, also one that the caller of the shell has passed.
+    pub(crate) fn find(&self, fd: ShellFd) -> Option<OpenFile> {
+        let file = self.files.get(&fd);
+        file.map_or_else(|| inherited(fd), Clone::clone)
+    }
+
     /// Checks if the given file descriptor is in use.
     pub fn contains_fd(&self, fd: ShellFd) -> bool {
         self.files.contains_key(&fd)
@@ -585,7 +623,7 @@ impl OpenFiles {
     pub fn add(&mut self, file: OpenFile) -> Result<ShellFd, error::Error> {
         // Start searching for free file descriptors after the standard ones.
         let mut fd = Self::FIRST_NON_STDIO_FD;
-        while self.files.contains_key(&fd) {
+        while self.files.contains_key(&fd) || is_inherited(fd) {
             if fd >= Self::MAX_FD {
                 return Err(error::ErrorKind::TooManyOpenFiles.into());
             }

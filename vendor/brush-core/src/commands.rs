@@ -267,7 +267,7 @@ pub fn compose_launch_request<S: AsRef<str>, SE: extensions::ShellExtensions>(
             }
         },
         working_dir: context.shell.working_dir().to_owned(),
-        open_files: context.iter_fds().into(),
+        open_files: context.params.files_for_program(context.shell),
         process_group: processes::ProcessGroup::Inherit,
         kill_on_drop: context.shell.options().kill_external_commands_on_drop,
         #[cfg(target_os = "macos")]
@@ -905,6 +905,14 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
         *context.shell.working_dir_mut() = folder;
     }
 
+    // JBash: the builtin would forget which files are closed.
+    if context.command_name == "exec" && args.len() == 1 && !builtin.has_fast_handler() {
+        let mut params = context.params;
+        params.give_files(context.shell);
+        context.shell.settle_open_files();
+        return Ok(ExecutionResult::success());
+    }
+
     // In POSIX mode, special builtins that return errors are to be treated as fatal.
     let mark_errors_fatal = builtin.is_special() && context.shell.options().posix_mode;
     let broken_pipe = broken_pipe(context.shell);
@@ -1276,7 +1284,7 @@ pub(crate) async fn invoke_shell_function(
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
     let replaced = context.params.give_files(&mut shell);
-    shell.count_lent_files(&replaced, true);
+    shell.lend_files(&replaced);
     let result = body.execute(&mut shell, &context.params).await;
 
     // Leave the function: pop its frame and its local variables.
@@ -1284,8 +1292,7 @@ pub(crate) async fn invoke_shell_function(
 
     // Get the actual execution result from the body of the function.
     let result = result.map_err(|err| leave_function(context.shell, &context.params, err));
-    context.shell.count_lent_files(&replaced, false);
-    context.shell.open_files_mut().give_back(replaced);
+    context.shell.give_back_files(replaced);
     let result = result?;
     Ok(end_function(result)?.into())
 }

@@ -77,6 +77,7 @@ fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
                 take_foreground: false
             }
     ) || command.open_files.iter_fds().any(|(fd, _)| fd > 2)
+        || command.open_files.closed().next().is_some()
         || (0..=2).any(|fd| command.open_files.try_fd(fd).is_none())
         || command.limits.any()
         // Darwin's posix_spawn reports a wrong error for `./program` in another folder.
@@ -124,7 +125,8 @@ fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
 ///
 /// * `command` - The process to replace the current one with.
 pub(crate) fn exec(command: LaunchRequest) -> std::io::Error {
-    let files: Vec<_> = command.open_files.iter_fds().map(|(fd, _)| fd).collect();
+    let files = command.open_files.iter_fds().map(|(fd, _)| fd);
+    let files: Vec<_> = files.chain(command.open_files.closed()).collect();
     match compose_std_command(command) {
         Ok(command) => commands::exec(command, files.into_iter()),
         Err(err) => err,
@@ -209,7 +211,9 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
     // Keep posix_spawn available for ordinary commands. On explicit closures,
     // release reserved standard descriptors after other child mappings are set.
     #[cfg(unix)]
-    if closed != 0 {
+    let passed: Vec<_> = open_files.closed().collect();
+    #[cfg(unix)]
+    if closed != 0 || !passed.is_empty() {
         // SAFETY: The child only performs async-signal-safe close calls and
         // captures the error number on failure. No heap or locking operations.
         unsafe {
@@ -218,6 +222,9 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
                     if closed & (1 << fd) != 0 && libc::close(fd) < 0 {
                         return Err(std::io::Error::last_os_error());
                     }
+                }
+                for fd in &passed {
+                    libc::close(*fd);
                 }
                 Ok(())
             });

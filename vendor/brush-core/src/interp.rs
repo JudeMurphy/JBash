@@ -158,7 +158,7 @@ impl ExecutionParameters {
             openfiles::OpenFileEntry::NotSpecified => {
                 // We didn't have this fd specified one way or the other; we fallback
                 // to what's represented in the shell's open files.
-                shell.persistent_open_files().try_fd(fd).cloned()
+                shell.persistent_open_files().find(fd)
             }
         }
     }
@@ -181,6 +181,32 @@ impl ExecutionParameters {
     ) -> openfiles::Replaced {
         let files = std::mem::take(&mut self.open_files);
         shell.open_files_mut().take_over(files)
+    }
+
+    /// JBash: returns what the number stands for in the command, or else in the shell.
+    pub(crate) fn fd_entry<'a>(
+        &'a self,
+        shell: &'a Shell<impl extensions::ShellExtensions>,
+        fd: ShellFd,
+    ) -> openfiles::OpenFileEntry<'a> {
+        match self.open_files.fd_entry(fd) {
+            openfiles::OpenFileEntry::NotSpecified => shell.persistent_open_files().fd_entry(fd),
+            entry => entry,
+        }
+    }
+
+    /// JBash: returns the files for a program, also which ones of the shell's caller are closed.
+    pub(crate) fn files_for_program(
+        &self,
+        shell: &Shell<impl extensions::ShellExtensions>,
+    ) -> OpenFiles {
+        let mut files: OpenFiles = self.iter_fds(shell).into();
+        let of_shell = shell.persistent_open_files().closed();
+        let of_shell = of_shell.filter(|fd| !self.open_files.contains_fd(*fd));
+        for fd in self.open_files.closed().chain(of_shell) {
+            files.remove_fd(fd);
+        }
+        files
     }
 
     /// Iterates over all open file descriptors in this context.
@@ -1420,14 +1446,13 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                     }
                     commands::ShellForCommand::ParentShell(shell) => {
                         let replaced = params.give_files(shell);
-                        shell.count_lent_files(&replaced, true);
+                        shell.lend_files(&replaced);
                         let mut result = compound.execute(shell, &params).await;
                         if redirects.is_some() {
                             result =
                                 result.map_err(|e| commands::leave_function(shell, &params, e));
                         }
-                        shell.count_lent_files(&replaced, false);
-                        shell.open_files_mut().give_back(replaced);
+                        shell.give_back_files(replaced);
                         Ok(result?.into())
                     }
                 }
