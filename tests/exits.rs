@@ -785,6 +785,11 @@ async fn a_failed_exec_ends_the_script() -> io::Result<()> {
         "{ exec no-such-program; echo no; } & wait $!; echo $?",
         "echo a | exec no-such-program; echo $?",
         "shopt -s execfail; exec no-such-program; echo $?",
+        // With `execfail` it ended the script all the same while a substitution was running.
+        "shopt -s execfail; exec 3< <(echo hi; sleep .1); exec ./no; echo on; read x <&3; echo $x",
+        "shopt -s execfail; exec 3> >(cat); exec /etc/hosts; echo on $?",
+        "shopt -s execfail; exec 3> >(cat); exec sh -c 'exit 127'; echo no",
+        "shopt -s execfail; exec 3> >(cat); (exec /etc/hosts; echo no); echo $?",
         "exec 3</nope; exec sh -c 'exit 3'; echo no",
     ])
     .await
