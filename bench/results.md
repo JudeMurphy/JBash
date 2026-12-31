@@ -190,6 +190,22 @@ A search also ends once `head` has its lines, as long as nothing in the script a
 
 Few real searches have that many hits. Over 539 searches from old agent sessions the mean gain was 5 to 6%.
 
+### `grep -r` inside the shell
+
+Common forms of `grep -r` run in the shell, too, and end once `head` has its lines. Median milliseconds until the last shell has finished, JBash `b32ec10` → `2063e91`. The first two rows search 45 files, the others 1,471 in a private checkout.
+
+| Script | 1 shell | 10 shells | 30 shells |
+|---|---:|---:|---:|
+| `grep -rn 'fn ' DIR` | 6.8 → 4.5 | 10.9 → 8.8 | 40.6 → 34.5 |
+| `grep -rnC2 unsafe DIR` | 7.4 → 5.0 | 11.2 → 9.4 | not measured |
+| `grep -rn import DIR \| head -20` | 11.1 → 4.8 | 24.6 → 9.1 | 163 → 48.8 |
+| `grep -rn --include=index.ts import DIR` | 8.0 → 5.2 | 16.7 → 14.8 | 61.8 → 56.8 |
+| `grep -rn WORD DIR`, no hit | 28.7 → 26.3 | 142 → 143, tie | 651 → 636, tie |
+| `grep -rn --include='*.ts' WORD DIR` | 25.0 → 22.1 | 119 → 121, tie | 351 → 351, tie |
+| `grep -rnC2 WORD DIR` | tie | 147 → 150, tie | 668 → 723, slower |
+
+These are 21, 15 and 9 shuffled rounds on December 31, 2026, and 25 for the tie of `--include='*.ts'` with 30 shells. That row depends on what else runs. Beside one endless ripgrep search 30 shells took 1,691 ms instead of 1,289, beside four 2,612 instead of 3,408. The slower row in the table lost 7 of 9 pairs.
+
 ### Git reads inside the shell
 
 `git log`, `show` and `rev-parse` run in the shell in [common forms](../docs/guide.md#fuse-read-only-pipelines). `status --short` and `diff --stat` go to the matching `jutils` instead of Git. The table has median milliseconds in the JUtils checkout, with the build just before this change → with it, next to Dash.
@@ -202,6 +218,21 @@ Few real searches have that many hits. Over 539 searches from old agent sessions
 | `git diff --stat` | 7.5 → 3.8, Dash 7.5 | 13.3 → 7.7, Dash 12.6 | 34.2 → 30.2, Dash 34.1 |
 
 These are 31, 15 and 11 shuffled rounds. The new build was ahead of the old one in every round but one.
+
+`status -sb` and the usual forms of `git diff` need no Git either since `2063e91`. In a private checkout with 6,600 tracked files, 75 of them changed, `b32ec10` → `2063e91`:
+
+| Script | 1 shell | 10 shells | 30 shells |
+|---|---:|---:|---:|
+| `git status -sb` | 54.9 → 20.0 | 227 → 116 | 689 → 314 |
+| `git diff` | 65.3 → 22.7 | 174 → 119 | 485 → 355 |
+| `git diff --check` | 43.6 → 15.6 | 155 → 105 | not measured |
+| `git diff HEAD --stat` | 41.3 → 14.0 | 169 → 120 | not measured |
+| `git diff --name-only` | 25.9 → 12.2 | 126 → 94.0 | 383 → 274 |
+| `git diff -- FILE` | 13.9 → 5.1 | 36.1 → 26.4 | 58.0 → 20.6 |
+| `git status --short` | 26.5 → 19.7 | 110 → 99.9 | 313 → 314, tie |
+| `git diff --stat` | 19.8 → 17.8 | 126 → 115 | 315 → 324, tie |
+
+These are 21, 15 and 9 shuffled rounds. `git grep` goes to the matching `jutils`, see [its table](https://github.com/JudeMurphy/JUtils/blob/main/bench/results.md#more-git-questions-without-git). When a script can ask for the exit code of `git diff` or `git grep` in a pipe, Git itself runs as before.
 
 ### Loops, `case` and `printf`
 
@@ -219,6 +250,8 @@ Median milliseconds with the build just before these changes → with them, star
 | `/bin/cat FILE \| /usr/bin/head -1` | 2.0 → 2.0, tie | 3.5 → 3.5, tie | 10.8 → 11.2, tie |
 
 Each cell has 31 shuffled pairs on December 30, 2026. A second run with another order had the same wins and ties. No other shell ran in these tests.
+
+A line that `read` takes from a pipe costs about 0.2 µs more since `2063e91`, because a signal that comes meanwhile is noticed at once. `seq 5000 | while read -r l` went from 25.5 to 26.6 ms, slower in 49 of 61 pairs. 100 rounds of `echo $i | while read -r a` take 10% fewer instructions and 200 calls such as `x=$(f $i)` 8% fewer, both ties in time.
 
 A longer loop, `for i in {1..200000}; do x=${v//a/x}; done`, went from 364 to **22 ms** and from 66 to 20 MB of memory. zsh took 125 ms, macOS Bash 235 ms, Bash 5.3 253 ms and ksh 273 ms, all medians of 9 rounds with one shell. `mapfile` read 5,000 lines in 3.1 ms, down from 73 ms. Bash 5.3 took 8.5 ms.
 
