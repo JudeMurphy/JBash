@@ -8,11 +8,15 @@ use brush_core::{
     extensions::DefaultShellExtensions,
     fields::Words,
     openfiles::OpenFile,
-    sys::poll::poll_for_input,
+    sys::poll::wait_for_read,
+    terminal::{AutoModeGuard, Settings},
     variables::{ArrayLiteral, ShellValueLiteral, ShellVariable},
 };
 use nix::{
-    sys::stat::{SFlag, fstat},
+    sys::{
+        stat::{SFlag, fstat},
+        termios::{LocalFlags, tcgetattr},
+    },
     unistd::{Whence, isatty, lseek},
 };
 use std::{
@@ -24,8 +28,9 @@ use std::{
 static GENERAL: OnceLock<Registration<DefaultShellExtensions>> = OnceLock::new();
 
 /// Reads a line like Bash. The general `read` drops control characters, forgets which
-/// characters a backslash protects and takes more of the shell's own input than the line.
-/// It still reads from terminals, and reports wrong options.
+/// characters a backslash protects and takes more of the shell's own input than the line. At a
+/// terminal it takes the keys for signals and editing as text.
+/// It still reports wrong options, and reads what somebody types into an interactive shell.
 pub struct Read(Vec<String>);
 
 impl Read {
@@ -74,7 +79,17 @@ impl Builtin<DefaultShellExtensions> for Read {
         if let Some(name) = options.targets().next().filter(|name| !assignable(name)) {
             return wrong(name);
         }
-        let (line, status) = options.read(input)?;
+        let terminal = input.1 == Kind::Terminal && options.timeout != Some(Duration::ZERO);
+        // Before the prompt: who sees it may type a password at once.
+        let mode = terminal.then(|| options.set_up(&input.0));
+        if terminal && let Some(prompt) = options.prompt {
+            let mut stderr = ctx.stderr();
+            // Bash reads as well where nobody can see the prompt.
+            let _ = write!(stderr, "{prompt}").and_then(|()| stderr.flush());
+        }
+        let read = options.read(input);
+        drop(mode);
+        let (line, status) = read?;
         let ifs = ctx.shell.ifs().into_owned();
         if options.array.is_some() {
             assign_array(ctx.shell, &options, &line, &ifs)?;
@@ -132,7 +147,7 @@ fn fast(
     if options.wrong_time.is_some() || !options.targets().all(|name| plain(ctx.shell, name)) {
         return None;
     }
-    let input = input(ctx, options.fd)?;
+    let input = input(ctx, options.fd).filter(|(_, kind)| *kind != Kind::Terminal)?;
     options.limit_time(ctx.shell, input.1);
     Some((|| {
         let (line, status) = options.read(input)?;
@@ -217,12 +232,13 @@ pub fn map_file(
     if !plain(ctx.shell, name) || ctx.shell.env_var(name).is_some_and(keys) {
         return None;
     }
-    let (file, kind) = input(ctx, fd).filter(|(_, kind)| *kind != SFlag::S_IFDIR)?;
+    let (file, kind) = input(ctx, fd).filter(|(_, kind)| *kind != Kind::Folder)?;
     Some((|| {
-        let seekable = kind == SFlag::S_IFREG;
+        let seekable = kind == Kind::File;
         // Others may read what follows the last line.
-        let ahead = if most == 0 || seekable { 1 << 16 } else { 1 };
-        let waits = !seekable && kind != SFlag::S_IFCHR;
+        let whole = most == 0 || seekable || kind == Kind::Terminal && gives_lines(&file);
+        let ahead = if whole { 1 << 16 } else { 1 };
+        let waits = kind.waits();
         let mut input = BufReader::with_capacity(ahead, Input { file, waits });
         let mut lines = Vec::new();
         let mut status = 0;
@@ -283,24 +299,55 @@ struct Input {
 
 impl std::io::Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.waits && !brush_core::sys::poll::wait_for_read(&self.file, None)? {
+        if self.waits && !wait_for_read(&self.file, None)? {
             return Err(ErrorKind::TimedOut.into());
         }
         self.file.read(buf)
     }
 }
 
-/// The input, unless it is missing or a terminal, and its kind.
-fn input(ctx: &ExecutionContext<'_, DefaultShellExtensions>, fd: i32) -> Option<(OpenFile, SFlag)> {
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// It can go back to a place, and never waits.
+    File,
+    Folder,
+    /// Such as `/dev/zero`. macOS can't say that one is ready.
+    Device,
+    Terminal,
+    /// A pipe or a socket.
+    Stream,
+}
+
+impl Kind {
+    /// Whether it may have nothing yet.
+    const fn waits(self) -> bool {
+        matches!(self, Self::Terminal | Self::Stream)
+    }
+}
+
+/// Whether a terminal gives one line at a time, so that a large block takes nothing from others.
+/// Only with a block does Ctrl-D after some text go on with the line, as in Bash.
+fn gives_lines(terminal: &OpenFile) -> bool {
+    let mode = terminal.try_borrow_as_fd().ok().map(tcgetattr);
+    mode.is_some_and(|mode| mode.is_ok_and(|mode| mode.local_flags.contains(LocalFlags::ICANON)))
+}
+
+/// The input and its kind, unless it is missing. Ctrl-C would end an interactive shell, so the
+/// general `read` takes it from a terminal there.
+fn input(ctx: &ExecutionContext<'_, DefaultShellExtensions>, fd: i32) -> Option<(OpenFile, Kind)> {
     let file = ctx.try_fd(fd)?;
     if matches!(file, OpenFile::Stream(_)) {
         return None;
     }
     let fd = file.try_borrow_as_fd().ok()?;
-    let kind = SFlag::from_bits_truncate(fstat(fd).ok()?.st_mode) & SFlag::S_IFMT;
-    if kind == SFlag::S_IFCHR && isatty(fd).unwrap_or(true) {
-        return None;
-    }
+    let kind = match SFlag::from_bits_truncate(fstat(fd).ok()?.st_mode) & SFlag::S_IFMT {
+        SFlag::S_IFREG => Kind::File,
+        SFlag::S_IFDIR => Kind::Folder,
+        SFlag::S_IFCHR if !isatty(fd).ok()? => Kind::Device,
+        SFlag::S_IFCHR if ctx.shell.options().interactive => return None,
+        SFlag::S_IFCHR => Kind::Terminal,
+        _ => Kind::Stream,
+    };
     Some((file, kind))
 }
 
@@ -341,6 +388,8 @@ struct Options<'a> {
     limit: Option<usize>,
     timeout: Option<Duration>,
     wrong_time: Option<&'a str>,
+    silent: bool,
+    prompt: Option<&'a str>,
     fd: i32,
     array: Option<&'a str>,
     names: Vec<&'a str>,
@@ -355,6 +404,8 @@ impl<'a> Options<'a> {
             limit: None,
             timeout: None,
             wrong_time: None,
+            silent: false,
+            prompt: None,
             fd: 0,
             array: None,
             names: Vec::new(),
@@ -362,15 +413,14 @@ impl<'a> Options<'a> {
         let name = each_option(&mut args, "adnNptu", |flag, value| {
             match flag {
                 'r' => options.raw = true,
-                's' => {}
+                's' => options.silent = true,
                 'a' => options.array = Some(value),
                 'd' => options.end = *value.as_bytes().first().unwrap_or(&0),
                 'n' | 'N' => {
                     options.exact |= flag == 'N';
                     options.limit = Some(value.parse().ok()?);
                 }
-                // Only a terminal shows the prompt.
-                'p' => {}
+                'p' => options.prompt = Some(value),
                 't' => match seconds(value) {
                     Some(seconds) => {
                         options.timeout = Duration::try_from_secs_f64(seconds).ok();
@@ -387,8 +437,8 @@ impl<'a> Options<'a> {
     }
 
     /// `TMOUT` counts where no option says how long to wait. Files never wait.
-    fn limit_time(&mut self, shell: &Shell, kind: SFlag) {
-        if self.timeout.is_none() && kind != SFlag::S_IFREG {
+    fn limit_time(&mut self, shell: &Shell, kind: Kind) {
+        if self.timeout.is_none() && kind != Kind::File {
             let seconds = shell.env_str("TMOUT").and_then(|value| seconds(&value));
             self.timeout = seconds
                 .filter(|seconds| *seconds > 0.0)
@@ -422,27 +472,49 @@ impl<'a> Options<'a> {
         }
     }
 
+    fn by_line(&self) -> bool {
+        self.limit.is_none() && self.end == b'\n'
+    }
+
+    /// Sets up a terminal that has to hide the text, or to give each key at once. It is as before
+    /// when the guard is dropped, also if a signal ends the shell.
+    fn set_up(&self, terminal: &OpenFile) -> Option<AutoModeGuard> {
+        let settings = Settings {
+            echo_input: self.silent.then_some(false),
+            line_input: (!self.by_line()).then_some(false),
+            ..Settings::default()
+        };
+        if settings.echo_input.is_none() && settings.line_input.is_none() {
+            return None;
+        }
+        let guard = AutoModeGuard::new(terminal.clone()).ok()?;
+        guard.apply_settings(&settings).ok()?;
+        Some(guard)
+    }
+
     /// Reads up to the end of the line and not a byte further.
-    fn read(&self, (mut file, kind): (OpenFile, SFlag)) -> Result<(Line, u8), Error> {
+    fn read(&self, (mut file, kind): (OpenFile, Kind)) -> Result<(Line, u8), Error> {
         let mut line = Line::default();
-        // Files can go back to a place. They and devices never wait, and macOS can't say that
-        // a device is ready.
-        let seekable = kind == SFlag::S_IFREG;
-        let waits = !seekable && kind != SFlag::S_IFCHR && kind != SFlag::S_IFDIR;
+        let seekable = kind == Kind::File;
+        let waits = kind.waits();
         let deadline = self.timeout.and_then(|t| Instant::now().checked_add(t));
         if self.timeout == Some(Duration::ZERO) {
-            let ready = !waits || poll_for_input(&file, Duration::ZERO)?;
+            let ready = !waits || wait_for_read(&file, deadline)?;
             return Ok((line, u8::from(!ready)));
         }
         if self.limit == Some(0) {
             return Ok((line, 0));
         }
         let mut block = [0; 4096];
-        let mut size = if seekable { 512 } else { 1 };
+        let mut size = match kind {
+            Kind::File => 512,
+            Kind::Terminal if self.by_line() && gives_lines(&file) => block.len(),
+            _ => 1,
+        };
         let status = 'status: loop {
             // There is always more in /dev/zero, and in a pipe that somebody keeps filling.
             let late = !seekable && deadline.is_some_and(|end| Instant::now() >= end);
-            if late || waits && !brush_core::sys::poll::wait_for_read(&file, deadline)? {
+            if late || waits && !wait_for_read(&file, deadline)? {
                 break 142;
             }
             let count = match file.read(&mut block[..size]) {

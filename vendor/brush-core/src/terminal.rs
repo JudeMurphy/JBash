@@ -72,6 +72,8 @@ pub struct Settings {
 pub struct AutoModeGuard {
     initial: sys::terminal::Config,
     file: openfiles::OpenFile,
+    #[cfg(target_os = "macos")]
+    _put_back: Option<sys::terminal::PutBack>,
 }
 
 impl AutoModeGuard {
@@ -82,7 +84,12 @@ impl AutoModeGuard {
     /// * `file` - The file representing the terminal to control.
     pub fn new(file: openfiles::OpenFile) -> Result<Self, error::Error> {
         let initial = sys::terminal::Config::from_term(&file)?;
-        Ok(Self { initial, file })
+        Ok(Self {
+            #[cfg(target_os = "macos")]
+            _put_back: sys::terminal::PutBack::new(&initial, &file),
+            initial,
+            file,
+        })
     }
 
     /// Applies the given terminal settings.

@@ -44,48 +44,78 @@ pub fn poll_for_input(file: &OpenFile, timeout: Duration) -> std::io::Result<boo
     poll_fd_for_input(fd, deadline)
 }
 
-/// Wait for pipe input or an EXIT signal, even if it arrives just before poll.
+/// Wait for input or an EXIT signal, even if it arrives just before the wait.
 ///
 /// # Errors
-/// Returns the error from borrowing or polling the input descriptor.
+/// Returns the error from borrowing or watching the input descriptor.
 #[cfg(target_os = "macos")]
 pub fn wait_for_read(file: &OpenFile, deadline: Option<Instant>) -> std::io::Result<bool> {
     use std::os::fd::AsRawFd as _;
     let wake = super::pending::wake_fd();
-    if wake < 0 {
-        return match deadline {
-            Some(end) => poll_for_input(file, end.saturating_duration_since(Instant::now())),
-            None => Ok(true),
-        };
+    if wake < 0 && deadline.is_none() {
+        return Ok(true);
     }
     let input = file
         .try_borrow_as_fd()
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-    let watch = |fd| libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let mut fds = [watch(input.as_raw_fd()), watch(wake)];
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+        .as_raw_fd();
     loop {
         if super::pending::ending() {
             return Ok(false);
         }
-        let ms = deadline.map_or(-1, |end| {
-            i32::try_from(end.saturating_duration_since(Instant::now()).as_millis())
-                .unwrap_or(i32::MAX)
-        });
-        // SAFETY: both entries are initialized and writable for this synchronous call.
-        match unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) } {
-            -1 => {
-                let err = std::io::Error::last_os_error();
-                if err.kind() != std::io::ErrorKind::Interrupted {
-                    return Err(err);
-                }
-            }
-            n => return Ok(n != 0 && fds[1].revents == 0),
+        let left = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+        match readable([input, wake], left) {
+            Ok([input, wake]) => return Ok(input && !wake),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
         }
     }
+}
+
+/// Waits until one of two descriptors has input or an end. A negative one is none.
+#[cfg(target_os = "macos")]
+fn readable(fds: [i32; 2], limit: Option<Duration>) -> std::io::Result<[bool; 2]> {
+    let ended = |status: i32| match status {
+        0.. => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    };
+    let mut watched = fds.map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    let ms = limit.map_or(-1, |limit| {
+        i32::try_from(limit.as_millis()).unwrap_or(i32::MAX)
+    });
+    // SAFETY: both entries are initialized and writable for this synchronous call.
+    ended(unsafe { libc::poll(watched.as_mut_ptr(), 2, ms) })?;
+    if watched[0].revents & libc::POLLNVAL == 0 {
+        return Ok(watched.map(|one| one.revents != 0));
+    }
+
+    // `/dev/tty` works with `select` only, which takes numbers up to 1,023.
+    if fds.iter().any(|fd| *fd >= 1024) {
+        return Ok([true, false]);
+    }
+    // SAFETY: zeros are an empty set.
+    let mut set: libc::fd_set = unsafe { std::mem::zeroed() };
+    for fd in fds.into_iter().filter(|fd| *fd >= 0) {
+        // SAFETY: the set has room for the number.
+        unsafe { libc::FD_SET(fd, &raw mut set) };
+    }
+    let mut limit = limit.map(|limit| libc::timeval {
+        // The most that it takes, about three years.
+        tv_sec: limit.as_secs().min(100_000_000).cast_signed(),
+        tv_usec: limit.subsec_micros().cast_signed(),
+    });
+    let limit = limit
+        .as_mut()
+        .map_or(std::ptr::null_mut(), std::ptr::from_mut);
+    let none = std::ptr::null_mut();
+    // SAFETY: the set and the limit live until the call is over.
+    ended(unsafe { libc::select(1024, &raw mut set, none, none, limit) })?;
+    // SAFETY: as above.
+    Ok(fds.map(|fd| fd >= 0 && unsafe { libc::FD_ISSET(fd, &raw const set) }))
 }
 
 /// Polls a file descriptor for input readability with a deadline.

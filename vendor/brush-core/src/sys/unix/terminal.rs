@@ -2,6 +2,15 @@
 
 use crate::{error, openfiles, sys, terminal};
 use std::{io::IsTerminal, os::fd::AsFd, path::PathBuf};
+#[cfg(target_os = "macos")]
+use {
+    nix::libc,
+    std::{
+        cell::UnsafeCell,
+        os::fd::AsRawFd as _,
+        sync::atomic::{AtomicI32, Ordering},
+    },
+};
 
 /// Terminal configuration.
 #[derive(Clone, Debug)]
@@ -76,6 +85,87 @@ impl Config {
                 self.termios.output_flags -= nix::sys::termios::OutputFlags::ONLCR;
             }
         }
+    }
+}
+
+/// JBash: the settings that a signal puts back before it ends the shell.
+#[cfg(target_os = "macos")]
+struct Before {
+    /// The terminal, or -1.
+    fd: AtomicI32,
+    settings: UnsafeCell<libc::termios>,
+}
+
+// SAFETY: the settings change only while there is no terminal, and handlers read them only if there is one.
+#[cfg(target_os = "macos")]
+unsafe impl Sync for Before {}
+
+#[cfg(target_os = "macos")]
+static BEFORE: Before = Before {
+    fd: AtomicI32::new(-1),
+    // SAFETY: zeros are valid settings.
+    settings: UnsafeCell::new(unsafe { std::mem::zeroed() }),
+};
+
+#[cfg(target_os = "macos")]
+extern "C" fn put_back_and_end(sig: i32) {
+    let fd = BEFORE.fd.load(Ordering::Acquire);
+    // SAFETY: a signal handler may call all of these. The signal comes once this one returns.
+    unsafe {
+        if fd >= 0 {
+            libc::tcsetattr(fd, libc::TCSANOW, BEFORE.settings.get());
+        }
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+}
+
+/// Changes what a signal does that ends the shell, where that is the given action.
+#[cfg(target_os = "macos")]
+fn change_action(from: libc::sighandler_t, to: libc::sighandler_t) {
+    for sig in super::pending::TRAP_SIGNALS {
+        // SAFETY: zeros are a valid action, and the new one is the default or the handler above.
+        unsafe {
+            let mut now: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(sig as i32, std::ptr::null(), &raw mut now) == 0
+                && now.sa_sigaction == from
+            {
+                libc::signal(sig as i32, to);
+            }
+        }
+    }
+}
+
+/// JBash: until it is dropped, a signal that ends the shell puts the terminal back first.
+#[cfg(target_os = "macos")]
+pub struct PutBack(());
+
+#[cfg(target_os = "macos")]
+impl PutBack {
+    /// Returns nothing if a terminal is to be put back already.
+    ///
+    /// # Arguments
+    ///
+    /// * `settings` - The settings from before a change.
+    /// * `file` - The open terminal.
+    pub fn new(settings: &Config, file: &openfiles::OpenFile) -> Option<Self> {
+        let fd = file.try_borrow_as_fd().ok()?.as_raw_fd();
+        if BEFORE.fd.load(Ordering::Relaxed) >= 0 {
+            return None;
+        }
+        // SAFETY: without a terminal no handler reads them, and only the thread that reads from one gets here.
+        unsafe { *BEFORE.settings.get() = settings.termios.clone().into() };
+        BEFORE.fd.store(fd, Ordering::Release);
+        change_action(libc::SIG_DFL, put_back_and_end as *const () as usize);
+        Some(Self(()))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for PutBack {
+    fn drop(&mut self) {
+        change_action(put_back_and_end as *const () as usize, libc::SIG_DFL);
+        BEFORE.fd.store(-1, Ordering::Release);
     }
 }
 

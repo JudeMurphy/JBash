@@ -2,13 +2,15 @@
 mod support;
 
 use nix::{
+    errno::Errno,
     fcntl::{FcntlArg, FdFlag, fcntl},
     libc,
     poll::{PollFd, PollFlags, poll},
     pty::openpty,
     sys::{
         resource::{Resource, setrlimit},
-        signal::{Signal, killpg},
+        signal::{Signal, kill, killpg},
+        termios::{LocalFlags, Termios, tcgetattr},
     },
     unistd::{Pid, getpgrp, tcgetpgrp},
 };
@@ -21,6 +23,7 @@ use std::{
         unix::{ffi::OsStrExt, fs::MetadataExt, process::ExitStatusExt},
     },
     path::Path,
+    process::ExitStatus,
     time::{Duration, Instant},
 };
 use support::{TempDir, finish, run, shell};
@@ -37,6 +40,8 @@ fn jbash(home: &Path) -> Command {
 struct Terminal {
     child: Child,
     master: File,
+    /// The settings that the shell has found.
+    before: Termios,
 }
 
 impl Drop for Terminal {
@@ -56,14 +61,18 @@ impl Drop for Terminal {
 
 impl Terminal {
     fn open(home: &Path) -> io::Result<Self> {
+        let mut cmd = jbash(home);
+        cmd.arg("-i").env("TERM", "xterm-256color");
+        Self::start(cmd)
+    }
+
+    fn start(mut cmd: Command) -> io::Result<Self> {
         let pty = openpty(None, None)?;
         for fd in [&pty.slave, &pty.master] {
             fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC))?;
         }
-        let mut cmd = jbash(home);
-        cmd.arg("-i")
-            .env("TERM", "xterm-256color")
-            .stdin(pty.slave.try_clone()?)
+        let before = tcgetattr(&pty.master)?;
+        cmd.stdin(pty.slave.try_clone()?)
             .stdout(pty.slave.try_clone()?)
             .stderr(pty.slave);
         // SAFETY: issue only the controlling terminal ioctl after setsid and descriptor setup.
@@ -78,7 +87,18 @@ impl Terminal {
         Ok(Self {
             child: cmd.spawn()?,
             master: pty.master.into(),
+            before,
         })
+    }
+
+    /// Whether there is something new on the screen within this time, unless a shell of another test
+    /// ends meanwhile.
+    fn shows_more(&self, ms: u16) -> io::Result<bool> {
+        let mut fd = [PollFd::new(self.master.as_fd(), PollFlags::POLLIN)];
+        match poll(&mut fd, ms) {
+            Err(Errno::EINTR) => Ok(false),
+            count => Ok(count? > 0),
+        }
     }
 
     fn until(&mut self, marker: &[u8]) -> io::Result<()> {
@@ -86,8 +106,7 @@ impl Terminal {
         let mut bytes = Vec::new();
         let mut buf = [0; 16384];
         while Instant::now() < deadline {
-            let mut fd = [PollFd::new(self.master.as_fd(), PollFlags::POLLIN)];
-            if poll(&mut fd, 50u16)? == 0 {
+            if !self.shows_more(50)? {
                 continue;
             }
             let n = self.master.read(&mut buf)?;
@@ -153,6 +172,118 @@ async fn terminal() -> io::Result<()> {
     let history = home.join(".jbash_history");
     assert!(fs::read_to_string(&history)?.contains("show edited"));
     assert_eq!(history.metadata()?.mode() & 0o077, 0);
+    Ok(())
+}
+
+/// What somebody does at a terminal.
+enum Do {
+    Type(&'static str),
+    Send(Signal),
+}
+
+/// What to do each time the screen ends with a text.
+type Steps<'a> = &'a [(&'a str, Do)];
+
+/// Runs a script at a terminal. A step follows once the text before it is on the screen and, if that
+/// ends with `! `, the script has changed the terminal. Returns the screen, how the shell ended and
+/// whether the terminal is as before.
+async fn at_terminal(
+    exe: &Path,
+    script: &str,
+    steps: Steps<'_>,
+) -> io::Result<(String, ExitStatus, bool)> {
+    let tmp = TempDir::new()?;
+    let mut cmd = shell(exe, tmp.path());
+    cmd.args(["-c", script]);
+    let mut t = Terminal::start(cmd)?;
+    // The other side is gone once the shell has ended.
+    let settings = |now: Termios| {
+        // The system sets this one itself.
+        let local = now.local_flags - LocalFlags::PENDIN;
+        (now.input_flags, now.output_flags, local, now.control_chars)
+    };
+    let before = settings(t.before.clone());
+    let mut steps = steps.iter().peekable();
+    let (mut screen, mut seen) = (Vec::new(), 0);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let text = String::from_utf8_lossy(&screen);
+        assert!(Instant::now() < deadline, "{script}: {text}");
+        if t.shows_more(2)? {
+            let mut buf = [0; 4096];
+            let n = t.master.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            screen.extend_from_slice(&buf[..n]);
+        } else if let Some((text, what)) = steps.peek()
+            && let new = &screen[seen..]
+            && let Some(at) = new.windows(text.len()).position(|s| s == text.as_bytes())
+            && (!text.ends_with("! ") || settings(tcgetattr(&t.master)?) != before)
+        {
+            seen += at + text.len();
+            match what {
+                Do::Type(keys) => t.master.write_all(keys.as_bytes())?,
+                Do::Send(sig) => kill(Pid::from_raw(t.child.id().unwrap() as i32), *sig)?,
+            }
+            steps.next();
+        }
+    }
+    let status = timeout(Duration::from_secs(3), t.child.wait()).await??;
+    let screen = String::from_utf8_lossy(&screen).into_owned();
+    Ok((screen, status, settings(tcgetattr(&t.master)?) == before))
+}
+
+/// `read` took Ctrl-C as the end of the line and the script went on. A backspace took nothing away,
+/// so `n`, backspace, `y` was `ny`, and `y`, backspace, `n` a yes.
+#[tokio::test]
+async fn a_script_reads_from_a_terminal_as_bash_does() -> io::Result<()> {
+    use Do::{Send, Type};
+    use Signal::{SIGHUP, SIGINT, SIGTERM};
+    let ours = support::jbash(env!("CARGO_BIN_EXE_jbash"));
+    #[rustfmt::skip]
+    let cases: &[(&str, Steps<'_>)] = &[
+        ("read -p 'x? ' x; on", &[("x? ", Type("ab")), ("ab", Type("\x03"))]),
+        ("read -p 'x? ' x; on", &[("x? ", Type("ab\x7fc\n"))]),
+        ("read -p 'Go on? ' x; case $x in y*) echo yes;; *) echo no;; esac", &[("Go on? ", Type("y\x7fn\n"))]),
+        ("while read -p 'x? ' x; do on; done; echo end", &[("x? ", Type("a\n")), ("x? ", Type("\x03"))]),
+        ("read -p 'x? ' x; on; read x; on", &[("x? ", Type("ab\x04\x04")), ("on\r\n", Type("c\n"))]),
+        ("echo one; read x y; on; read -r x; on", &[("one\r\n", Type(" a  b \nc\\d\n"))]),
+        ("read -t 9 -p 'x? ' x </dev/tty; on", &[("x? ", Type("ab\n"))]),
+        ("trap 'echo bye' EXIT; read -p 'x? ' x; on", &[("x? ", Type("\x03"))]),
+        // Without what is typed on the screen, or without an end of the line.
+        ("read -sp 'x! ' x; on", &[("x! ", Type("ab\x7fc\n"))]),
+        ("read -sp 'x! ' x; on", &[("x! ", Type("ab\x03"))]),
+        ("read -sp 'x! ' x; on", &[("x! ", Send(SIGTERM))]),
+        ("trap 'echo bye' EXIT; read -sp 'x! ' x; on", &[("x! ", Type("ab\x03"))]),
+        ("read -n1 -p 'x! ' x; on", &[("x! ", Type("k"))]),
+        ("read -n1 -p 'x! ' x; on", &[("x! ", Send(SIGHUP))]),
+        ("read -sn1 -p 'x! ' x; on", &[("x! ", Type("\x03"))]),
+        ("read -n 3 -p 'x! ' x; on | cat -v", &[("x! ", Type("a\x7f\x04"))]),
+        ("read -d x -p 'x! ' x; on", &[("x! ", Type("a\nbx"))]),
+        ("for i in 1 2; do read -sn 1 -p 'x! ' x; on; done; read x; on", &[("x! ", Type("k")), ("x! ", Type("l")), ("l] on\r\n", Type("m\n"))]),
+    ];
+    for (script, steps) in cases {
+        let script = format!("on() {{ echo \"$? [$x] on\"; }}; {script}");
+        // The Bash of macOS leaves the terminal without an echo when a signal ends it. 5.3 does not.
+        let (screen, status, _) = at_terminal(Path::new("/bin/bash"), &script, steps).await?;
+        let ours = at_terminal(&ours, &script, steps).await?;
+        assert_eq!(ours, (screen, status, true), "{script}");
+    }
+    // What the Bash of macOS doesn't have.
+    let done = ExitStatus::default();
+    let interrupted = ExitStatus::from_raw(SIGINT as i32);
+    #[rustfmt::skip]
+    let cases: &[(&str, Steps<'_>, &str, ExitStatus)] = &[
+        ("read -st .05 -p 'x! ' x; echo $?", &[], "x! 142\r\n", done),
+        ("TMOUT=.05; read -p 'x? ' x; echo $?", &[], "x? 142\r\n", done),
+        ("echo -n 'x? '; mapfile -t a; echo \"[${a[*]}]\"", &[("x? ", Type("a\x7fb\nc\n\x04"))], "x? a\x08 \x08b\r\nc\r\n^D\x08\x08[b c]\r\n", done),
+        ("echo -n 'x? '; mapfile -t a; echo on", &[("x? ", Type("a\n")), ("a\r\n", Type("\x03"))], "x? a\r\n^C", interrupted),
+    ];
+    for (script, steps, screen, status) in cases {
+        let ours = at_terminal(&ours, script, steps).await?;
+        assert_eq!(ours, (screen.to_string(), *status, true), "{script}");
+    }
     Ok(())
 }
 
