@@ -51,6 +51,8 @@ JBash finished first in [93 of 93 runs across 12 shells](bench/results.md#loops-
 | 5,000 calls | 3.93 ms | **7.0×** |
 | Read 5,000 lines | 4.16 ms | **6.5×** |
 
+More runs cover [`rg`](bench/results.md#searches-with-rg-inside-the-shell), [Git reads](bench/results.md#git-reads-inside-the-shell) and [loops with `case` and `printf`](bench/results.md#loops-case-and-printf) inside the shell.
+
 ## Install
 
 macOS · Apple Silicon or Intel · Xcode Command Line Tools · [rustup](https://rustup.rs/) · Python 3.9+

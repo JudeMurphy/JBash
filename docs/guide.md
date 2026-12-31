@@ -40,7 +40,7 @@ Run a trusted script with `target/release/jbash path/to/script.sh arg1 arg2`. Us
 
 ### Keep an agent shell open
 
-When JCore is loaded, JBash automatically groups up to four compatible single reads already waiting in the session. Each keeps its request ID. A script or plan ends the group. Project searches reuse verified results and reader threads inside the session.
+When JCore is loaded, JBash automatically groups up to four compatible single reads already waiting in the session. Each keeps its request ID. A script or plan ends the group. The JCore library stays loaded for the whole session. Project searches read the files again each time.
 
 Use `--session` when a trusted runner needs the same directory, functions or variables across several approved requests. At 30 agents, [reusing a shell](benchmarks.md#persistent-agent-throughput) handled **11.67×** as many four-file checks per second as launching JBash for each request.
 
@@ -92,7 +92,7 @@ The [Rust dispatcher](../vendor/brush-core/src/fuse.rs) inspects parsed commands
 | `find DIR -name '*.rs' \| sort`, optionally followed by `head -20` | A literal name or one leading star. Optional `-type f` or `-print`. Physical walk up to 64 levels and 2 MiB of results. Sort accepts up to 65,536 records. |
 | `find DIR -name 'Cargo.toml' \| wc -l` | Same walk. Counts line breaks, including those embedded in paths. |
 | `grep -F TEXT FILE \| wc -l` or `grep -n TEXT FILE \| head -n 3` | One regular text file up to 8 MiB. Fixed strings or simple literal expressions, with optional line numbers. A miss gives grep status 1. |
-| `cat FILE \| wc -l` | One regular file up to 8 MiB. Counts newline bytes, including in binary input. |
+| `cat FILE \| wc -l` | One regular file up to 64 MiB. Counts newline bytes, including in binary input. |
 
 The shell runs ordinary stages for terminals, active traps, tracing and unsupported arguments, also when its caller ignores SIGPIPE and in mixed locales such as `LC_CTYPE=C` with another `LC_COLLATE`, or when macOS lacks a locale that a variable names, such as `POSIX.UTF-8`. From 64 KiB on, input to a truncating `head` stays on real pipes to preserve possible SIGPIPE behavior. Below that the writer counts as finished, with status 0. A search of folders with `rg` has its own rule, see below. [The tests](../tests/fusion.rs) use macOS kqueue to check that eligible examples actually avoid child processes.
 
@@ -118,7 +118,7 @@ For `cat file | head -5`, JBash reads at most 64 KiB to decide whether it can ru
 
 For `grep -n entry log | head -5 | cut -c1-20`, the matching JUtils reader checks accumulated output after each block. At 64 KiB of matches JBash starts the original programs, keeping the open input for native grep. Sparse searches still scan to the end and can run entirely in the shell. This threshold counts match output, so a long line can take more than 64 KiB to read.
 
-For long lines, use `u=~/.local/bin/jutils` and `LC_ALL=C "$u" tail -5 build.log | LC_ALL=C "$u" cut -c1-200`. JBash keeps just the selected columns, even when the script names JUtils explicitly. The same rule applies to `head`. A pipeline retains both entries in `PIPESTATUS`. The locale on `cut` determines whether columns count bytes or characters. The shell still delegates files over 8 MiB and ambiguous inputs before writing any bytes.
+For long lines, use `u=~/.local/bin/jutils` and `LC_ALL=C "$u" tail -5 build.log | LC_ALL=C "$u" cut -c1-200`. JBash keeps just the selected columns, even when the script names JUtils explicitly. The same rule applies to `head`. A pipeline retains both entries in `PIPESTATUS`. The locale on `cut` determines whether columns count bytes or characters. For these pipelines the shell still delegates files over 8 MiB and ambiguous inputs before writing any bytes.
 
 For one CLI batch use `LC_ALL=C "$u" batch tail -5 build.log :: cut -c1-200`. In an approved JCore or JUtils MCP read send `["preview","tail","5","200","build.log"]`. This returns a byte preview. If the boundary splits a UTF-8 character, decode `out_hex`.
 
@@ -232,7 +232,7 @@ JBash parses and executes commands itself. GNU Bash serves as a test oracle. The
 
 - **Rust SIMD.** The [literal scanner](../vendor/brush-core/src/literal.rs) uses NEON on Apple Silicon and checks for SSSE3 on Intel. Short inputs and unsupported CPUs take a scalar path. Use `--features rust-scan` to force scalar scanning.
 - **Strings and paths.** [Simple printf formats](../src/printf.rs) stream repeated string fields and separators through a bounded buffer after builtin lookup and redirection. In a format `\c` is text, as in Bash. The interpreter appends expanded words directly to the argument list, preserving field boundaries and empty arguments in `"$@"`. The [expander](../vendor/brush-core/src/expansion.rs) joins ordinary variables inside double quotes, reads positional arguments and trims literal prefixes or suffixes without building a pattern. It can read a scalar’s length or copy only the requested part of an ASCII string. It also counts array elements and selects ranges of positional arguments and indexed arrays directly. It replaces plain text as in `${x//a/b}`, also in [loops it runs as a whole](../vendor/brush-core/src/hot.rs), and takes the words of `{1..9}` or `x.{h,c}` as they are. `mapfile` reads in blocks. Complex arithmetic, Unicode string slices, patterns in a replacement and command substitutions use the general expander.
-- **Faster decisions.** The [interpreter](../vendor/brush-core/src/interp.rs) can inspect a string in `case` or `[[ ]]` without copying it. Simple patterns such as `src/*.rs` match directly. Compound patterns, case folding and fallthrough use the general matcher. [File tests](../src/condition.rs) check the filesystem after builtin resolution, without reusing old results.
+- **Faster decisions.** The [interpreter](../vendor/brush-core/src/interp.rs) can inspect a string in `case` or `[[ ]]` without copying it. Simple patterns such as `src/*.rs` and sets such as `[0-9]*` match directly. Compound patterns, case folding and fallthrough use the general matcher. [File tests](../src/condition.rs) check the filesystem after builtin resolution, without reusing old results.
 - **Fewer process launches.** [Simple builtins](../src/main.rs) such as `echo` and `cd` run after normal command resolution. A plain `cd` updates the working directory, `PWD` and `OLDPWD` through the same shell routines. Flags, `CDPATH` and physical directory mode use the full builtin. A single pipeline stage no longer needs a heap queue. Eligible external commands use macOS `posix_spawnp`. Commands that need descriptor remapping or foreground terminal control follow the general execution path.
 - **Behavior checked against Bash.** The [test harness](../examples/compat.rs) gives both shells identical synthetic inputs in separate directories. [Native tests](../tests/native.rs) exercise 10,000 parser inputs and compare the two scanners byte by byte. [System tests](../tests/system.rs) exercise job control, cancellation and descriptor cleanup.
 

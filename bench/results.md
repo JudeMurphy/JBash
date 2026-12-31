@@ -167,6 +167,65 @@ A shell that missed the universal JUtils package started a new process for every
 
 Run [the preview benchmark](head.py) with `python3 bench/head.py /path/to/old/jbash target/release/jbash --jutils ../JUtils/dist/jutils --seed 711257` and seed `811257`. Both JBash builds linked the same updated reader. The baseline used the dispatcher from `62eca04`. These medians cover 22 shuffled pairs on an Apple M3 Ultra with macOS 27.0.1 in the C locale. The benchmark uses `posix_spawn` for every shell and times the whole group from first launch to last exit.
 
+### Searches with `rg` inside the shell
+
+JBash now answers `rg` for files, folders and pipes itself. Median milliseconds until the last shell has finished, with the build just before this change → with it, next to macOS Dash with ripgrep.
+
+| Script | 1 shell | 10 shells | 30 shells |
+|---|---:|---:|---:|
+| `rg -n import src \| head -5`, many hits | 16.9 → 9.3, Dash 23.6 | 21.0 → 12.6, Dash 33.1 | 61.0 → 31.6, Dash 126 |
+| `rg -n import src \| cut -c1-200 \| head -40`, many hits | 17.8 → 8.4, Dash 25.2 | 49.1 → 23.6, Dash 74.0 | 131 → 66.5, Dash 170 |
+| The same with few hits | 135 → 94.0, Dash 207 | 1,275 → 855, Dash 1,324 | 4,038 → 1,914, Dash 4,082 |
+| The same in a small folder | 15.2 → 7.3, Dash 16.7 | 30.8 → 22.9, Dash 36.9 | 69.1 → 60.3, Dash 87.9 |
+
+These are 31, 21 and 9 shuffled rounds on an Apple M3 Ultra with macOS 27.0.1. The first three rows search a private source folder, the last one the source of JUtils. For one file, `rg -n 'fn main' src/main.rs` took 2.4 ms with one shell, down from 5.7 ms. Dash took 4.8 ms and macOS Bash 7.0 ms.
+
+A search also ends once `head` has its lines, as long as nothing in the script asks for its exit code. The table compares the build just before that change with the one after it, 19 or 20 shuffled pairs each.
+
+| Script | 1 shell | 10 shells | 30 shells |
+|---|---:|---:|---:|
+| `rg -n TEXT DIR \| cut -c1-200 \| head -20`, 1,000 hits in 7,595 files | 28.9 → 6.7 | 176 → 32.2 | 537 → 85.7 |
+| `rg -n TEXT DIR \| grep -v WORD \| head -30`, same files | 52.6 → 7.7 | 417 → 31.5 | 1,357 → 85.2 |
+| The first script in 45 files | 6.8 → 6.8, tie | 29.1 → 30.0, tie | 86.8 → 85.3, tie |
+
+Few real searches have that many hits. Over 539 searches from old agent sessions the mean gain was 5 to 6%.
+
+### Git reads inside the shell
+
+`git log`, `show` and `rev-parse` run in the shell in [common forms](../docs/guide.md#fuse-read-only-pipelines). `status --short` and `diff --stat` go to the matching `jutils` instead of Git. The table has median milliseconds in the JUtils checkout, with the build just before this change → with it, next to Dash.
+
+| Script | 1 shell | 10 shells | 30 shells |
+|---|---:|---:|---:|
+| `git log --oneline -5` | 8.2 → 2.4, Dash 8.3 | 13.6 → 5.3, Dash 13.6 | 40.6 → 27.5, Dash 42.8 |
+| Two `git rev-parse` in `$( )` | 12.3 → 2.3, Dash 14.6 | 20.0 → 4.6, Dash 22.4 | 41.0 → 16.9, Dash 49.9 |
+| `git status --short` | 9.1 → 4.0, Dash 9.2 | 17.5 → 8.4, Dash 16.9 | 64.1 → 34.4, Dash 72.0 |
+| `git diff --stat` | 7.5 → 3.8, Dash 7.5 | 13.3 → 7.7, Dash 12.6 | 34.2 → 30.2, Dash 34.1 |
+
+These are 31, 15 and 11 shuffled rounds. The new build was ahead of the old one in every round but one.
+
+### Loops, `case` and `printf`
+
+Median milliseconds with the build just before these changes → with them, startup included.
+
+| Work in one shell | 1 shell | 10 shells | 30 shells |
+|---|---:|---:|---:|
+| 1,000 rounds of `case` with sets such as `[1-3]?` | 10.8 → 2.5 | 12.4 → 4.1 | 29.9 → 13.8 |
+| 1,000 rounds with two trims such as `${p%[0-9]*}` | 11.1 → 5.8 | 12.7 → 7.3 | 29.7 → 20.6 |
+| 1,000 replacements `${v//[0-9 ]/_}` | 8.1 → 4.7 | 9.6 → 6.3 | 23.8 → 17.5 |
+| 1,000 matches with `[[ =~ ]]` | 6.0 → 4.1 | 7.7 → 5.6 | 19.4 → 15.5 |
+| 1,000 rounds of `case` with `+([0-9])5` | 6.7 → 4.1 | 8.2 → 5.7 | 20.6 → 16.1 |
+| 100 formatted `printf` lines into a file | 8.2 → 4.3 | 26.7 → 6.3 | 158 → 16.3 |
+| One function call | 2.0 → 2.0, tie | 3.4 → 3.4, tie | 11.7 → 11.5, tie |
+| `/bin/cat FILE \| /usr/bin/head -1` | 2.0 → 2.0, tie | 3.5 → 3.5, tie | 10.8 → 11.2, tie |
+
+Each cell has 31 shuffled pairs on December 30, 2026. A second run with another order had the same wins and ties. No other shell ran in these tests.
+
+A longer loop, `for i in {1..200000}; do x=${v//a/x}; done`, went from 364 to **22 ms** and from 66 to 20 MB of memory. zsh took 125 ms, macOS Bash 235 ms, Bash 5.3 253 ms and ksh 273 ms, all medians of 9 rounds with one shell. `mapfile` read 5,000 lines in 3.1 ms, down from 73 ms. Bash 5.3 took 8.5 ms.
+
+### Turns for program starts, tried and removed
+
+For a day at most twelve programs could start at the same moment on the whole Mac. The first runs with 30 shells had fewer long outliers. On a busy Mac nothing was left of that: scripts with eight background jobs or six programs in a row were faster with turns in 96 of 192 pairs. So JBash starts programs without waiting.
+
 ## Rust and Blood
 
 We wrote no part of JBash in Blood. The largest Rust hotspot we found accounted for 3.6% of a run. Even removing its entire cost would give at most a 1.04× speedup. See the [JUtils kernel comparisons](https://github.com/JudeMurphy/JUtils/blob/main/bench/results.md#rust-and-blood) for the work we did test in Blood.
@@ -197,7 +256,7 @@ Startup changes gained less than 5%. We avoided reading ahead across calls to `r
 Run `python3 bench/blood.py` with JBash and JUtils on your path, or pass a JBash executable as the first argument and `--jutils PATH`. The script generates its inputs from this checkout and synthetic files, and measures one binary at a time. It never applies the patch. We tested only on Apple silicon. We did not run on Intel.
 
 ## Limits
-- Dash starts about 1 ms faster. macOS Bash and Ksh start about as fast as JBash: `-c 'x=1'` takes 4.60 ms in JBash, 4.73 in macOS Bash, 4.99 in Ksh and 3.28 in Dash, median of 200 rounds on a busy Mac. An empty C program takes 3.97 ms, so Dash, which macOS starts from its system cache, stays ahead in very short scripts. The tables above were measured before this start became faster. An open Dash session also answers trivial commands faster.
+- Dash starts about 0.5 to 1 ms faster. macOS Bash and Ksh start about as fast as JBash: `-c 'x=1'` takes 4.60 ms in JBash, 4.73 in macOS Bash, 4.99 in Ksh and 3.28 in Dash, median of 200 rounds on a busy Mac. An empty C program takes 3.97 ms, so Dash, which macOS starts from its system cache, stays ahead in very short scripts. The tables above were measured before this start became faster. An open Dash session also answers trivial commands faster.
 - Terminal output, `$(...)` in a word and unsupported pipelines can require external programs.
 - JBash is not a full replacement for Bash. `select` does not work, and a `RETURN` trap set inside a function does not run. Namerefs, `disown`, `SECONDS=` and `RANDOM=` behave differently. Some failures return another exit code than in Bash, and error messages have other words. The [compatibility page](../docs/compatibility.md) has the details. Use Bash for scripts that need these.
 
