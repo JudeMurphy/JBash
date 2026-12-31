@@ -1716,3 +1716,20 @@ async fn a_block_leaves_the_codes_of_its_last_pipeline() -> io::Result<()> {
     .map(|code| format!("{show}{code}"));
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
+
+/// `cd` and `pushd` went into a folder that may not be searched, and all after them failed or, with
+/// a relative name, came from nowhere.
+#[tokio::test]
+async fn cd_needs_the_right_to_search() -> io::Result<()> {
+    like_bash(&[
+        "mkdir a; chmod 0 a; cd a || { chmod 700 a; echo stop; exit 3; }; echo went on",
+        "mkdir a; chmod 600 a; cd a; echo $?; cd ./a/; echo $?; pushd a; echo $?; CDPATH=.; cd a; echo $?; ls -d a; chmod 700 a",
+        "mkdir a; chmod 0 a; (cd a && echo in); { cd a && echo in; } | cat; x=$(cd a && echo in); echo \"$? $x\"; chmod 700 a",
+        "mkdir a; chmod +a 'everyone deny search' a; cd a; echo $?; chmod -N a; cd a; echo $?",
+        "mkdir a; chmod 100 a; cd a; echo $? ${PWD##*/}; cd ..; chmod 700 a",
+        "mkdir -p a/b; ln -s a/b l; cd l; echo $? ${PWD##*/}; cd ..; cd a/b/..; echo $? ${PWD##*/}; cd .; echo $?; pushd b >out; echo $?",
+        "echo x > f; cd f; echo $?; cd f/; echo $?; cd nosuch; echo $?; cd nosuch/..; echo $?; pushd f; echo $?",
+        "mkdir a; chmod 0 a; set -e; trap 'chmod 700 a' EXIT; cd a; echo no",
+    ])
+    .await
+}

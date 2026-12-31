@@ -45,15 +45,17 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     pub fn set_working_dir(&mut self, target_dir: impl AsRef<Path>) -> Result<(), error::Error> {
         let abs_path = self.absolute_path(target_dir.as_ref());
 
-        match std::fs::metadata(&abs_path) {
-            Ok(m) => {
-                if !m.is_dir() {
-                    return Err(error::ErrorKind::NotADirectory(abs_path).into());
-                }
+        // JBash: as `chdir`, looking up the dot needs the right to search the folder.
+        let dot = if abs_path.as_os_str().is_empty() {
+            ""
+        } else {
+            "."
+        };
+        if let Err(e) = std::fs::metadata(abs_path.join(dot)) {
+            if e.kind() == std::io::ErrorKind::NotADirectory {
+                return Err(error::ErrorKind::NotADirectory(abs_path).into());
             }
-            Err(e) => {
-                return Err(e.into());
-            }
+            return Err(e.into());
         }
 
         // Normalize the path (but don't canonicalize it).
