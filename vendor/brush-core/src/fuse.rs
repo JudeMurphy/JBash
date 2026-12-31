@@ -1157,7 +1157,8 @@ fn program(shell: &Shell<impl ShellExtensions>, name: &str) -> Option<std::path:
 /// Homebrew's ripgrep of a release that gives the same answers as the reader here. Another one can
 /// have other rules, so its program runs.
 fn known_ripgrep(program: &Path) -> bool {
-    let Ok(program) = fs::canonicalize(program) else {
+    // `realpath` opens folders, for which macOS lets only one process in at a time.
+    let Some(program) = jutils_reads::physical(program) else {
         return false;
     };
     let mut names = program.iter().rev().map(|name| name.to_str());
