@@ -420,6 +420,8 @@ fn regular(path: &Path) -> Option<fs::File> {
     if jutils_reads::private_path(path.as_os_str().as_bytes()) {
         return None;
     }
+    // Whoever writes to a FIFO would go on as soon as this opens it.
+    fs::metadata(path).ok().filter(fs::Metadata::is_file)?;
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)

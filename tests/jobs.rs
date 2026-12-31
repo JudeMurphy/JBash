@@ -511,6 +511,29 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
         .await
 }
 
+/// The shell opened a FIFO a second time when the program on its other side was gone already, and
+/// waited for ever: `cat < p` looked at it first, and SIGCHLD starts an interrupted `open` again.
+#[tokio::test]
+async fn a_fifo_is_opened_once() -> io::Result<()> {
+    // It takes some rounds until the other side is fast enough.
+    let runs = [
+        "for i in {1..20}; do { exec 3> p; } & cat < p; done",
+        "for i in {1..20}; do echo a > p & x=$(tr a b < p); done",
+        // This SIGCHLD comes earlier than that of the end.
+        "for i in {1..200}; do { : > p; kill -CHLD $$; } & read x < p; done",
+        "for i in {1..200}; do { : < p; kill -CHLD $$; } & : > p; done",
+    ]
+    .map(|code| async move {
+        let tmp = TempDir::new()?;
+        let code = format!("mkfifo p; {code}; echo end");
+        let ours = run(jbash(tmp.path()).args(["-c", &code]), "").await;
+        assert!(ours.expect(&code).stdout.ends_with(b"end\n"), "{code}");
+        io::Result::Ok(())
+    });
+    futures::future::try_join_all(runs).await?;
+    Ok(())
+}
+
 /// A signal with a handler had to wait for input, in front of a FIFO for ever. With any handler
 /// the shell never saw the end of a FIFO.
 #[tokio::test]

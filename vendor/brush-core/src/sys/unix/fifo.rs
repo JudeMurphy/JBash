@@ -13,11 +13,29 @@ use std::{
 use nix::{
     errno::Errno,
     libc,
-    sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction},
+    sys::signal::{SaFlags, SigAction, SigHandler, SigSet, SigmaskHow, Signal, sigaction},
 };
 
 use super::poll::{Woken, wait_for_read};
 use crate::traps::Watch;
+
+/// SIGCHLD has to wait while this thread opens a file. A job that opens the other side of a FIFO can
+/// end before the shell goes on, and Darwin would then start the interrupted call again, for ever.
+pub(crate) struct NoSigchld(nix::Result<SigSet>);
+
+impl NoSigchld {
+    pub(crate) fn new() -> Self {
+        Self(SigSet::from(Signal::SIGCHLD).thread_swap_mask(SigmaskHow::SIG_BLOCK))
+    }
+}
+
+impl Drop for NoSigchld {
+    fn drop(&mut self) {
+        if let Ok(before) = self.0 {
+            let _ = before.thread_set_mask();
+        }
+    }
+}
 
 /// Makes a call on a thread of its own, so that the shell's thread sees signals and the time
 /// meanwhile. Returns why it has given up if the call was not faster.
