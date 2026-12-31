@@ -5,6 +5,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
+use jutils_reads::current_dir;
+#[cfg(not(target_os = "macos"))]
+use std::env::current_dir;
 use tokio::sync::Mutex;
 
 use crate::{
@@ -268,7 +272,7 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             args: options.shell_args.unwrap_or_default(),
             version: options.shell_version,
             product_display_str: options.shell_product_display_str,
-            working_dir: options.working_dir.map_or_else(std::env::current_dir, Ok)?,
+            working_dir: options.working_dir.map_or_else(current_dir, Ok)?,
             builtins: options.builtins,
             parser_impl: options.parser,
             key_bindings: options.key_bindings,
