@@ -2007,7 +2007,10 @@ async fn folder_searches_with_grep_skip_children() -> io::Result<()> {
         for (code, forks) in [
             ("grep -rn fn src", false),
             ("grep -rl fn src 2>/dev/null | sort", false),
-            ("grep -rniE 'FN|abc' src --include='*.rs' | cut -c1-9 | sort -u", false),
+            (
+                "grep -rniE 'FN|abc' src --include='*.rs' | cut -c1-9 | sort -u",
+                false,
+            ),
             ("cd src && grep -rn fn . | grep -v abc | tail -n 2", false),
             ("grep -rnC1 'fn b' src | wc -l", false),
             ("grep -r absent src || grep -rh 'fn a' src", false),
@@ -2042,13 +2045,19 @@ async fn folder_searches_with_grep_end_with_the_last_line_for_head() -> io::Resu
     let mut wrong = Vec::new();
     for (code, early) in [
         ("grep -rn one t last | head -5", true),
-        ("grep -rn . t last | grep -v two | cut -c1-9 | head -n 5", true),
+        (
+            "grep -rn . t last | grep -v two | cut -c1-9 | head -n 5",
+            true,
+        ),
         ("if grep -rl one t last | head -1; then echo yes; fi", true),
         ("grep -rn one t last | sort | head -5", false),
         ("grep -rn one t last | head -500", false),
         ("grep -rn one t last | wc -l", false),
         ("grep -rn one t last", false),
-        ("grep -rn one t last | sort | head -5; echo $PIPESTATUS", false),
+        (
+            "grep -rn one t last | sort | head -5; echo $PIPESTATUS",
+            false,
+        ),
         ("eval 'grep -rn one t last | sort | head -5'", false),
     ] {
         let own = run(jbash(home).args(["-c", code]), "").await?;
@@ -2071,7 +2080,10 @@ async fn folder_searches_with_grep_name_a_path_where_grep_does() -> io::Result<(
     fs::create_dir_all(home.join("t/a"))?;
     fs::create_dir_all(home.join("open"))?;
     for name in 0..150 {
-        fs::write(home.join(format!("t/a/{name}")), "one more line than before\n".repeat(4))?;
+        fs::write(
+            home.join(format!("t/a/{name}")),
+            "one more line than before\n".repeat(4),
+        )?;
         fs::write(home.join(format!("open/{name}")), "one\n")?;
     }
     fs::set_permissions(home.join("t/a/77"), fs::Permissions::from_mode(0))?;
@@ -2120,10 +2132,17 @@ async fn an_answer_that_cannot_be_written_has_the_code_of_its_tool() -> io::Resu
             out.seek(SeekFrom::Start(i64::MAX as u64 - 1))?;
             let child = cmd.args(["-c", code]).stdout(out).spawn()?;
             let out = child.wait_with_output().await?;
-            io::Result::Ok((out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned()))
+            io::Result::Ok((
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr).into_owned(),
+            ))
         };
         let own = ask(jbash(home)).await?;
-        assert_eq!(own, ask(shell(Path::new("/bin/bash"), home)).await?, "{code}");
+        assert_eq!(
+            own,
+            ask(shell(Path::new("/bin/bash"), home)).await?,
+            "{code}"
+        );
     }
     Ok(())
 }
