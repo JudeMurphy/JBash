@@ -1643,3 +1643,16 @@ async fn a_set_takes_what_is_quoted_as_it_is() -> io::Result<()> {
     ])
     .await
 }
+
+/// A folder that `$(< )` was to read ended the script. The status is that of the Bash of macOS,
+/// in 5.3 it is 0.
+#[tokio::test]
+async fn a_folder_has_nothing_to_read() -> io::Result<()> {
+    like_bash(&[
+        "x=$(< .) || echo caught; echo on",
+        "x=1; x=$(< /); echo \"$? [$x]\"; echo \"a$(< .)b\" $?; x=$(< .)$(echo hi); echo $? $x",
+        "f() { local x; x=$(< .) && echo no; echo $?; }; f; if x=`< .`; then echo no; fi",
+        "trap 'echo err' ERR; x=$(< .); echo on; trap - ERR; set -e; x=$(< .); echo no",
+    ])
+    .await
+}

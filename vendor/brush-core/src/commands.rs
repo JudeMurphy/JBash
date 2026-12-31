@@ -1401,6 +1401,13 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
                 shell.set_last_exit_status(1);
                 Ok(String::new())
             }
+            // JBash: a folder, for example. As the Bash of macOS it says nothing.
+            Err(err)
+                if matches!(err.kind(), ErrorKind::IoError(err) if err.raw_os_error().is_some()) =>
+            {
+                shell.set_last_exit_status(1);
+                Ok(String::new())
+            }
             Err(err) => Err(err),
         };
     }
