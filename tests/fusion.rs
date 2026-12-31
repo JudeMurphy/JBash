@@ -549,6 +549,40 @@ async fn single_reads_delegate_before_effects() -> io::Result<()> {
     Ok(())
 }
 
+/// A read asks each folder of PATH once and stops where its own tool is. Whatever else has the name
+/// there decides as in Bash, also when it comes, goes or changes between two commands.
+#[tokio::test]
+async fn reads_find_their_tool_as_bash_does() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    let start = "rm -rf a b grep; mkdir a b; s=/usr/bin:/bin; PATH=$PWD/a:$s
+        mine() { printf '#!/bin/sh\necho mine\n' > $1/grep; chmod ${2-700} $1/grep; }
+        alone() { grep -c fn src/a.rs 2>/dev/null; echo $?; }
+        piped() { grep fn src/a.rs 2>/dev/null | head -1; }; place() { hash -t grep 2>/dev/null; };";
+    for code in [
+        // Only a program that ran alone is remembered.
+        "alone; mine a; alone; piped; place; hash -r; piped; alone; place",
+        "piped; mine a; piped; alone; rm a/grep; piped; alone; hash -r; alone",
+        "set +h; alone; mine a; alone; rm a/grep; alone",
+        "alone; mine a; PATH=$PWD/b:$PATH; alone; mine b; piped; alone; PATH=$s; alone; type grep",
+        "alone; mine a; eval 'grep -c fn src/a.rs'; (alone; hash -r; alone); alone; x=$(alone); echo $x",
+        // Something else has the name.
+        "mine a 600; alone; piped; place; chmod 700 a/grep; piped; alone",
+        "mkdir a/grep; alone; piped; place; command -v grep",
+        "ln -s gone a/grep; alone; place; mine .; ln -sf ../grep a/grep; alone; hash -r; alone",
+        "ln -s grep a/grep; alone; piped; place",
+        "mine a; chmod 0 a; alone; piped; chmod 700 a; piped; alone",
+        // Folders without a name of their own, twice, missing, and a file instead of one.
+        "mine .; for p in '' . ./. ./b/..; do PATH=$p:$s; piped; alone; place; cd src; place; cd ..; done",
+        "mine a; for p in $PWD/b:$PWD/b $PWD/none:$PWD/src/a.rs a $PWD/a/ $PWD/b/../a; do PATH=$p:$s; piped; alone; done",
+        "mine .; PATH=$s:; alone; PATH=$s; HOME=$PWD; PATH='~':$s; piped; alone; unset PATH; alone",
+    ] {
+        compare(home, &format!("{start} {code}"), true).await?;
+    }
+    Ok(())
+}
+
 /// The kernel gives the path of the folder that the shell starts in. It also has one for a folder
 /// that is gone, and `getcwd` knows paths that are too long for it.
 #[tokio::test]

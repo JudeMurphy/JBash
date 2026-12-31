@@ -182,7 +182,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     }
 
     /// JBash: remembers where a program was found.
-    fn remember_place(&mut self, name: String, place: PathBuf) {
+    pub(crate) fn remember_place(&mut self, name: String, place: PathBuf) {
         if self.options().remember_command_locations {
             let dotted = |dir: &str| dir.is_empty() || dir.starts_with('.');
             let through_here = self.path_var().split(':').any(dotted) && {

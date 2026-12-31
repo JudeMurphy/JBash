@@ -77,6 +77,8 @@ struct Files<'a> {
     output: Vec<&'a IoRedirect>,
     /// Whether they give the standard output another place.
     moved: bool,
+    /// Where PATH leads for the last command, if that is a tool of macOS and not remembered yet.
+    found: &'static str,
 }
 
 /// The standard input of the first command.
@@ -245,7 +247,11 @@ pub(crate) async fn run(
         if name == commands[0].1 {
             // In a scope of its own, as a command. The one around it can be that of an `eval`.
             let mut scoped = shell.enter_scope(EnvironmentScope::Command);
-            let _ = scoped.resolve_external_command(name);
+            if files.found.is_empty() {
+                let _ = scoped.resolve_external_command(name);
+            } else {
+                scoped.remember_place(name.to_owned(), files.found.into());
+            }
         }
         shell.update_last_arg_variable(Some(arg));
     }
@@ -1002,17 +1008,39 @@ fn stage<'a>(
             return None;
         }
     } else if name == tool && tool != "git" {
-        let system_first = expected.starts_with("/usr/bin/")
-            && shell.env_str("PATH")?.split(':').next() == Some("/usr/bin");
         if let Some(cached) = shell.remembered_place(name) {
             if cached != Path::new(expected) {
                 return None;
             }
-        } else if !system_first && shell.resolve_command_in_path(name)? != Path::new(expected) {
+        } else if leads_to(&shell.path_var(), name, expected) {
+            files.found = expected;
+        } else if shell.resolve_command_in_path(name)? != Path::new(expected) {
             return None;
         }
     }
     Some((cmd, tool, scoped))
+}
+
+/// Whether PATH leads from this name to this tool, which can run. One question for each folder is
+/// enough while nothing there has the name. Everything else is left to the ordinary search.
+fn leads_to(path: &str, name: &str, tool: &str) -> bool {
+    use nix::{errno::Errno, unistd};
+    let mut seen = Vec::with_capacity(32);
+    for folder in path.split(':') {
+        if seen.contains(&folder) {
+            continue;
+        }
+        let place = format!("{folder}/{name}");
+        if !folder.starts_with('/') || place == tool {
+            return place == tool;
+        }
+        let missing = unistd::access(place.as_str(), unistd::AccessFlags::X_OK);
+        if !matches!(missing, Err(Errno::ENOENT | Errno::ENOTDIR)) {
+            return false;
+        }
+        seen.push(folder);
+    }
+    false
 }
 
 /// The program that this name starts.
