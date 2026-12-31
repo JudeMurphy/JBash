@@ -53,7 +53,7 @@ pub fn shell(exe: &Path, home: &Path) -> Command {
 
 /// Ends a shell and all it started, unless it has ended. A test that fails drops the others it
 /// runs at the same time, and an endless loop among them must not go on.
-struct Group(Option<Pid>);
+pub struct Group(pub Option<Pid>);
 
 impl Drop for Group {
     fn drop(&mut self) {

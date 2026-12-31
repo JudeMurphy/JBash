@@ -10,7 +10,7 @@ use nix::{
     unistd::Pid,
 };
 use std::{io, os::unix::process::ExitStatusExt, path::Path, time::Duration};
-use support::{TempDir, finish, run, shell};
+use support::{Group, TempDir, finish, run, shell};
 use tokio::{process::Command, time::timeout};
 
 fn jbash(home: &Path) -> Command {
@@ -898,16 +898,17 @@ async fn ends(exe: &Path, code: &str, seconds: u64) -> io::Result<[String; 3]> {
     let tmp = TempDir::new()?;
     let child = shell(exe, tmp.path()).args(["-c", code]).spawn()?;
     let group = Pid::from_raw(child.id().unwrap() as i32);
+    // Also ends what is left when another check fails while this one waits.
+    let mut guard = Group(Some(group));
     let output = finish(child, seconds).await?;
     let left = async {
         while killpg(group, None).is_ok() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     };
-    if timeout(Duration::from_secs(5), left).await.is_err() {
-        let _ = killpg(group, Signal::SIGKILL);
-        return Err(io::Error::other("something still runs"));
-    }
+    let ended = timeout(Duration::from_secs(5), left).await;
+    ended.map_err(|_| io::Error::other("something still runs"))?;
+    guard.0 = None;
     let file = std::fs::read(tmp.path().join("f")).unwrap_or_default();
     Ok([output.stdout, output.stderr, file].map(|b| String::from_utf8_lossy(&b).into_owned()))
 }
