@@ -22,13 +22,47 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+/// A folder with scripts that have already run. macOS checks each new program before its first
+/// start. With some hundred at once the checking program crashed, and for seconds nobody on the Mac
+/// could start another one. So a test makes each script once, and its shells get links to it.
+async fn scripts<const N: usize>(
+    names: [&str; N],
+    text: impl Fn(&str) -> String,
+) -> io::Result<TempDir> {
+    let dir = TempDir::new()?;
+    for name in names {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(&path, format!("#!/bin/sh\necho {}\n", text(name)))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        tokio::process::Command::new(&path).output().await?;
+    }
+    Ok(dir)
+}
+
+/// Two shells that both find no script would also be the same.
+async fn finds(code: &str, output: &str) -> io::Result<()> {
+    let dir = TempDir::new()?;
+    let bash = shell(Path::new("/bin/bash"), dir.path())
+        .args(["-c", code])
+        .spawn()?;
+    let out = finish(bash, 5).await?;
+    assert_eq!(String::from_utf8_lossy(&out.stdout), output, "{code}");
+    Ok(())
+}
+
 /// The shell went on with the program that it had found first, also from a folder that was no
 /// longer in PATH, and looked up a relative folder from where it had started.
 #[tokio::test]
 async fn a_program_comes_from_the_present_path() -> io::Result<()> {
-    let make = "for d in a b sub/bin start/bin; do mkdir -p $d; \
-        printf '#!/bin/sh\\necho %s \"${0#$PWD/}\"\\n' $d > $d/foo; chmod +x $d/foo; done; \
-        s=/usr/bin:/bin; cd start; PATH=";
+    let text = |name: &str| format!("{name} \"${{0#$PWD/}}\"");
+    let made = scripts(["a", "b", "sub/bin", "start/bin"], text).await?;
+    let make = format!(
+        "for d in a b sub/bin start/bin; do mkdir -p $d; ln {}/$d $d/foo; done; \
+        s=/usr/bin:/bin; cd start; PATH=",
+        made.path().display()
+    );
+    finds(&format!("{make}../a:$s; foo"), "a ../a/foo\n").await?;
     let codes = [
         "../a:$s; foo; PATH=../b:$s; foo",
         "$PWD/../a:$s; foo; PATH=$PWD/../b:$s; foo; hash -t foo 2>/dev/null | wc -l",
@@ -47,15 +81,27 @@ async fn a_program_comes_from_the_present_path() -> io::Result<()> {
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 
-/// Three folders with a program `foo` of their own, one of them with a `cat`, too.
-const FOLDERS: &str = "export root=$PWD; for d in a b sub/bin; do mkdir -p $d; \
-        printf '#!/bin/sh\necho %s \"${0#$root/}\"\n' $d > $d/foo; chmod +x $d/foo; done; \
-        printf '#!/bin/sh\necho own cat\n' > b/cat; chmod +x b/cat; echo text | tee t > b/t; \
-        s=/usr/bin:/bin; PATH=";
+/// Three folders with a program `foo` of their own, one of them with a `cat`, too. The code makes
+/// them out of the scripts beside it.
+async fn folders() -> io::Result<(TempDir, String)> {
+    let text = |name: &str| match name {
+        "cat" => "own cat".to_owned(),
+        folder => format!("{folder} \"${{0#$root/}}\""),
+    };
+    let made = scripts(["a", "b", "sub/bin", "cat"], text).await?;
+    let from = made.path().display();
+    let code = format!(
+        "export root=$PWD; for d in a b sub/bin; do mkdir -p $d; ln {from}/$d $d/foo; done; \
+        ln {from}/cat b/cat; echo text | tee t > b/t; s=/usr/bin:/bin; PATH="
+    );
+    finds(&format!("{code}b:$s; foo; cat t"), "b b/foo\nown cat\n").await?;
+    Ok((made, code))
+}
 
 /// Behind `.` in PATH the shell kept the program of the folder it had been in before.
 #[tokio::test]
 async fn a_program_is_looked_up_again_after_cd() -> io::Result<()> {
+    let (_made, make) = folders().await?;
     let codes = [
         ".:$PWD/b:$s; foo; cd a; foo; cd ..; foo; x=$(hash -t foo; type foo); echo ${x//$root/}",
         ":$PWD/b:$s; foo; cd a; foo | cat; x=$(foo); echo $x",
@@ -76,7 +122,7 @@ async fn a_program_is_looked_up_again_after_cd() -> io::Result<()> {
         "$PWD/a:$PWD/b:$s; foo; rm a/foo; hash -r foo; echo $?; foo; hash -t foo | wc -l",
         "$PWD/a:$s; hash -r foo no/slash nowhere cat 2>/dev/null; echo $?; hash -t foo cat | wc -l",
     ]
-    .map(|code| format!("{FOLDERS}{code}"));
+    .map(|code| format!("{make}{code}"));
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 
@@ -94,6 +140,7 @@ async fn hash_passes_over_functions_and_builtins() -> io::Result<()> {
 /// After `cd` the shell still said `./foo` where there is none, or the place behind `.`.
 #[tokio::test]
 async fn the_shell_names_the_program_that_it_would_run() -> io::Result<()> {
+    let (_made, make) = folders().await?;
     let codes = [
         ".:$s; cd a; foo; cd ..; hash -t foo; echo $?; command -v foo; echo $?; type -p foo; echo $?; \
             type foo; echo $?; command -V foo; echo $?; foo; echo $?",
@@ -106,7 +153,7 @@ async fn the_shell_names_the_program_that_it_would_run() -> io::Result<()> {
         "$s; hash -p foo foo; foo; echo $?; hash -t foo; cd a; foo; hash -t foo; cd ../b; mv foo ls; \
             hash -p ls ls; ls; cd ..; ls > /dev/null; echo $?; hash -t ls",
     ]
-    .map(|code| format!("{FOLDERS}{code}"));
+    .map(|code| format!("{make}{code}"));
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 
@@ -114,8 +161,12 @@ async fn the_shell_names_the_program_that_it_would_run() -> io::Result<()> {
 /// named with `hash -p`, whoever had put it there.
 #[tokio::test]
 async fn a_place_from_hash_p_wins_over_a_planted_file() -> io::Result<()> {
-    let make = "printf '#!/bin/sh\necho planted\n' > cat; chmod +x cat; mkdir a; echo text > t; \
-        s=/usr/bin:/bin; PATH=";
+    let made = scripts(["planted"], str::to_owned).await?;
+    let make = format!(
+        "ln {}/planted cat; mkdir a; echo text > t; s=/usr/bin:/bin; PATH=",
+        made.path().display()
+    );
+    finds(&format!("{make}.:$s; cat t"), "planted\n").await?;
     let runs = "cat t; cat t | cat; x=$(cat t); echo $x; (cat t); cat t & wait; command cat t; \
         f() { cat t; }; f; eval 'cat t'; type cat; type -p cat; command -v cat; hash -t cat; \
         cd a; cat ../t; cd ..; exec cat t";
@@ -161,10 +212,14 @@ async fn a_place_from_hash_p_wins_over_a_planted_file() -> io::Result<()> {
 /// After one command with a PATH of its own the shell had forgotten what `hash -p` had said.
 #[tokio::test]
 async fn a_path_for_one_command_changes_no_places() -> io::Result<()> {
-    let make = "root=$PWD; for d in a b safe; do mkdir $d; for n in cat foo; do \
-        printf '#!/bin/sh\necho %s\n' $d > $d/$n; chmod +x $d/$n; done; done; echo text > t; \
-        g() { cat t; }; say() { x=$(type cat; hash -t foo); echo ${x//$root/}; }; exec 2>/dev/null; \
-        s=/usr/bin:/bin; PATH=$PWD/b:$s; hash -p $PWD/safe/cat cat; ";
+    let made = scripts(["a", "b", "safe"], str::to_owned).await?;
+    let make = format!(
+        "root=$PWD; for d in a b safe; do mkdir $d; for n in cat foo; do ln {}/$d $d/$n; done; done; \
+        echo text > t; g() {{ cat t; }}; say() {{ x=$(type cat; hash -t foo); echo ${{x//$root/}}; }}; \
+        exec 2>/dev/null; s=/usr/bin:/bin; PATH=$PWD/b:$s; hash -p $PWD/safe/cat cat; ",
+        made.path().display()
+    );
+    finds(&format!("{make}foo; cat t"), "b\nsafe\n").await?;
     let codes = [
         "PATH=$s cat t; cat t; say",
         "PATH=$s command cat t; cat t; say",
