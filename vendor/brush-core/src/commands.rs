@@ -1267,7 +1267,20 @@ pub(crate) async fn invoke_shell_function(
     // Apply any redirects specified at function definition-time.
     if let Some(redirects) = redirects {
         for redirect in &redirects.0 {
-            interp::setup_redirect(context.shell, &mut context.params, redirect).await?;
+            let (shell, params) = (&mut *context.shell, &mut context.params);
+            let Err(err) = interp::setup_redirect(shell, params, redirect).await else {
+                continue;
+            };
+            // As in Bash the call fails, and the script goes on.
+            if let Some(ended) = err.from_handler() {
+                return Ok(ended.into());
+            }
+            if err.is_fatal() || err.is_unset() || err.is_arithmetic() || err.is_bad_substitution()
+            {
+                return Err(err);
+            }
+            let _ = shell.display_error(&mut params.stderr(shell), &err);
+            return Ok(ExecutionResult::general_error().into());
         }
     }
 

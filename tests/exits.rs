@@ -618,6 +618,19 @@ async fn a_new_job_can_be_killed() -> io::Result<()> {
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 
+/// A function whose own redirection failed ended the script.
+#[tokio::test]
+async fn a_function_without_its_files_fails_alone() -> io::Result<()> {
+    like_bash(&[
+        "f() { echo in; } <no; f || echo $?; { f; echo $?; }; (f; echo $?); x=$(f; echo $?); echo $x; f",
+        "f() { echo in; } <no; { f; echo $?; } & wait; for i in 1 2; do f; echo $i; done; if f; then :; else echo $?; fi",
+        "f() { echo in; } >&7; g() { f; echo $?; }; g; f | cat; trap 'echo err' ERR; f; set -e; f || echo or; f; echo no",
+        "f() { echo in; } <$((1/0)); f; echo no",
+        "set -u; f() { echo in; } <$no; f; echo no",
+    ])
+    .await
+}
+
 /// `exec > log` in a redirected group, function, subshell or job wrote elsewhere.
 #[tokio::test]
 async fn exec_changes_the_files_of_what_it_is_in() -> io::Result<()> {
