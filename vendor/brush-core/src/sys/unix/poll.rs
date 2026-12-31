@@ -101,12 +101,15 @@ impl Input {
         };
         let fd = file.try_borrow_as_fd().ok()?;
         let stat = fstat(fd).ok()?;
-        let mode = nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETFL).ok()?;
+        let is_output = || {
+            let mode = nix::fcntl::fcntl(fd, nix::fcntl::FcntlArg::F_GETFL);
+            mode.is_ok_and(|mode| mode & nix::libc::O_ACCMODE == nix::libc::O_WRONLY)
+        };
         let kind = match SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT {
-            // A read fails at once, and nothing ever tells of input.
-            _ if mode & nix::libc::O_ACCMODE == nix::libc::O_WRONLY => Kind::Device,
             SFlag::S_IFREG => Kind::File,
             SFlag::S_IFDIR => Kind::Folder,
+            // A read fails at once, and nothing ever tells of input.
+            _ if is_output() => Kind::Device,
             SFlag::S_IFCHR if nix::unistd::isatty(fd).ok()? => Kind::Terminal,
             SFlag::S_IFCHR => Kind::Device,
             // Others are on no volume.
