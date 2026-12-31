@@ -425,11 +425,15 @@ impl OpenFiles {
         }
     }
 
-    /// JBash: makes the standard files of the shell those of the process.
+    /// JBash: makes the standard files of the shell those of the process, unless code on another
+    /// thread still uses the old ones.
     #[cfg(target_os = "macos")]
     pub(crate) fn settle(&mut self) -> Result<(), error::Error> {
         use std::{io::Write as _, os::fd::AsRawFd as _};
 
+        if crate::background::needs_shell() {
+            return Ok(());
+        }
         let _ = std::io::stdout().flush();
         // Before the first number changes: any of them can stand for the old files.
         let mut standard = [None, None, None];

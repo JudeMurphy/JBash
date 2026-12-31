@@ -48,6 +48,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         &mut self.last
     }
 
+    /// JBash: returns whether this process is there for a job that hasn't started yet, so that
+    /// what is redirected now are the files of the process.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn prepares_job(&self) -> bool {
+        self.traps.own_process && self.last.is_none()
+    }
+
     /// JBash: notes a pipeline that starts, in the shell of a background job.
     pub(crate) fn enter_pipeline(&mut self, pipeline: &brush_parser::ast::Pipeline) {
         use brush_parser::ast::Command;

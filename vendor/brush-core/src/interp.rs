@@ -701,6 +701,8 @@ fn start_process<SE: extensions::ShellExtensions>(
                     ExecutionResult::new(1)
                 }
             };
+            // A substitution on another thread that reads from the job sees its end.
+            drop((shell, params));
             background::finish().await;
             result.exit_code.into()
         })
@@ -3036,14 +3038,27 @@ fn setup_process_substitution(
         additional: vec![],
     };
     child_params.give_files(&mut subshell);
-    let running = background::start(format!("{kind}{subshell_cmd}"));
-    shell.task_spawner().spawn_apart(async move {
-        let depth = subshell.call_stack().function_call_depth();
-        *subshell.last_mut() = Some(background::Last::new(Some(&running.0), &list, depth));
-        // Intentionally ignore the result of the subshell command.
-        let result = run_background(&list, &mut subshell, &mut child_params).await;
-        let _ = subshell.leave_subshell(result, &child_params).await;
-    });
+    let mut job = Some((list, subshell, child_params));
+    // JBash: a thread shares the files of the process, which become those of the job next. It
+    // would read what it writes. As in Bash the substitution is a process of its own there.
+    #[cfg(target_os = "macos")]
+    if shell.prepares_job()
+        && sys::unix::fork::is_possible()
+        && let Some(child) = start_process(&mut job, true)
+    {
+        drop(child.reaped_by(shell.task_spawner()));
+        job = None;
+    }
+    if let Some((list, mut subshell, mut child_params)) = job {
+        let running = background::start(format!("{kind}{subshell_cmd}"));
+        shell.task_spawner().spawn_apart(async move {
+            let depth = subshell.call_stack().function_call_depth();
+            *subshell.last_mut() = Some(background::Last::new(Some(&running.0), &list, depth));
+            // Intentionally ignore the result of the subshell command.
+            let result = run_background(&list, &mut subshell, &mut child_params).await;
+            let _ = subshell.leave_subshell(result, &child_params).await;
+        });
+    }
 
     // Starting at 63 (a.k.a. 64-1)--and decrementing--look for an
     // available fd.

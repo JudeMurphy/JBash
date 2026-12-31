@@ -891,3 +891,107 @@ fn a_trap_runs_before_the_next_command() -> io::Result<()> {
     assert_eq!(wrong, None, "the number of signals sent and handled");
     Ok(())
 }
+
+/// Runs a script and returns its output, its errors and what it wrote into the file `f`. All it
+/// started must have ended by then.
+async fn ends(exe: &Path, code: &str, seconds: u64) -> io::Result<[String; 3]> {
+    let tmp = TempDir::new()?;
+    let child = shell(exe, tmp.path()).args(["-c", code]).spawn()?;
+    let group = Pid::from_raw(child.id().unwrap() as i32);
+    let output = finish(child, seconds).await?;
+    let left = async {
+        while killpg(group, None).is_ok() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    if timeout(Duration::from_secs(5), left).await.is_err() {
+        let _ = killpg(group, Signal::SIGKILL);
+        return Err(io::Error::other("something still runs"));
+    }
+    let file = std::fs::read(tmp.path().join("f")).unwrap_or_default();
+    Ok([output.stdout, output.stderr, file].map(|b| String::from_utf8_lossy(&b).into_owned()))
+}
+
+/// The substitution had what it read as its output, so `{ ls no; } 2> >(tee f >&2) &` wrote the
+/// same line for ever.
+#[tokio::test]
+async fn a_job_writes_into_a_process_substitution() -> io::Result<()> {
+    const NO: &str = "ls: no: No such file or directory\n";
+    let checks = [
+        ("ls no 2> >(tee f >&2) & wait", ["", NO, NO]),
+        ("{ ls no; } 2> >(tee f >&2) & wait", ["", NO, NO]),
+        ("{ echo hi; } > >(tee f) & wait", ["hi\n", "", "hi\n"]),
+        ("echo hi > >(cat) & wait", ["hi\n", "", ""]),
+        ("echo hi > >(cat; echo end) & wait", ["hi\nend\n", "", ""]),
+        ("f() { echo hi; }; f > >(cat) & wait", ["hi\n", "", ""]),
+        (
+            "(sleep 0.05; echo late) > >(cat) & wait",
+            ["late\n", "", ""],
+        ),
+        ("echo hi > >(sleep 0.05; cat) & wait", ["hi\n", "", ""]),
+        ("echo hi > >(cat > >(cat)) & wait", ["hi\n", "", ""]),
+        ("exec 3>&1; echo hi > >(cat >&3) & wait", ["hi\n", "", ""]),
+        (
+            "{ echo a; ls no; } > >(tee f) 2> >(cat >&2) & wait",
+            ["a\n", NO, "a\n"],
+        ),
+        // What comes before it counts for the substitution, too.
+        (
+            "cat 2> f < <(echo e >&2; echo in) & wait",
+            ["in\n", "", "e\n"],
+        ),
+        (
+            "cat < <(echo e >&2; echo in) 2> f & wait",
+            ["in\n", "e\n", ""],
+        ),
+        // The job's own files change later.
+        ("{ exec > >(tee f); echo hi; } & wait", ["hi\n", "", "hi\n"]),
+        (
+            "{ exec > >(while read -r l; do echo $l; done); echo hi; } & wait",
+            ["hi\n", "", ""],
+        ),
+        (
+            "{ echo a > >(sleep 0.05; cat); exec > f; echo b; } & wait",
+            ["a\n", "", "b\n"],
+        ),
+    ];
+    let checks = checks.iter().map(|(code, expected)| async move {
+        // A circle through a file ends at the limit.
+        let code = format!("ulimit -f 64; {code}");
+        for exe in [
+            Path::new("/bin/bash"),
+            &support::jbash(env!("CARGO_BIN_EXE_jbash")),
+        ] {
+            let seen = ends(exe, &code, 10).await;
+            assert_eq!(seen.expect(&code), *expected, "{code}");
+        }
+        io::Result::Ok(())
+    });
+    futures::future::try_join_all(checks).await?;
+    Ok(())
+}
+
+/// A fast job has ended before its substitution starts, a slow one after it.
+#[tokio::test]
+async fn jobs_and_their_substitutions_end_in_any_order() -> io::Result<()> {
+    let code = "for i in {1..50}; do \
+            { echo $i; } > >(while read -r l; do echo $l; done) & \
+            { sleep 0.01; echo $i; } > >(cat) & \
+            [ $((i % 5)) != 0 ] || wait; \
+        done";
+    let mut expected: Vec<_> = (1..=50).chain(1..=50).map(|i| format!("{i}")).collect();
+    expected.sort();
+    let exe = support::jbash(env!("CARGO_BIN_EXE_jbash"));
+    let runs = (0..4).map(|_| async {
+        let [output, errors, _] = ends(&exe, code, 20).await?;
+        let mut lines: Vec<_> = output.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(
+            (lines, errors.as_str()),
+            (expected.iter().map(String::as_str).collect(), "")
+        );
+        io::Result::Ok(())
+    });
+    futures::future::try_join_all(runs).await?;
+    Ok(())
+}
