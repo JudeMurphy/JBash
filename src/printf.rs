@@ -111,6 +111,9 @@ fn check(args: &mut Vec<String>, mut stderr: impl Write) -> io::Result<bool> {
         at += if option == "-v" { 2 } else { 1 };
     }
     at += usize::from(args.get(at).is_some_and(|arg| arg == "--"));
+    if let Some(format) = args.get_mut(at).filter(|format| format.contains('\\')) {
+        *format = plain_backslashes(format);
+    }
     let Some(specs) = args.get(at).and_then(|format| specs(format)) else {
         return Ok(true);
     };
@@ -143,6 +146,21 @@ fn check(args: &mut Vec<String>, mut stderr: impl Write) -> io::Result<bool> {
         valid = false;
     }
     Ok(valid)
+}
+
+/// Doubles the backslashes that are text in Bash, those before `c` and `%`. The general printf ends
+/// a format at `\c`, and as long as arguments are left it started again there, without an end.
+fn plain_backslashes(format: &str) -> String {
+    let mut plain = String::with_capacity(format.len() + 2);
+    let mut signs = format.chars().peekable();
+    while let Some(sign) = signs.next() {
+        plain.push(sign);
+        if sign == '\\' {
+            let next = signs.next_if(|next| !matches!(next, 'c' | '%'));
+            plain.push(next.unwrap_or('\\'));
+        }
+    }
+    plain
 }
 
 /// Returns what each argument of a format is used for, or `None` for a format that only the

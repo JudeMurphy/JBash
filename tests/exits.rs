@@ -238,6 +238,23 @@ async fn printf_reports_a_bad_number() -> io::Result<()> {
     .await
 }
 
+/// The format ended at `\c` and started again as long as an argument was left: endless output, or
+/// all memory with `-v`. macOS enforces no limit for memory, so one second of work is the limit.
+#[tokio::test]
+async fn a_format_has_no_end_of_its_own() -> io::Result<()> {
+    let codes = [
+        r"printf 'x\c%s' a; echo; printf '\cite{%s}\n' key other; printf '\cite{%s}\n'",
+        r"printf -v v 'x\c%s' a; echo $v; printf -v v '\c'; echo $v; printf -- 'a\c%d\n' 1 2",
+        r"printf 'a\cb\n' x y; printf '%s\c' a b; echo; printf 'x\c'; echo; printf '\c\c%s\n' a",
+        r"printf '\\c%s\n' a b; printf '\\\c%s\n' a; printf '%s\\\\c%s\n' a b c",
+        r"printf '\%s|' a b; printf '\%%|\%d|' 1; printf '\\%s|\\\%s' c d; echo; printf 'a%s\' b c; echo",
+        // In an argument for `%b` it still ends everything.
+        r"printf '%b|%s' 'a\cb' c d; echo; printf '%s%b\c|' 1 2 3 'a\cb' 5 6; echo; printf '%b' 'a\\cb'",
+    ]
+    .map(|code| format!("ulimit -t 1; {{ {code}; }} | /usr/bin/head -c 4096"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
 /// `break` outside a loop ended the script with 0, and nothing after it ran.
 #[tokio::test]
 async fn break_ends_loops_only() -> io::Result<()> {
