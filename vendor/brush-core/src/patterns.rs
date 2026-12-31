@@ -536,7 +536,7 @@ impl Pattern {
         &self,
         strict_prefix_match: bool,
         strict_suffix_match: bool,
-    ) -> Result<fancy_regex::Regex, error::Error> {
+    ) -> Result<std::sync::Arc<fancy_regex::Regex>, error::Error> {
         let regex_str = self.to_regex_str(strict_prefix_match, strict_suffix_match)?;
 
         tracing::debug!(target: trace_categories::PATTERN, "pattern: '{self:?}' => regex: '{regex_str}'");

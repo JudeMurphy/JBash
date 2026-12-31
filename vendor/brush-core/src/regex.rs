@@ -2,12 +2,14 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use crate::error;
 use cached::Cached;
 
-/// Cache mapping a (pattern, case-insensitive, multiline) key to a compiled regex.
-type RegexCache = cached::LruCache<(String, bool, bool), fancy_regex::Regex>;
+/// Cache mapping a (pattern, case-insensitive, multiline) key to a compiled regex. JBash: it is
+/// shared, since a clone would build all that a search keeps for the next one anew.
+type RegexCache = cached::LruCache<(String, bool, bool), Arc<fancy_regex::Regex>>;
 
 thread_local! {
     // Wrapped in `Option` so that if cache construction ever fails we gracefully
@@ -105,7 +107,7 @@ pub(crate) fn compile_regex(
     regex_str: String,
     case_insensitive: bool,
     multiline: bool,
-) -> Result<fancy_regex::Regex, error::Error> {
+) -> Result<Arc<fancy_regex::Regex>, error::Error> {
     // Move regex_str into the key to avoid cloning on cache-hit path.
     let key = (regex_str, case_insensitive, multiline);
 
@@ -136,7 +138,7 @@ pub(crate) fn compile_regex(
     builder.case_insensitive(case_insensitive);
 
     let re = match builder.build() {
-        Ok(re) => re,
+        Ok(re) => Arc::new(re),
         Err(e) => return Err(error::ErrorKind::InvalidRegexError(e, regex_str.to_string()).into()),
     };
 
@@ -235,6 +237,13 @@ pub(crate) const fn regex_char_is_special(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each use got a clone, which built all that a search keeps for the next one anew.
+    #[test]
+    fn a_compiled_regex_is_shared() {
+        let compile = || compile_regex("a[0-9]".to_owned(), false, false).unwrap();
+        assert!(Arc::ptr_eq(&compile(), &compile()));
+    }
 
     #[test]
     fn test_add_missing_escape_chars_to_regex() {
