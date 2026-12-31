@@ -229,6 +229,11 @@ async fn read_does_what_only_newer_versions_do() -> io::Result<()> {
         ("readonly r=1; read r <<<2; echo $? $r", "1 1\n"),
         ("declare -u u; read u <<<abc; echo $u", "ABC\n"),
         ("read 'a[$((1+1))]' b <<<'x y'; echo ${a[2]} $b", "x y\n"),
+        // Nobody edits here.
+        (
+            "echo a b | { read -e x y; echo \"$? [$x][$y]\"; }; read -rei text -p no x <<<c; echo $x",
+            "0 [a][b]\nc\n",
+        ),
     ] {
         let mut ours = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path());
         let ours = finish(

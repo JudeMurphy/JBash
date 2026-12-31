@@ -79,6 +79,7 @@ impl<const LINES: bool> Builtin<DefaultShellExtensions> for Reader<LINES> {
             return Ok(ExecutionResult::general_error());
         }
         let input = options.and_then(|o| Some((input(&ctx, o.fd)?, o)));
+        let input = input.filter(|(input, o)| !(o.edits && input.kind == Kind::Terminal));
         let Some((mut input, mut options)) = input else {
             let args = self.args(&ctx);
             return Self::general().execute(ctx, args).await;
@@ -451,6 +452,8 @@ struct Options<'a> {
     timeout: Option<Duration>,
     wrong_time: Option<&'a str>,
     silent: bool,
+    /// Has a line editor at a terminal. The general `read` says that there is none.
+    edits: bool,
     prompt: Option<&'a str>,
     fd: i32,
     array: Option<&'a str>,
@@ -467,15 +470,19 @@ impl<'a> Options<'a> {
             timeout: None,
             wrong_time: None,
             silent: false,
+            edits: false,
             prompt: None,
             fd: 0,
             array: None,
             names: Vec::new(),
         };
-        let name = each_option(&mut args, "adnNptu", |flag, value| {
+        let name = each_option(&mut args, "adinNptu", |flag, value| {
             match flag {
                 'r' => options.raw = true,
                 's' => options.silent = true,
+                'e' => options.edits = true,
+                // The text to begin with, only for the editor.
+                'i' => {}
                 'a' => options.array = Some(value),
                 'd' => options.end = *value.as_bytes().first().unwrap_or(&0),
                 'n' | 'N' => {
