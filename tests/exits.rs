@@ -2014,8 +2014,8 @@ async fn files_of_the_caller_are_like_others() -> io::Result<()> {
     // None of the shell's own files can be reached.
     let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
     let here = TempDir::new()?;
-    let code = "cat <(echo a) >(cat) & wait; read -t .01 x < <(sleep .1)
-         for i in {3..60}; do echo x >&$i; cat <&$i; done; echo $?";
+    let code = "trap : EXIT; cat <(echo a) >(cat) & wait; read -t .01 x < <(sleep .1)
+         for i in {3..60}; do echo x >&$i; cat <&$i; echo x >/dev/fd/$i; cat </dev/fd/$i; done; echo $?";
     let out = finish(shell(&exe, here.path()).args(["-c", code]).spawn()?, 20).await?;
     assert_eq!(String::from_utf8_lossy(&out.stdout), "a\n1\n");
     Ok(())

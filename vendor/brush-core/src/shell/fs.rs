@@ -403,10 +403,15 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // See if this is a reference to a file descriptor. These paths should
         // reflect the shell's current execution fds, which can differ from the
         // host process fds after redirections like here-docs.
-        if let Some(fd_num) = shell_fd_path_to_fd(&path_to_open)
-            && let Some(open_file) = params.try_fd(self, fd_num)
-        {
-            return Ok(open_file);
+        if let Some(fd_num) = shell_fd_path_to_fd(&path_to_open) {
+            let open_file = params.try_fd(self, fd_num);
+            // JBash: what else has a number in this process belongs to the shell itself.
+            #[cfg(target_os = "macos")]
+            return open_file.ok_or_else(|| std::io::Error::from_raw_os_error(libc::EBADF));
+            #[cfg(not(target_os = "macos"))]
+            if let Some(open_file) = open_file {
+                return Ok(open_file);
+            }
         }
 
         #[cfg(unix)]
