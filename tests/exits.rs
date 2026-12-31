@@ -1733,3 +1733,37 @@ async fn cd_needs_the_right_to_search() -> io::Result<()> {
     ])
     .await
 }
+
+/// In a folder that was gone, was made again or could not be read the shell did not start.
+#[tokio::test]
+async fn a_shell_starts_without_a_present_folder() -> io::Result<()> {
+    let scripts = [
+        "cd /tmp; echo hi; pwd",
+        "pwd >&2; echo $?; x=$(pwd); echo \"$? ${x##*/} ${PWD##*/}\"; dirs >&2; pushd / >&2; echo $?",
+        "cat ../f; echo $?; cat ../f | cat; (cat ../f); x=$(cat ../f); echo $x; ../s; cat ../f & wait",
+        "echo x > new; echo $?; [ -d . ]; echo $?; [ -e ../f ]; echo $?; echo *; echo ../f*; ls | wc -l",
+        "cd ..; echo $?; cat f; cd nosuch; echo $?",
+        "cd /; echo ${OLDPWD##*/}; cat ../f; echo $?",
+        "exec cat ../f",
+    ];
+    let folders = [
+        ("", "rmdir ../d"),
+        ("", "rmdir ../d; mkdir ../d; echo > ../d/new"),
+        ("", "chmod 0 ."),
+        ("", "chmod 100 ."),
+        ("env -u PWD ", "chmod 100 ."),
+        ("env -u PWD ", "rmdir ../d"),
+    ];
+    let codes = folders.iter().flat_map(|(env, change)| {
+        let make = "mkdir -p up/d; cd up; echo text > f; echo echo ran > s; chmod +x s; cd d";
+        let start = format!("{make}; {change}; exec {env}\"$0\" -c \"$1\"");
+        scripts.map(|script| {
+            format!(
+                "/bin/bash -c '{start}' \"$BASH\" '{script}' 2>/dev/null; echo $?; chmod -R 700 up"
+            )
+        })
+    });
+    let codes: Vec<_> = codes.collect();
+    let codes: Vec<_> = codes.iter().map(String::as_str).collect();
+    like_bash(&codes).await
+}

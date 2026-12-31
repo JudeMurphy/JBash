@@ -282,6 +282,7 @@ fn allowed(pipeline: &Pipeline, shell: &Shell<impl ShellExtensions>) -> bool {
         && !opts.do_not_execute_commands
         && !opts.expand_aliases
         && !opts.enable_debugger
+        && shell.working_dir().is_absolute()
         && shell.traps().is_empty()
         && !crate::commands::caller_ignores_sigpipe()
         && shell

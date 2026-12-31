@@ -43,7 +43,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// * `target_dir` - The path to set as the working directory.
     pub fn set_working_dir(&mut self, target_dir: impl AsRef<Path>) -> Result<(), error::Error> {
-        let abs_path = self.absolute_path(target_dir.as_ref());
+        let mut abs_path = self.absolute_path(target_dir.as_ref());
 
         // JBash: as `chdir`, looking up the dot needs the right to search the folder.
         let dot = if abs_path.as_os_str().is_empty() {
@@ -57,11 +57,20 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
             return Err(e.into());
         }
+        #[cfg(target_os = "macos")]
+        if !abs_path.is_absolute() {
+            // The way leads from a folder without a path, so ask where it ends.
+            let folder = std::fs::File::open(&abs_path)?;
+            nix::fcntl::fcntl(&folder, nix::fcntl::FcntlArg::F_GETPATH(&mut abs_path))
+                .map_err(std::io::Error::from)?;
+        }
 
         // Normalize the path (but don't canonicalize it).
         let cleaned_path = abs_path.normalize();
 
         let pwd = cleaned_path.to_string_lossy().to_string();
+        let lost = self.working_dir() == Path::new(super::LOST);
+        let known = lost.then(|| self.env_str("PWD").unwrap_or_default().into_owned());
 
         self.env.update_or_add(
             "PWD",
@@ -72,6 +81,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         )?;
         self.program_location_cache.enter(&cleaned_path);
         let oldpwd = std::mem::replace(self.working_dir_mut(), cleaned_path);
+        let oldpwd = known.map_or(oldpwd, PathBuf::from);
 
         self.env.update_or_add(
             "OLDPWD",

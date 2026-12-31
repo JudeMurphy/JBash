@@ -139,7 +139,10 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
     // NOTE: Not supported on all platforms.
     cmd.arg0(command.argv0);
     cmd.args(command.args);
-    cmd.current_dir(command.working_dir);
+    // JBash: going to a folder that can't be read fails, but staying there does not.
+    if command.working_dir != std::path::Path::new(crate::shell::LOST) {
+        cmd.current_dir(command.working_dir);
+    }
     cmd.env_clear();
     cmd.envs(command.env);
 

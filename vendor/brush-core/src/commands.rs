@@ -17,7 +17,7 @@ use crate::{
     openfiles::{self, OpenFiles},
     pathsearch, processes,
     results::ExecutionSpawnResult,
-    sys, trace_categories, traps,
+    shell, sys, trace_categories, traps,
     variables::{self, ShellValue, ShellValueUnsetType, ShellVariable},
 };
 
@@ -894,6 +894,17 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     context: ExecutionContext<'_, SE>,
     args: Vec<CommandArg>,
 ) -> Result<ExecutionResult, error::Error> {
+    // JBash: these three need the path of the present folder.
+    if context.shell.working_dir() == Path::new(shell::LOST)
+        && matches!(context.command_name.as_str(), "pwd" | "pushd" | "dirs")
+    {
+        let who = context.command_name.as_str();
+        let Some(folder) = shell::present_folder(who, &mut context.stderr()) else {
+            return Ok(ExecutionResult::general_error());
+        };
+        *context.shell.working_dir_mut() = folder;
+    }
+
     // In POSIX mode, special builtins that return errors are to be treated as fatal.
     let mark_errors_fatal = builtin.is_special() && context.shell.options().posix_mode;
     let broken_pipe = broken_pipe(context.shell);

@@ -588,25 +588,23 @@ async fn reads_find_their_tool_as_bash_does() -> io::Result<()> {
 }
 
 /// The kernel gives the path of the folder that the shell starts in. It also has one for a folder
-/// that is gone, and `getcwd` knows paths that are too long for it.
+/// that is gone, and `getcwd` knows paths that are too long for it. Where `getcwd` fails, `pwd` does
+/// so too, and `PWD` stays as it was.
 #[tokio::test]
 async fn starts_in_the_folder_that_getcwd_finds() -> io::Result<()> {
     let program = support::jbash(env!("CARGO_BIN_EXE_jbash"));
     let name = "n".repeat(200);
     let long = format!("/{name}").repeat(6);
     for (code, folder) in [
-        ("ln -s . link; cd link", Some("")),
-        ("mkdir Case; cd cASE", Some("/Case")),
-        ("mkdir 'caf\u{e9}'; cd 'cafe\u{301}'", Some("/caf\u{e9}")),
-        ("mkdir -p a/b; cd a/b; mv ../../a ../../c", Some("/c/b")),
-        ("mkdir -p a/b; cd a/b; chmod 100 .", Some("/a/b")),
-        (
-            "for i in 1 2 3 4 5 6; do mkdir $1; cd $1; done",
-            Some(&*long),
-        ),
-        ("mkdir a; cd a; rmdir ../a", None),
-        ("mkdir a; cd a; rmdir ../a; mkdir ../a", None),
-        ("mkdir -p a/b; cd a/b; chmod 0 ..", None),
+        ("ln -s . link; cd link", Ok("")),
+        ("mkdir Case; cd cASE", Ok("/Case")),
+        ("mkdir 'caf\u{e9}'; cd 'cafe\u{301}'", Ok("/caf\u{e9}")),
+        ("mkdir -p a/b; cd a/b; mv ../../a ../../c", Ok("/c/b")),
+        ("mkdir -p a/b; cd a/b; chmod 100 .", Ok("/a/b")),
+        ("for i in 1 2 3 4 5 6; do mkdir $1; cd $1; done", Ok(&*long)),
+        ("mkdir a; cd a; rmdir ../a", Err("/a")),
+        ("mkdir a; cd a; rmdir ../a; mkdir ../a", Err("/a")),
+        ("mkdir -p a/b; cd a/b; chmod 0 ..", Err("/a/b")),
     ] {
         let tmp = TempDir::new()?;
         let home = tmp.path().canonicalize()?;
@@ -615,10 +613,10 @@ async fn starts_in_the_folder_that_getcwd_finds() -> io::Result<()> {
         let output = run(sh.args(["-c", &start]).arg(&program).arg(&name), "").await?;
         let mut open = Command::new("/bin/chmod");
         run(open.args(["-R", "u+rwx"]).arg(&home), "").await?;
-        let path = folder.map(|folder| format!("{}{folder}\n", home.display()));
-        let expected = path.unwrap_or_default().repeat(2);
+        let (folder, lines) = folder.map_or_else(|was| (was, 1), |is| (is, 2));
+        let expected = format!("{}{folder}\n", home.display()).repeat(lines);
         assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{code}");
-        assert_eq!(output.status.success(), folder.is_some(), "{code}");
+        assert!(output.status.success(), "{code}");
     }
     Ok(())
 }

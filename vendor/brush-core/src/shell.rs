@@ -23,6 +23,35 @@ pub type KeyBindingsHelper = Arc<Mutex<dyn interfaces::KeyBindings>>;
 /// Type alias for shell file descriptors.
 pub type ShellFd = i32;
 
+/// JBash: stands for a present folder without a path, one that is gone or can't be read. The process
+/// itself stays in the folder where it began, so names from there still lead where they do in Bash.
+pub(crate) const LOST: &str = ".";
+
+/// JBash: returns the folder of the process, or says for whom that is not possible, and why.
+pub(crate) fn present_folder(who: &str, stderr: &mut impl std::io::Write) -> Option<PathBuf> {
+    let err = match current_dir() {
+        Ok(folder) => return Some(folder),
+        Err(err) => err,
+    };
+    // As in Bash: `getcwd` can't name a folder that may only be searched, but its path is known.
+    #[cfg(unix)] // ast-grep-ignore: platform-cfg-outside-sys
+    if let Some(folder) = std::env::var_os("PWD").map(PathBuf::from)
+        && folder.is_absolute()
+        && let (Ok(there), Ok(here)) = (folder.metadata(), Path::new(LOST).metadata())
+        && std::os::unix::fs::MetadataExt::ino(&there) == std::os::unix::fs::MetadataExt::ino(&here)
+        && std::os::unix::fs::MetadataExt::dev(&there) == std::os::unix::fs::MetadataExt::dev(&here)
+    {
+        return Some(folder);
+    }
+    let reason = err.to_string();
+    let reason = reason.split(" (os error").next().unwrap_or_default();
+    let _ = writeln!(
+        stderr,
+        "{who}: error retrieving current directory: getcwd: cannot access parent directories: {reason}"
+    );
+    None
+}
+
 // NOTE: The submodule files below (e.g., `shell/traps.rs`, `shell/callstack.rs`) contain
 // `impl Shell<SE>` blocks that provide methods coordinating with types defined in the
 // corresponding top-level modules (e.g., `traps.rs`, `callstack.rs`). This is an intentional
@@ -276,7 +305,9 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
             args: options.shell_args.unwrap_or_default(),
             version: options.shell_version,
             product_display_str: options.shell_product_display_str,
-            working_dir: options.working_dir.map_or_else(current_dir, Ok)?,
+            working_dir: options.working_dir.unwrap_or_else(|| {
+                present_folder("shell-init", &mut std::io::stderr()).unwrap_or_else(|| LOST.into())
+            }),
             builtins: options.builtins,
             parser_impl: options.parser,
             key_bindings: options.key_bindings,
