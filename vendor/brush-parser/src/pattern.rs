@@ -128,12 +128,14 @@ peg::parser! {
             }
 
         rule single_char_bracket_member() -> (String, char) =
-            // Preserve escaped characters as-is.
-            ['\\'] [c] { (std::format!("\\{c}"), c) } /
+            // JBash: preserve the backslash of a sign only. In a regex '\d' is any digit and '\<'
+            // the start of a word, here they are the characters themselves.
+            ['\\'] [c if c.is_ascii_punctuation() && !matches!(c, '<' | '>')] { (std::format!("\\{c}"), c) } /
+            ['\\'] [c] { (c.to_string(), c) } /
             // Escape the characters that are special inside a regex character class;
             // left bare, a '^' first in the class would negate it and a '-' would be
-            // read as a range separator.
-            [c if matches!(c, '[' | '^' | '-')] { (std::format!("\\{c}"), c) } /
+            // read as a range separator. JBash: two of '&' or '~' would combine classes.
+            [c if matches!(c, '[' | '^' | '-' | '&' | '~')] { (std::format!("\\{c}"), c) } /
             // Any other character except closing bracket gets added as-is.
             [c if c != ']'] { (c.to_string(), c) }
 
@@ -264,6 +266,10 @@ mod tests {
         );
         assert_eq!(pattern_to_regex_str(r"[a\-b]", true)?, r"[a\-b]");
         assert_eq!(pattern_to_regex_str(r"[a\-\*]", true)?, r"[a\-\*]");
+
+        // A letter after a backslash is that letter, and two signs don't combine classes.
+        assert_eq!(pattern_to_regex_str(r"[\d\<\é]", true)?, "[d<é]");
+        assert_eq!(pattern_to_regex_str(r"[a&&b~~c]", true)?, r"[a\&\&b\~\~c]");
 
         // A ']' in the first member position (after any '!' or '^') is a member of the
         // bracket expression, not its terminator.

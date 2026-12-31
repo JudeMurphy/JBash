@@ -1609,3 +1609,20 @@ async fn replaces_as_bash_does() -> io::Result<()> {
     assert_eq!(text, expected);
     Ok(())
 }
+
+/// `[[ 5 == [\d] ]]` was true, and so were `[\s]` and `[\a]` for what they mean in a regex.
+#[tokio::test]
+async fn a_backslash_in_a_set_means_the_next_character() -> io::Result<()> {
+    like_bash(&[
+        r#"q='[a&&b]'; for c in 5 d ' ' s w A D '\' '<' - '&' '~' a; do
+            [[ $c == [\d] ]] && echo d "$c"; [[ $c == [\s\w] ]] && echo sw "$c"
+            [[ $c == [!\D] ]] && echo D "$c"; [[ $c == [\A-\D] ]] && echo A-D "$c"
+            [[ $c == [\a\<] ]] && echo a "$c"; [[ $c == $q ]] && echo and "$c"
+            [[ $c == [a~~b] ]] && echo not "$c"
+            case $c in [\d\-]) echo case "$c";; esac
+        done"#,
+        r#"p='[\d]'; x=5d5; echo "${x#$p}" "${x#[\d]}" "${x%$p}" "${x%%[\d]*}" "${x//$p/_}" "${x/[\d]/_}""#,
+        r#"touch 5 d s; p='[\d]'; echo $p [\s]*"#,
+    ])
+    .await
+}
