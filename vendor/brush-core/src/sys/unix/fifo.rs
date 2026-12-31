@@ -47,7 +47,7 @@ pub(crate) fn call<T: Send + 'static>(
     })?;
     let woken = wait_for_read(ended.as_fd(), deadline, traps);
     let mut before = None;
-    if !matches!(woken, Ok(Woken::Ready)) {
+    if !matches!(woken, Ok(Woken::Ready(_))) {
         // Whoever opens the other side later would take a thread that still waits for a reader or
         // a writer, and lose what it writes or find nothing to read.
         given_up.store(true, Ordering::Relaxed);

@@ -58,8 +58,10 @@ pub enum Kind {
     Terminal,
     /// A pipe with a name.
     Fifo,
-    /// A pipe without one, or a socket.
-    Stream,
+    /// A pipe without one.
+    Pipe,
+    /// Such as a socket.
+    Other,
 }
 
 /// JBash: a file to read until the time is over or a signal comes, even one that comes just before
@@ -76,6 +78,9 @@ pub struct Input {
     /// From [`crate::Shell::watch_traps`] if the caller runs signal handlers. Then a read that waits
     /// fails as [`Input::TRAPPED`] if one has to run first.
     pub traps: Option<crate::traps::Watch>,
+    /// How many bytes have come, so that the next reads don't wait. A shell reads single bytes from
+    /// a pipe, and asking before each takes as long as reading it.
+    arrived: usize,
 }
 
 #[cfg(target_os = "macos")]
@@ -103,19 +108,21 @@ impl Input {
             SFlag::S_IFCHR => Kind::Device,
             // Others are on no volume.
             SFlag::S_IFIFO if stat.st_dev != 0 => Kind::Fifo,
-            _ => Kind::Stream,
+            SFlag::S_IFIFO => Kind::Pipe,
+            _ => Kind::Other,
         };
         Some(Self {
             file,
             kind,
             deadline: None,
             traps: None,
+            arrived: 0,
         })
     }
 
     /// Returns whether it may have nothing yet.
     pub const fn waits(&self) -> bool {
-        matches!(self.kind, Kind::Terminal | Kind::Fifo | Kind::Stream)
+        !matches!(self.kind, Kind::File | Kind::Folder | Kind::Device)
     }
 
     /// Returns whether a read has something now, or the end.
@@ -124,7 +131,7 @@ impl Input {
     /// Returns the error from borrowing or watching the descriptor.
     pub fn ready(&self) -> std::io::Result<bool> {
         let now = Some(Instant::now());
-        Ok(!self.waits() || wait_for_read(self.fd()?, now, None)? == Woken::Ready)
+        Ok(!self.waits() || matches!(wait_for_read(self.fd()?, now, None)?, Woken::Ready(_)))
     }
 
     fn fd(&self) -> std::io::Result<BorrowedFd<'_>> {
@@ -137,8 +144,10 @@ impl Input {
 impl std::io::Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let watched = self.deadline.is_some() || super::pending::wake_fd() >= 0;
-        if !(watched && self.waits()) || buf.is_empty() {
-            return self.file.read(buf);
+        if self.arrived > 0 || !(watched && self.waits()) || buf.is_empty() {
+            let count = self.file.read(buf)?;
+            self.arrived = self.arrived.saturating_sub(count);
+            return Ok(count);
         }
         // Once somebody has read the end of a FIFO, `select` doesn't tell of it again. Whoever still
         // waits after a millisecond asks with a read.
@@ -162,7 +171,14 @@ impl std::io::Read for Input {
             }
         }
         match woken {
-            Woken::Ready => self.file.read(buf),
+            Woken::Ready(arrived) => {
+                let count = self.file.read(buf)?;
+                // Elsewhere one byte can take more with it: a message, or Ctrl-D.
+                if matches!(self.kind, Kind::Fifo | Kind::Pipe) {
+                    self.arrived = arrived.saturating_sub(count);
+                }
+                Ok(count)
+            }
             Woken::Over => Err(std::io::ErrorKind::TimedOut.into()),
             Woken::Trapped => Err(Self::TRAPPED.into()),
         }
@@ -173,8 +189,8 @@ impl std::io::Read for Input {
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Woken {
-    /// There is input, or its end.
-    Ready,
+    /// There is input, or its end. With how many bytes, if they were there at once.
+    Ready(usize),
     /// The time is over, or a signal ends the shell.
     Over,
     /// A signal has come whose handler has to run before the wait goes on.
@@ -199,10 +215,10 @@ pub(super) fn wait_for_read(
             return Ok(Woken::Over);
         }
         // What has arrived comes before the handlers, as in Bash. This is faster than a wait.
-        let mut count = 0;
+        let mut count: i32 = 0;
         // SAFETY: this only fills in the number.
         if unsafe { libc::ioctl(input, libc::FIONREAD, &raw mut count) } == 0 && count > 0 {
-            return Ok(Woken::Ready);
+            return Ok(Woken::Ready(count.unsigned_abs() as usize));
         }
         if traps.is_some_and(|traps| traps.signal().is_some()) {
             return Ok(Woken::Trapped);
@@ -210,7 +226,7 @@ pub(super) fn wait_for_read(
         let left = deadline.map(|end| end.saturating_duration_since(Instant::now()));
         match readable([input, wake], left) {
             Ok([_, true]) => pending::taken_notice(),
-            Ok([true, _]) => return Ok(Woken::Ready),
+            Ok([true, _]) => return Ok(Woken::Ready(0)),
             Ok(_) => return Ok(Woken::Over),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
