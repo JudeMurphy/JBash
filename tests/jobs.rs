@@ -438,6 +438,16 @@ async fn a_handler_runs_while_the_shell_waits() -> io::Result<()> {
     Ok(())
 }
 
+/// With a handler for any signal, a read from an output waited for ever.
+#[tokio::test]
+async fn an_output_has_no_input() -> io::Result<()> {
+    like_bash(&[
+        "trap : TERM; read x <&1; echo $?; while read x <&2; do echo $x; done; mapfile a <&1; echo end",
+        "trap : TERM; mkfifo p; exec 5<>p 6>p; read x <&6; echo $?",
+    ])
+    .await
+}
+
 /// Compares two loops in the same shell version, so that a busy computer slows both. The first
 /// start of a new program is slow, and a busy one gets ten rounds. A loop of simple commands
 /// never stops for a job, one with `eval` does.
