@@ -92,8 +92,6 @@ fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         let _alone = pipes::alone();
         command.spawn()?
     } else {
-        #[cfg(target_os = "macos")]
-        let _turn = super::unix::turns::Turn::wait();
         let _beside = pipes::beside_others();
         command.spawn()?
     };

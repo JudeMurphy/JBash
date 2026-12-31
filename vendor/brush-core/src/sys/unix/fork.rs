@@ -164,7 +164,6 @@ where
     let started = || -> Result<_, error::Error> {
         sys::tasks::forget();
         super::pending::forget();
-        super::turns::forget();
         crate::background::forget();
         renew_signals()?;
         let code = prepare()?;

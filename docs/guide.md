@@ -156,10 +156,6 @@ With `.` or an empty part in `PATH`, a program in the present folder counts as i
 
 In a standalone script, save `pid=$!` just after `&`. If you need to stop that job, send `kill "$pid"` and check `wait "$pid"`. A successful `kill` only confirms that the signal was sent. When the default TERM action ends the job, `wait` returns 143. A trap or a blocked signal can change that outcome. The tests cover immediate termination while a subshell starts a command and a blocked USR1 inherited from the caller.
 
-### Many programs at once
-
-Twelve programs can start at the same moment on the whole Mac, whichever JBash they come from. The others wait for their turn, because macOS itself gets much slower when dozens of programs start together. A turn ends when the program runs, so this does not limit how many programs run. Nobody waits longer than 100 ms for a turn, even if another program hangs while it starts. The turns are advisory locks on twelve system folders such as `/bin` and `/usr`, and nothing is written.
-
 ### Stopping a coprocess
 
 In a noninteractive script without job control, JBash starts an external coprocess such as `coproc cat` directly when its words are literal and it has no redirects. The pipes are connected before the shell publishes the PID. An immediate `kill -9 %1` followed by `wait %1` returns 137 for that job. Interrupt and quit signals remain ignored in the coprocess. A function or compound command still uses a subshell.
