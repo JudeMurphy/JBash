@@ -1899,3 +1899,42 @@ async fn a_substitution_leaves_the_others_alone() -> io::Result<()> {
     }
     like_bash(&codes.iter().map(String::as_str).collect::<Vec<_>>()).await
 }
+
+/// `exec 4<&3-` closed 4 and left 3 open, and `echo x 4>&1-` lost the output without an error.
+#[tokio::test]
+async fn a_written_dash_moves_a_file() -> io::Result<()> {
+    like_bash(&[
+        "printf 'a\nb\n' > f; exec 3< f; exec 4<&3-; read x <&4; echo $x; read y <&3; echo \"$? $y\"",
+        "exec 3<<<x; cat <&3-; cat <&3; echo $?; exec 3<&3-; cat <&3; exec 0<&3-; cat; ls /dev/fd/3",
+        "exec 3>&1; exec 1>&1-; echo hi; exec 1>&3-; echo ho; echo no >&3; echo $?",
+        "exec 3>&1 4>&3- 5>&4-; echo x >&5; echo y >&4; echo $?; echo z >&3; echo $?",
+        "exec 3>&1; sh -c 'echo in >&4; echo no >&3' 4>&3-; echo $?; (exec 4>&3-; echo s >&4; echo t >&3)
+         echo still >&3",
+        "x=3; exec 3>&1; exec 4>&$x-; echo hi >&4; echo no >&3; echo $?",
+        "x=3-; exec 3>&1; exec 4>&$x; echo hi >&4; echo no >&3; echo $?",
+        "x=-; exec 3>&1; exec 3>&$x; echo no >&3; echo $?",
+        "exec 4>&9-; echo $?; echo a 4>&9-; echo $?",
+        "cat <&-; echo $?; cat 0<&-; echo $?",
+    ])
+    .await?;
+    // After a command that is no program both are as before. In Bash 5.3 only when the new number
+    // was open, in 3.2 never.
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    for (code, expected) in [
+        ("exec 5>&1; echo a >&5-; echo b >&5", "a\nb\n"),
+        (
+            "exec 5>&1; f() { echo f; echo g >&5; }; f >&5-; echo $?; echo b >&5",
+            "f\n1\nb\n",
+        ),
+        (
+            "exec 4>&1; echo a 5>&4- >&5; echo b >&4; echo c >&5; echo $?",
+            "a\nb\n1\n",
+        ),
+        ("echo hi 4>&1- >&4; echo on", "hi\non\n"),
+    ] {
+        let here = TempDir::new()?;
+        let out = finish(shell(&exe, here.path()).args(["-c", code]).spawn()?, 20).await?;
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{code}");
+    }
+    Ok(())
+}

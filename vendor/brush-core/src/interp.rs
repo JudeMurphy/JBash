@@ -2867,15 +2867,17 @@ pub(crate) async fn setup_redirect(
 
                     let mut expanded = expanded_fields.remove(0);
 
-                    let dash = if expanded.ends_with('-') {
+                    // JBash: with a written dash the file moves. One from a variable only closes.
+                    let moves = expanded != "-" && word.value.ends_with('-');
+                    if moves {
                         expanded.pop();
-                        true
-                    } else {
-                        false
-                    };
+                    }
 
                     if expanded.is_empty() {
                         // Nothing to do
+                    } else if expanded == "-" {
+                        // Close the specified fd. Ignore it if it's not valid.
+                        params.open_files.remove_fd(fd_num);
                     } else if expanded.chars().all(|c: char| c.is_ascii_digit()) {
                         let source_fd_num = expanded
                             .parse::<ShellFd>()
@@ -2887,7 +2889,10 @@ pub(crate) async fn setup_redirect(
                         };
 
                         params.open_files.set_fd(fd_num, target_file);
-                    } else if fd_num == 1 && !dash {
+                        if moves && source_fd_num != fd_num {
+                            params.open_files.remove_fd(source_fd_num);
+                        }
+                    } else if fd_num == 1 && !moves {
                         // Special case for compatibility: redirect stdout and stderr to the file
                         // given by `expanded`.
                         setup_redirect_output_and_error_to(
@@ -2896,11 +2901,6 @@ pub(crate) async fn setup_redirect(
                         .await?;
                     } else {
                         return Err(error::ErrorKind::InvalidRedirection.into());
-                    }
-
-                    if dash {
-                        // Close the specified fd. Ignore it if it's not valid.
-                        params.open_files.remove_fd(fd_num);
                     }
                 }
 
