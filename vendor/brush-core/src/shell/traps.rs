@@ -278,6 +278,31 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
+    /// JBash: runs the `RETURN` handler at the end of a function or of a file that `.` reads, whose
+    /// local variables and arguments are still there. An `exit` or `break` in it counts. A `return`
+    /// only ends the handler, where Bash would start it again for ever.
+    pub(crate) async fn run_return_trap(
+        &mut self,
+        result: Result<ExecutionResult, error::Error>,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        let mut result = result?;
+        if result.is_exit() {
+            return Ok(result);
+        }
+        if result.is_return_or_exit() {
+            self.set_last_exit_status(self.traps.before_return);
+        }
+        let handler = self.invoke_trap_handler(TrapSignal::Return, params).await?;
+        if handler.is_exit() {
+            return Ok(handler);
+        }
+        if handler.is_break() || handler.is_continue() {
+            result.next_control_flow = handler.next_control_flow;
+        }
+        Ok(result)
+    }
+
     /// JBash: ends a subshell with its body's result. Its own `EXIT` handler runs first, and
     /// an `exit` there gives the status.
     pub(crate) async fn leave_subshell(
@@ -346,8 +371,13 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
 
         // The guard leaves the handler, restoring `$?`, once this finishes -- or is cancelled.
-        self.enter_trap_handler(signal, Some(&handler))
+        let result = self
+            .enter_trap_handler(signal, Some(&handler))
             .run_string(&handler.command, &handler.source_info, &params)
-            .await
+            .await?;
+        if result.is_return_or_exit() {
+            self.traps.before_return = self.last_exit_status;
+        }
+        Ok(result)
     }
 }

@@ -1323,6 +1323,56 @@ async fn a_handler_runs_in_the_function_or_subshell_that_sets_it() -> io::Result
     .await
 }
 
+/// `trap 'rm -f "$file"' RETURN` in a function did nothing, so the file stayed.
+#[tokio::test]
+async fn a_return_handler_runs_at_the_end_of_a_function_or_sourced_file() -> io::Result<()> {
+    like_bash(&[
+        "f() { local t=$PWD/tmp; >\"$t\"; trap 'rm -f \"$t\"' RETURN; [ -e tmp ] && echo there; }; f; [ -e tmp ] || echo gone",
+        "f() { local x=1; trap 'echo \"R $? $x $FUNCNAME $1 $#\"' RETURN; x=2; false; }; f a b; echo \"$? [$x]\"",
+        "f() { trap 'echo \"R $?\"' RETURN; while :; do case x in x) return 4;; esac; done; echo no; }; f; echo $?",
+        "f() { trap 'echo \"R $?\"' RETURN; (return 4); echo \"in $?\"; sh -c 'exit 3'; eval 'return 5'; }; f; echo $?",
+        "f() { trap 'false; echo \"R $?\"' RETURN; sh -c 'exit 3'; }; f; echo $?",
+        // As with `ERR` it depends on who set it.
+        "f() { g; echo f; }; g() { trap 'echo R' RETURN; echo g; }; f; echo b; h() { echo h; }; h",
+        "trap 'echo R' RETURN; f() { trap; echo a; }; f; f() { trap - RETURN; echo a; }; f; trap",
+        "f() { trap 'echo R; trap - RETURN' RETURN; echo a; }; f; trap; f",
+        "set -T; trap 'echo \"R $FUNCNAME\"' RETURN; f() { g; echo a; }; g() { echo g; }; f; (f; echo s); x=$(g); echo \"$x\"; f | cat",
+        "f() { trap 'echo R' RETURN; (g; echo s); echo f; }; g() { echo g; }; f",
+        // A file that `.` reads, with its own arguments.
+        "echo 'echo \"s $*\"; return 3; echo no' >s; f() { trap 'echo \"R $? $*\"' RETURN; . ./s a; echo \"f $?\"; }; f b; . ./s; echo b",
+        "trap 'echo R; return 7' RETURN; . /dev/null; echo $?; trap 'echo R; break' RETURN; for i in 1 2; do . /dev/null; echo $i; done",
+        // What ends the shell or the function in another way.
+        "f() { trap 'echo R; exit 6' RETURN; echo a; }; (f; echo no); echo $?; x=$(f; echo no); echo \"$? $x\"; f; echo no",
+        "trap 'echo X' EXIT; f() { trap 'echo R' RETURN; exit 3; }; (f; echo no); echo $?; f; echo no",
+        "set -e; f() { trap 'false; echo R' RETURN; echo a; }; f; echo no",
+        "set -e; f() { trap 'echo R' RETURN; false; echo in; }; f || echo or; f; echo no",
+        "f() { trap 'echo R' RETURN; echo $((1/0)); echo in; }; f 2>/dev/null; echo end",
+        // The files of the call, without those of the definition.
+        "f() { trap 'echo R' RETURN; echo a; } >out; f; echo -; cat out; f >all; echo -; cat all out",
+        "f() { trap 'read x; echo \"R $x\"' RETURN; read y; echo \"$y\"; }; printf '1\\n2\\n3\\n' | { f; read z; echo $z; }",
+        // Where the call is.
+        "f() { trap 'echo R' RETURN; echo a; return 3; }; f | cat; f & wait $!; echo $?; if f; then :; else echo else; fi; ! f; echo $?",
+        "f() { trap 'echo R' RETURN; echo $i; }; for i in 1 2 3; do f; [ $i = 2 ] && break; done; echo end",
+        "f() { trap 'echo \"R $1\"' RETURN; [ $1 = 0 ] && return; f $(($1-1)); echo \"e $1\"; }; f 2; echo end",
+        "f() { trap 'echo E' ERR; trap 'echo R; false; echo r' RETURN; echo a; }; f; echo end",
+    ])
+    .await
+}
+
+/// `exit` and `return` in a `DEBUG` handler had no effect.
+#[tokio::test]
+async fn a_debug_handler_can_end_the_shell_function_or_loop() -> io::Result<()> {
+    like_bash(&[
+        "trap 'n=$((n+1)); [ $n -gt 3 ] && exit 9' DEBUG; echo 1; echo 2; echo 3; echo 4; echo 5",
+        "f() { trap 'echo D; exit 3' DEBUG; echo no; }; (f; echo no); echo $?; x=$(f); echo \"$? $x\"; f; echo no",
+        "f() { trap 'echo D; return' DEBUG; echo no; }; f; trap - DEBUG; echo end",
+        "trap 'echo D; break' DEBUG; for i in 1 2; do echo $i; done; echo end",
+        "trap 'echo D; false' DEBUG; echo a; echo $?; trap 'echo D; return 3' DEBUG; echo b; echo $?",
+        "set -e; trap false DEBUG; echo no",
+    ])
+    .await
+}
+
 /// `[ … ] && …` as the last command of a loop, an `if` or `{ }` ended the script with `set -e`,
 /// and the ERR trap ran once more for each command around the one that failed.
 #[tokio::test]

@@ -9,6 +9,7 @@ use crate::{
     results::ExecutionSpawnResult,
     shell::{Leave, ShellGuard},
     sys,
+    traps::TrapSignal,
     variables::{ShellValue, ShellValueLiteral, ShellVariable, ShellVariableUpdateTransform},
 };
 use brush_parser::ast::{self, CommandPrefixOrSuffixItem as Item};
@@ -390,7 +391,12 @@ pub(crate) async fn resume<SE: ShellExtensions>(
     let result = match (call.entered.take(), &function.definition().body) {
         (Some((guard, stop)), ast::FunctionBody(ast::CompoundCommand::BraceGroup(body), _)) => {
             let mut inside = shell.resume(guard);
-            interp::finish_list(&body.list, stop, &mut inside, &inner).await
+            let result = interp::finish_list(&body.list, stop, &mut inside, &inner).await;
+            if inside.traps().handles(TrapSignal::Return) {
+                Box::pin(inside.run_return_trap(result, &inner)).await
+            } else {
+                result
+            }
         }
         _ => {
             let context =

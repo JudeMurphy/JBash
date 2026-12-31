@@ -34,7 +34,7 @@ Use the runner's shell setting when available or `-c` under a fixed shell. Retai
 - A job started with `&` goes on after a `-c` command or script has ended, as in Bash, and `$!` is its process ID. Whoever reads the output waits for every process that still holds it, so give a job that is to stay `>FILE 2>&1`. Its input is `/dev/null` unless its first program asks with `<`, as in `cat <&0 | sort &`. Bash gives every background pipeline the input of the script, and jobs in `… done < list` the list. Don't start it inside a pipeline: there the script waits for it.
 - In standalone scripts save `pid=$!` immediately after `&`. Check `wait "$pid"` for the outcome. A successful `kill` alone cannot confirm termination. The default TERM action gives status 143.
 - Use `/bin/bash` for `select`, it is a syntax error here.
-- `SECONDS=`, `RANDOM=`, namerefs, `disown`, `printf '%(…)T'`, and `RETURN` or `DEBUG` traps behave differently. The [compatibility page](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md) has the rest.
+- `SECONDS=`, `RANDOM=`, namerefs, `disown`, `printf '%(…)T'` and `DEBUG` traps behave differently. The [compatibility page](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md) has the rest.
 
 ## Keep state across requests
 

@@ -322,7 +322,7 @@ pub fn compose_env(
 
 pub(crate) async fn on_preexecute(
     cmd: &mut commands::SimpleCommand<'_, impl extensions::ShellExtensions>,
-) -> Result<(), error::Error> {
+) -> Result<Option<ExecutionResult>, error::Error> {
     // Set BASH_COMMAND before invoking the DEBUG trap (and generally before
     // executing commands).
     if !set_command_variable(&mut cmd.shell, &cmd.args) {
@@ -331,13 +331,17 @@ pub(crate) async fn on_preexecute(
 
     // Fire the DEBUG trap if one is registered.
     if cmd.shell.traps().handles(traps::TrapSignal::Debug) {
-        let _ = cmd
+        let result = cmd
             .shell
             .invoke_trap_handler(traps::TrapSignal::Debug, &cmd.params)
             .await?;
+        // JBash: an `exit`, `return` or `break` in the handler comes before the command.
+        if !result.is_normal_flow() {
+            return Ok(Some(result));
+        }
     }
 
-    Ok(())
+    Ok(None)
 }
 
 /// Sets `BASH_COMMAND`. Returns whether it could be set.
@@ -609,6 +613,9 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             last.replaced();
         }
 
+        if self.command_name == "return" {
+            shell.traps_mut().before_return = shell.last_exit_status();
+        }
         let cmd_context = ExecutionContext::new(&mut shell, self.command_name, self.params);
 
         let result = execute_builtin_command(&builtin, cmd_context, self.args).await;
@@ -1289,6 +1296,10 @@ pub(crate) async fn invoke_shell_function(
     args: &[impl ToString + Sync],
 ) -> Result<ExecutionSpawnResult, error::Error> {
     let ast::FunctionBody(body, redirects) = &function.definition().body;
+    // JBash: a `RETURN` handler runs without the redirects of the definition.
+    let without = redirects
+        .is_some()
+        .then(|| Box::new(context.params.clone()));
 
     // Apply any redirects specified at function definition-time.
     if let Some(redirects) = redirects {
@@ -1322,9 +1333,16 @@ pub(crate) async fn invoke_shell_function(
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
-    let replaced = context.params.give_files(&mut shell);
+    let mut replaced = context.params.give_files(&mut shell);
     shell.lend_files(&replaced);
-    let result = body.execute(&mut shell, &context.params).await;
+    let mut result = body.execute(&mut shell, &context.params).await;
+    if shell.traps().handles(traps::TrapSignal::Return) {
+        if without.is_some() && result.is_ok() {
+            shell.give_back_files(std::mem::take(&mut replaced));
+        }
+        let params = without.as_deref().unwrap_or(&context.params);
+        result = Box::pin(shell.run_return_trap(result, params)).await;
+    }
 
     // Leave the function: pop its frame and its local variables.
     drop(shell);

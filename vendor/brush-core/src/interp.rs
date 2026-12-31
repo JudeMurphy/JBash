@@ -2510,7 +2510,9 @@ async fn execute_command(
     cmd.process_group_id = context.process_group_id;
 
     // Run through any pre-execution hooks as best effort.
-    let _ = commands::on_preexecute(&mut cmd).await;
+    if let Ok(Some(ended)) = commands::on_preexecute(&mut cmd).await {
+        return Ok(ended.into());
+    }
 
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?

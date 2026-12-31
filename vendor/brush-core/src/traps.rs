@@ -190,6 +190,9 @@ pub struct TrapHandlerConfig {
     /// depth of the call.
     #[cfg_attr(feature = "serde", serde(skip))]
     outer: Vec<(usize, TrapSignal, TrapHandler)>,
+    /// JBash: `$?` before the last `return`, which a `RETURN` handler sees.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) before_return: u8,
     /// JBash: handlers of the shell this one is a subshell of. They are listed, but don't run.
     #[cfg_attr(feature = "serde", serde(skip))]
     inherited: std::collections::HashSet<TrapSignal>,

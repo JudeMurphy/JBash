@@ -27,7 +27,7 @@ This loop stops on a miss and returns `1`. If a pipeline can’t run inside the 
 | Independent jobs with separate exit codes | [JTerm’s job runner](https://github.com/JudeMurphy/JTerm#for-ai-agents) |
 | Read-only file access | [JUtils MCP for Codex and Claude Code](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) |
 
-Keep the project’s required interpreter. Use Bash for `select`, function-local `RETURN` traps and [other Bash-specific behavior](docs/compatibility.md).
+Keep the project’s required interpreter. Use Bash for `select` and [other Bash-specific behavior](docs/compatibility.md).
 
 ## Benchmarks
 

@@ -216,6 +216,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
             (None, parsed) => shell.run_parsed_result(parsed, source_info, params).await?,
         };
+        if matches!(call_type, callstack::ScriptCallType::Source)
+            && shell.traps.handles(crate::traps::TrapSignal::Return)
+        {
+            result = Box::pin(shell.run_return_trap(Ok(result), params)).await?;
+        }
         drop(shell);
 
         // A `return` that ended the script has been used up at the script's boundary. All
