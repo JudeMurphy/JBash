@@ -46,6 +46,70 @@ async fn a_program_comes_from_the_present_path() -> io::Result<()> {
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 
+/// Behind `.` in PATH the shell kept the program of the folder it had been in before.
+#[tokio::test]
+async fn a_program_is_looked_up_again_after_cd() -> io::Result<()> {
+    let make = "export root=$PWD; for d in a b sub/bin; do mkdir -p $d; \
+        printf '#!/bin/sh\necho %s \"${0#$root/}\"\n' $d > $d/foo; chmod +x $d/foo; done; \
+        printf '#!/bin/sh\necho own cat\n' > b/cat; chmod +x b/cat; echo text | tee t > b/t; \
+        s=/usr/bin:/bin; PATH=";
+    let codes = [
+        ".:$PWD/b:$s; foo; cd a; foo; cd ..; foo; x=$(hash -t foo; type foo); echo ${x//$root/}",
+        ":$PWD/b:$s; foo; cd a; foo | cat; x=$(foo); echo $x",
+        "./.:$PWD/b:$s; foo; cd a; foo; cd ../sub/bin; foo; cd ..; foo",
+        ".:$PWD/b:$s; cd a; foo; cd ../sub; foo; x=$(type -P foo); echo ${x#$root/}",
+        "$PWD/b:.:$s; foo; cd a; foo",
+        "a:$PWD/b:$s; foo; foo; type foo; hash -t foo",
+        ".:a:$s; foo; cd b; foo; cd ../sub/bin; foo",
+        // A place that the script gave itself counts everywhere.
+        ".:$s; hash -p $PWD/a/foo foo; foo; cd b; foo",
+        ".:$s; cat t; cd b; cat t; cat t | head -1; cd ..; cat t",
+        // What was found in a folder with a name stays, as long as nobody asks for more.
+        "$PWD/a:$PWD/b:$s; foo; rm a/foo; foo 2>/dev/null; echo $?",
+        "$PWD/a:$PWD/b:$s; shopt -s checkhash; foo; rm a/foo; foo; foo",
+        "$PWD/a:$PWD/b:$s; set +h; foo; rm a/foo; foo; hash -t foo 2>/dev/null; echo $?",
+        "$PWD/a:$PWD/b:$s; set -o posix; foo; rm a/foo; foo",
+        "$PWD/a:$PWD/b:$s; foo; set +h; rm a/foo; foo; set -h; foo 2>/dev/null; echo $?",
+        "$PWD/a:$PWD/b:$s; foo; rm a/foo; hash -r foo; echo $?; foo; hash -t foo | wc -l",
+        "$PWD/a:$s; hash -r foo no/slash nowhere cat 2>/dev/null; echo $?; hash -t foo cat | wc -l",
+    ]
+    .map(|code| format!("{make}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
+/// A file with that name in the present folder ran instead of the one in PATH, whoever put it
+/// there.
+#[tokio::test]
+async fn a_sourced_name_is_looked_up_in_path() -> io::Result<()> {
+    let make = "root=$PWD; mkdir lib next; for d in . lib next; do \
+        echo \"echo $d \\$# \\${BASH_SOURCE#\\$root/}\" > $d/x.sh; done; \
+        echo 'echo own' > own.sh; s=/usr/bin:/bin; ";
+    let codes = [
+        "PATH=$PWD/lib:$s; . x.sh; source x.sh a b; . -- x.sh -p c",
+        "PATH=$PWD/lib:$s . x.sh; . x.sh; PATH=$PWD/lib; . x.sh; unset PATH; . x.sh",
+        "for p in . '' ./next next $PWD/next; do PATH=$p:$PWD/lib:$s; . x.sh; done",
+        "PATH=$PWD/lib:$s; . ./x.sh; . own.sh; cd next; . x.sh; . own.sh 2>/dev/null; echo $?",
+        "PATH=$PWD/lib:$s; shopt -u sourcepath; . x.sh",
+        "PATH=$PWD/lib:$PWD/next:$s; chmod 0 lib/x.sh; . x.sh; mkdir next/own.sh; . own.sh",
+        "PATH=$PWD/lib:$s; f() { . x.sh; }; f; (. x.sh); x=$(. x.sh); echo $x; . x.sh | cat",
+        "PATH=$PWD/lib:$s; command . x.sh; builtin source x.sh; . x.sh & wait",
+        "PATH=$PWD/lib:$s; echo 'return 3' > lib/r.sh; . r.sh; echo $?; type . source",
+        "PATH=$PWD/lib:$s; set -o posix; . x.sh; . ./own.sh",
+    ]
+    .map(|code| format!("{make}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await?;
+    // As Bash 5.3 does. The older one has no such option, and takes the last one also with `posix`.
+    let dir = TempDir::new()?;
+    let mut bash = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path());
+    let code = "PATH=$PWD/lib:$s; . -p $PWD/next:$PWD/lib x.sh y; . -p '' x.sh; . -p lib ./x.sh; \
+        exec 2>/dev/null; . -p $PWD/lib own.sh; echo $?; set -o posix; . own.sh; echo no";
+    let out = finish(bash.args(["-c", &format!("{make}{code}")]).spawn()?, 5).await?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text, "next 1 next/x.sh\n. 0 ./x.sh\n. 0 ./x.sh\n1\n");
+    assert_eq!(out.status.code(), Some(1));
+    Ok(())
+}
+
 /// Between the capital and the small letters are signs that mean something in a word.
 #[tokio::test]
 async fn braces_count_over_the_signs_between_the_letters() -> io::Result<()> {
@@ -53,7 +117,22 @@ async fn braces_count_over_the_signs_between_the_letters() -> io::Result<()> {
         "echo {a..Z}; echo {Z..a}; echo \"{a..Z}\"",
         "for i in {Y..c}; do printf '<%s>' \"$i\"; done; a=({Z..b}); echo ${#a[@]}",
     ])
-    .await
+    .await?;
+    // Only Bash 5.3 knows these. It lets the backslash take the meaning of the quote after it, so
+    // that what a script had quoted is a command. Here it is a sign like the others.
+    let dir = TempDir::new()?;
+    let mut bash = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path());
+    let code = r#"echo {A..z..27}'$(echo q)'; echo {A..z..27}"q r"x'y'; echo {A..z..27}`echo q`
+        echo {A..z..27}{'q',"r"} {A..z..27}{1,2}'q' {{A..z..27},b}'c'; echo {A..z..27}q {a,b}\'"#;
+    let out = finish(bash.args(["-c", code]).spawn()?, 5).await?;
+    let expected = r"A$(echo q) \$(echo q) w$(echo q)
+Aq rxy \q rxy wq rxy
+Aq \q wq
+Aq Ar \q \r wq wr A1q A2q 1q 2q w1q w2q Ac \c wc bc
+Aq q wq a' b'
+";
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    Ok(())
 }
 
 /// Programs got the signal back, whatever the script and its caller had said.
@@ -485,6 +564,136 @@ async fn a_failed_exec_ends_the_script() -> io::Result<()> {
         "exec 3</nope; exec sh -c 'exit 3'; echo no",
     ])
     .await
+}
+
+/// The next pipe that nobody read ended the shell, and it had the files of the program.
+#[tokio::test]
+async fn a_failed_exec_changes_nothing() -> io::Result<()> {
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    // As in Bash 5.3. The older one keeps the files of the program, too.
+    for (exec, after, expected) in [
+        (
+            "",
+            "echo {1..20000} | true; echo ${PIPESTATUS[*]}",
+            "141 0\n",
+        ),
+        (
+            "> out",
+            "echo still; /bin/echo here; cat out",
+            "still\nhere\n",
+        ),
+        ("< no", "read x; echo [$x]", "[]\n"),
+        ("<&- >&-", "echo still; read x; echo [$x]", "still\n[]\n"),
+        (
+            "3< no",
+            "echo three >&3; cat out3; cat <&3 | wc -c | tr -d ' '",
+            "three\n0\n",
+        ),
+        (
+            "; mkfifo p; cat p & exec ./no 63> p",
+            "wait; echo ended",
+            "ended\n",
+        ),
+        (
+            "",
+            "trap 'echo got' USR1; kill -USR1 $$; echo end",
+            "got\nend\n",
+        ),
+        ("", "/bin/sh -c 'kill -PIPE $$; echo no'; echo $?", "141\n"),
+    ] {
+        let dir = TempDir::new()?;
+        let code = format!(
+            "shopt -s execfail; echo x > no; exec 3<> out3; exec 2>/dev/null; exec ./no {exec}; {after}"
+        );
+        let out = finish(shell(&exe, dir.path()).args(["-c", &code]).spawn()?, 5).await?;
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{code}");
+        assert_eq!(out.status.code(), Some(0), "{code}");
+    }
+    Ok(())
+}
+
+/// The handler never ran, as nothing sends the signal to the shell itself.
+#[tokio::test]
+async fn a_handler_for_sigpipe_runs_when_nobody_reads() -> io::Result<()> {
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    // As in Bash 5.3. The older one prints the lost lines later.
+    for (code, expected) in [
+        ("echo a >&4; echo b >&4; echo after", "hit\nhit\nafter\n"),
+        (
+            "printf a >&4 || echo failed; echo after",
+            "hit\nfailed\nafter\n",
+        ),
+        (
+            "f() { echo a >&4; echo in; }; f; echo after",
+            "hit\nin\nafter\n",
+        ),
+        (
+            "for i in 1 2; do echo $i >&4; done; echo after",
+            "hit\nhit\nafter\n",
+        ),
+        ("while echo y >&4; do :; done; echo after", "hit\nafter\n"),
+        ("trap 'echo hit; exit 3' PIPE; echo a >&4; echo no", "hit\n"),
+        (
+            "(echo a >&4; echo no); echo a >&4 | cat; echo after",
+            "after\n",
+        ),
+        ("trap '' PIPE; echo a >&4 || echo failed", "failed\n"),
+        (
+            "trap 'echo no' PIPE; trap 'echo hit' USR1; trap - PIPE; echo a >&4; echo no",
+            "",
+        ),
+        ("/bin/echo a >&4; echo b; echo c", "b\nc\n"),
+        // Bash 5.3 runs this one again and again.
+        (
+            "trap 'echo hit; echo again >&4' PIPE; echo a >&4; echo after",
+            "hit\nafter\n",
+        ),
+    ] {
+        let dir = TempDir::new()?;
+        let code =
+            format!("exec 2>/dev/null; mkfifo f; exec 3<>f 4>f 3<&-; trap 'echo hit' PIPE; {code}");
+        let out = finish(shell(&exe, dir.path()).args(["-c", &code]).spawn()?, 5).await?;
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{code}");
+    }
+    Ok(())
+}
+
+/// A script could handle a signal that its caller had it ignore, as `nohup` does with HUP.
+#[tokio::test]
+async fn an_ignored_signal_stays_ignored() -> io::Result<()> {
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    // As in Bash 5.3. The older one ignores them, too, but doesn't list them.
+    for (code, expected) in [
+        (
+            "trap 'echo got' USR1 TERM; trap; kill -USR1 $$; kill -TERM $$; echo end",
+            "trap -- '' SIGHUP\ntrap -- '' SIGPIPE\ntrap -- 'echo got' SIGTERM\n\
+             trap -- '' SIGUSR1\ngot\nend\n",
+        ),
+        (
+            "trap - USR1; kill -USR1 $$; trap -p USR1 INT; echo end",
+            "trap -- '' SIGUSR1\nend\n",
+        ),
+        (
+            "trap 'echo bye' EXIT HUP; kill -HUP $$; echo end",
+            "end\nbye\n",
+        ),
+        (
+            "(trap 'echo got' HUP; kill -HUP $BASHPID; echo end) & wait",
+            "end\n",
+        ),
+        (
+            "trap 'echo got' HUP; /bin/sh -c 'kill -HUP $$; echo program'",
+            "program\n",
+        ),
+    ] {
+        let dir = TempDir::new()?;
+        let mut caller = shell("/bin/sh".as_ref(), dir.path());
+        let ignore = "trap '' HUP PIPE USR1; exec \"$0\" -c \"$1\"";
+        caller.args(["-c", ignore]).arg(&exe).arg(code);
+        let out = finish(caller.spawn()?, 5).await?;
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{code}");
+    }
+    Ok(())
 }
 
 /// Beside other threads a job stays part of the shell, which then waits for it. Takes the 2

@@ -11,11 +11,38 @@ use crate::openfiles;
 
 /// Replaces the current process with `command`. Returns only if that fails, with
 /// the reason why.
-pub(crate) fn exec(mut command: std::process::Command) -> std::io::Error {
+pub(crate) fn exec(
+    mut command: std::process::Command,
+    files: impl Iterator<Item = ShellFd>,
+) -> std::io::Error {
+    // JBash: the standard library gives this process the files of the program and the default for
+    // SIGPIPE before it starts it. When that fails, a shell with `execfail` goes on with its own.
+    let files: Vec<_> = files.chain(0..=2).collect();
+    let above = files.iter().max().map_or(10, |last| last + 1).max(10);
+    // SAFETY: fcntl only reads flags and makes copies here.
+    let own = files.into_iter().map(|fd| unsafe {
+        let copy = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, above);
+        (fd, copy, libc::fcntl(fd, libc::F_GETFD))
+    });
+    let own: Vec<_> = own.collect();
     #[cfg(target_os = "macos")]
-    return super::fork::during_exec(move || CommandExt::exec(&mut command));
+    let failed = super::fork::during_exec(move || CommandExt::exec(&mut command));
     #[cfg(not(target_os = "macos"))]
-    CommandExt::exec(&mut command)
+    let failed = CommandExt::exec(&mut command);
+    // SAFETY: this closes only the copies, and what was closed before.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        for (fd, copy, flags) in own {
+            if copy >= 0 {
+                libc::dup2(copy, fd);
+                libc::fcntl(fd, libc::F_SETFD, flags);
+                libc::close(copy);
+            } else if flags < 0 {
+                libc::close(fd);
+            }
+        }
+    }
+    failed
 }
 
 /// Returns the standard stream for a process to have `file` as: the shell's own

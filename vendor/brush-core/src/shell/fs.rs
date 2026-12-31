@@ -10,8 +10,8 @@ use normalize_path::NormalizePath as _;
 use crate::{
     ExecutionParameters, ShellFd,
     env::{EnvironmentLookup, EnvironmentScope},
-    error, openfiles, pathsearch,
-    sys::users,
+    error, openfiles, pathcache, pathsearch,
+    sys::{fs::PathExt as _, users},
     variables,
 };
 
@@ -119,7 +119,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
     /// JBash: returns the folders in PATH as they are written. Without a name it's the present one.
     fn path_folders(&self) -> Vec<PathBuf> {
-        crate::sys::fs::split_paths(self.path_var().as_ref())
+        self.folders(self.path_var().as_ref())
+    }
+
+    fn folders(&self, path: &str) -> Vec<PathBuf> {
+        crate::sys::fs::split_paths(path)
             .map(|folder| match folder.strip_prefix("~") {
                 Ok(rest) => self
                     .home_dir()
@@ -128,6 +132,59 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 Err(_) => folder,
             })
             .collect()
+    }
+
+    /// JBash: finds the file that `.` reads for a name in the folders of `path`. It need not be
+    /// a program.
+    pub fn find_script(&self, name: &str, path: &str) -> Option<PathBuf> {
+        let mut places = self.folders(path).into_iter().map(|dir| dir.join(name));
+        places.find(|place| {
+            let place = self.absolute_path(place);
+            place.readable() && !place.is_dir()
+        })
+    }
+
+    /// JBash: returns where the shell found a program before, unless Bash would look for it again.
+    pub(crate) fn remembered_place(&self, name: &str) -> Option<PathBuf> {
+        let options = self.options();
+        if !options.remember_command_locations {
+            return None;
+        }
+        let cache = self.program_location_cache();
+        let place = cache.get(name)?;
+        let runs = |place: &Path| {
+            let place = self.absolute_path(place);
+            place.executable() && !place.is_dir()
+        };
+        // A folder without a name of its own is another one after `cd`.
+        if cache.has_dot() {
+            let dot = Path::new(".").join(name);
+            let folders = self.path_folders();
+            let hit = folders.iter().position(|dir| place.parent() == Some(dir));
+            let before = &folders[..hit.unwrap_or(0)];
+            let behind = place.is_absolute() && before.iter().any(|dir| pathcache::is_dot(dir));
+            if (place == dot || behind) && runs(&dot) {
+                return Some(dot);
+            }
+            if place == dot {
+                return None;
+            }
+        }
+        let checks = options.check_hashtable_before_command_exec || options.posix_mode;
+        (!checks || runs(&place)).then_some(place)
+    }
+
+    /// JBash: remembers where a program was found, as Bash writes it.
+    fn remember_place(&mut self, name: String, place: &Path) {
+        if self.options().remember_command_locations {
+            let near = place.is_relative() && !place.starts_with(".");
+            let place = if near {
+                Path::new(".").join(place)
+            } else {
+                place.to_owned()
+            };
+            self.program_location_cache_mut().set(name, place);
+        }
     }
 
     /// Finds executables with the given name in the shell's current PATH, yielding each match
@@ -189,11 +246,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     where
         String: From<S>,
     {
-        if let Some(cached_path) = self.program_location_cache().get(&candidate_name) {
+        if let Some(cached_path) = self.remembered_place(candidate_name.as_ref()) {
             Some(cached_path)
         } else if let Some(found_path) = self.find_first_executable_in_path(&candidate_name) {
-            self.program_location_cache_mut()
-                .set(candidate_name, found_path.clone());
+            self.remember_place(candidate_name.into(), &found_path);
             Some(found_path)
         } else {
             None
@@ -227,13 +283,12 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     where
         String: From<S>,
     {
-        if let Some(cached_path) = self.program_location_cache().get(&candidate_name) {
+        if let Some(cached_path) = self.remembered_place(candidate_name.as_ref()) {
             return Some(cached_path);
         }
 
         let found_path = self.resolve_command_in_path(candidate_name.as_ref())?;
-        self.program_location_cache_mut()
-            .set(candidate_name, found_path.clone());
+        self.remember_place(candidate_name.into(), &found_path);
 
         Some(found_path)
     }

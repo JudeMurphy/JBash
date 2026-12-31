@@ -9,15 +9,42 @@ use std::{
     io::PipeReader,
     os::fd::{AsRawFd as _, IntoRawFd as _},
     sync::{
-        Mutex, PoisonError,
+        Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering},
     },
 };
 
 static PENDING: AtomicU32 = AtomicU32::new(0);
 
+/// The signals that the caller of the shell ignores, as bits.
+pub(crate) static IGNORED: OnceLock<u32> = OnceLock::new();
+
+/// Returns [`IGNORED`]. Ask before the shell itself changes what a signal does.
+pub(crate) fn ignored_by_caller() -> u32 {
+    let ignores = |sig: &Signal| {
+        if *sig == Signal::SIGPIPE {
+            return crate::commands::caller_ignores_sigpipe();
+        }
+        // SAFETY: zeros are a valid action, and without a new one this only reads the present one.
+        unsafe {
+            let mut now: nix::libc::sigaction = std::mem::zeroed();
+            nix::libc::sigaction(*sig as i32, std::ptr::null(), &raw mut now) == 0
+                && now.sa_sigaction == nix::libc::SIG_IGN
+        }
+    };
+    *IGNORED.get_or_init(|| {
+        let ignored = Signal::iterator().filter(ignores);
+        ignored.fold(0, |bits, sig| bits | 1 << sig as u32)
+    })
+}
+
 extern "C" fn record(sig: i32) {
     PENDING.fetch_or(1u32.wrapping_shl(sig as u32), Ordering::Relaxed);
+}
+
+/// This process ignores SIGPIPE, but its handler runs as if the signal had come.
+pub(crate) fn note_broken_pipe() {
+    record(Signal::SIGPIPE as i32);
 }
 
 /// Whether somebody waits in [`ended`].
@@ -105,6 +132,7 @@ pub(crate) fn forget() {
 
 /// Whoever interrupts the shell doesn't mean its background jobs.
 pub(crate) fn ignore_interrupts() -> nix::Result<()> {
+    ignored_by_caller();
     let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
     for sig in [Signal::SIGINT, Signal::SIGQUIT] {
         // SAFETY: this only makes the kernel ignore the signal.
@@ -131,6 +159,7 @@ pub(super) const TRAP_SIGNALS: [Signal; 7] = {
 };
 
 pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> {
+    ignored_by_caller();
     // Like Bash, clean up before a signal ends the shell.
     let cleans_up = WATCHED.load(Ordering::Relaxed)
         && traps

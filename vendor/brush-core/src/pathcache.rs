@@ -1,7 +1,12 @@
 //! Path cache
 
 use crate::{error, variables};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
+
+/// JBash: returns whether this is the present folder, written as `.`, `./.` or nothing.
+pub(crate) fn is_dot(folder: &Path) -> bool {
+    folder.components().all(|part| part == Component::CurDir)
+}
 
 /// A cache of paths associated with names.
 #[derive(Clone, Default)]
@@ -11,6 +16,8 @@ pub struct PathCache {
     cache: std::collections::HashMap<String, PathBuf>,
     /// JBash: the value of PATH that the places belong to.
     path: String,
+    /// JBash: whether the present folder is in it.
+    dot: bool,
 }
 
 impl PathCache {
@@ -22,7 +29,13 @@ impl PathCache {
     /// JBash: forgets all places, as Bash does with a new PATH. The next ones belong to it.
     pub(crate) fn start(&mut self, path: String) {
         self.reset();
+        self.dot = crate::sys::fs::split_paths(&path).any(|folder| is_dot(&folder));
         self.path = path;
+    }
+
+    /// JBash: returns whether the present folder is in PATH.
+    pub(crate) const fn has_dot(&self) -> bool {
+        self.dot
     }
 
     /// Clears all elements from the cache.

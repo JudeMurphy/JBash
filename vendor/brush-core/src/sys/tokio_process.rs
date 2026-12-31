@@ -126,8 +126,9 @@ fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
 ///
 /// * `command` - The process to replace the current one with.
 pub(crate) fn exec(command: LaunchRequest) -> std::io::Error {
+    let files: Vec<_> = command.open_files.iter_fds().map(|(fd, _)| fd).collect();
     match compose_std_command(command) {
-        Ok(command) => commands::exec(command),
+        Ok(command) => commands::exec(command, files.into_iter()),
         Err(err) => err,
     }
 }

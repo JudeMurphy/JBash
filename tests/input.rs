@@ -113,6 +113,22 @@ r#"printf 'a\n' | read x; echo "[$x]""#,
     .await
 }
 
+/// A folder kept `read -t` waiting, and nothing looked at `TMOUT`.
+#[tokio::test]
+async fn read_takes_its_time_from_tmout_and_no_folder() -> io::Result<()> {
+    let dir = TempDir::new()?;
+    // As in Bash 5.3. The older one takes no parts of seconds.
+    let code = "mkfifo f; exec 3<>f; TMOUT=.02; read -u 3 x; echo $?; read -t 5 -u 3 x & \
+        echo a >&3; wait $!; echo $?; TMOUT=0; echo b >&3; read -u 3 x; echo $? $x; \
+        TMOUT=no; echo c >&3; read -u 3 x; echo $? $x; exec 2>/dev/null; \
+        read -t .02 x < .; echo $?; read x < .; echo $?; TMOUT=.02; read x < .; echo $?";
+    let mut bash = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path());
+    let out = finish(bash.args(["-c", code]).spawn()?, 5).await?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(text, "142\n0\n0 b\n0 c\n1\n1\n1\n");
+    Ok(())
+}
+
 /// These always have more to read, and the time was looked at only while there was nothing.
 #[tokio::test]
 async fn read_stops_in_time_where_there_is_always_more() -> io::Result<()> {

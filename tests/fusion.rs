@@ -606,6 +606,34 @@ async fn locale_fallback_keeps_native_stages() -> io::Result<()> {
     Ok(())
 }
 
+/// With a name that macOS doesn't have, programs count bytes. The shell read characters.
+#[tokio::test]
+async fn unknown_locales_are_left_to_the_programs() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::write(home.join("text"), "éx\n")?;
+    for (names, same) in [
+        ("LC_ALL=POSIX.UTF-8", false),
+        ("LC_ALL=UTF-8", false),
+        ("LC_ALL=../locale/de_DE.UTF-8", false),
+        ("LANG=UTF-8", false),
+        ("LANG=en_US.UTF-8 LC_TIME=xx_YY.UTF-8", false),
+        ("LANG=en_US.UTF-8 LC_MESSAGES=nowhere", false),
+        ("LC_ALL=xx_YY.UTF-8 LANG=C", false),
+        ("LC_ALL=de_DE.UTF-8", true),
+        ("LC_ALL=C.UTF-8", true),
+        ("LC_CTYPE=UTF-8", true),
+        ("LC_ALL=en_US.UTF-8 LC_TIME=xx_YY.UTF-8", true),
+    ] {
+        let code = format!("unset LC_ALL; export {names}; grep '^.x$' text; echo $?");
+        let ours = run(jbash(home).args(["-c", &code]), "").await?;
+        let bash = run(shell(Path::new("/bin/bash"), home).args(["-c", &code]), "").await?;
+        assert_eq!(ours.stdout, bash.stdout, "{code}");
+        assert_eq!(bash.stdout.starts_with("éx".as_bytes()), same, "{code}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn private_inputs_use_the_requested_programs() -> io::Result<()> {
     let tmp = TempDir::new()?;

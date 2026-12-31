@@ -15,12 +15,21 @@ pub(crate) fn generate_and_combine_brace_expansions(
         .map(|piece| expand_brace_expr_or_text(piece).collect())
         .collect();
 
-    Box::new(
-        expansions
-            .into_iter()
-            .multi_cartesian_product()
-            .map(|v| v.join("")),
-    )
+    Box::new(expansions.into_iter().multi_cartesian_product().map(join))
+}
+
+/// JBash: the backslash of `{Z..a}` is a sign like the others in front of a quote. In Bash it takes
+/// the quote's meaning away, and what a script had quoted would run.
+fn join(parts: Vec<String>) -> String {
+    let mut word = String::new();
+    for part in parts {
+        let quotes = part.starts_with(['\'', '"', '`']);
+        if quotes && word.bytes().rev().take_while(|b| *b == b'\\').count() % 2 == 1 {
+            word.push('\\');
+        }
+        word.push_str(&part);
+    }
+    word
 }
 
 fn expand_brace_expr_or_text(

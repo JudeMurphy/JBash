@@ -273,7 +273,7 @@ fn allowed(pipeline: &Pipeline, shell: &Shell<impl ShellExtensions>) -> bool {
         && !opts.do_not_execute_commands
         && !opts.expand_aliases
         && !opts.enable_debugger
-        && shell.traps().iter_handlers().next().is_none()
+        && shell.traps().is_empty()
         && !crate::commands::caller_ignores_sigpipe()
         && shell
             .env()
@@ -412,6 +412,35 @@ fn seen_by_git(output: &Path, words: &[&str]) -> bool {
         || folder.ancestors().any(inside)
 }
 
+/// Whether macOS has the locale of every category. If it lacks one, programs use `C` for all.
+fn locales_exist<'a>(exported: impl Fn(&'static str) -> Option<&'a str>) -> bool {
+    let all = exported("LC_ALL");
+    if matches!(all, Some("C" | "en_US.UTF-8" | "C.UTF-8")) {
+        return true;
+    }
+    let lang = exported("LANG");
+    let exists = |category| {
+        let name = all.or_else(|| exported(category)).or(lang).unwrap_or("C");
+        matches!(name, "C" | "POSIX" | "C.UTF-8" | "en_US.UTF-8")
+            || category == "LC_CTYPE" && name == "UTF-8"
+            || !name.contains('/')
+                && Path::new("/usr/share/locale")
+                    .join(name)
+                    .join(category)
+                    .exists()
+    };
+    [
+        "LC_COLLATE",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "LC_MONETARY",
+        "LC_NUMERIC",
+        "LC_TIME",
+    ]
+    .into_iter()
+    .all(exists)
+}
+
 fn diagnostic_pipe(stderr: Option<OpenFile>) -> bool {
     let Some(OpenFile::Stderr(fd)) = stderr else {
         return false;
@@ -456,18 +485,22 @@ fn read_all<'a>(
     let second = stages.get(1).map_or(&[][..], Vec::as_slice);
     let last = stages.last()?.as_slice();
     let mut statuses = [0; 8];
+    let exported = |key| {
+        let (_, var) = shell.env().get(key)?;
+        if !var.is_exported() {
+            return None;
+        }
+        Some(var.ascii_string().unwrap_or("unknown")).filter(|s| !s.is_empty())
+    };
     let locale = |category| {
         ["LC_ALL", category, "LANG"]
             .into_iter()
-            .find_map(|key| {
-                let (_, var) = shell.env().get(key)?;
-                if !var.is_exported() {
-                    return None;
-                }
-                Some(var.ascii_string().unwrap_or("unknown")).filter(|s| !s.is_empty())
-            })
+            .find_map(exported)
             .unwrap_or("C")
     };
+    if scoped.contains(&false) && !locales_exist(exported) {
+        return None;
+    }
     let ctype = locale("LC_CTYPE");
     let shell_c = matches!(ctype, "C" | "POSIX");
     let bytewise = matches!(locale("LC_COLLATE"), "C" | "POSIX");
@@ -969,7 +1002,7 @@ fn stage<'a>(
     } else if name == tool && tool != "git" {
         let system_first = expected.starts_with("/usr/bin/")
             && shell.env_str("PATH")?.split(':').next() == Some("/usr/bin");
-        if let Some(cached) = shell.program_location_cache().get(name) {
+        if let Some(cached) = shell.remembered_place(name) {
             if cached != Path::new(expected) {
                 return None;
             }
@@ -986,8 +1019,7 @@ fn program(shell: &Shell<impl ShellExtensions>, name: &str) -> Option<std::path:
         return Some(name.into());
     }
     shell
-        .program_location_cache()
-        .get(name)
+        .remembered_place(name)
         .or_else(|| shell.resolve_command_in_path(name))
 }
 

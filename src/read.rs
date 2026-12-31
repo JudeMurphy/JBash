@@ -56,11 +56,12 @@ impl Builtin<DefaultShellExtensions> for Read {
     async fn execute(self, ctx: ExecutionContext<'_>) -> Result<ExecutionResult, Error> {
         let args = self.0.iter().map(String::as_str);
         let input = Options::parse(args).and_then(|o| Some((input(&ctx, o.fd)?, o)));
-        let Some((input, options)) = input else {
+        let Some((input, mut options)) = input else {
             let args = std::iter::once(ctx.command_name.clone()).chain(self.0);
             let args = args.map(CommandArg::String).collect();
             return Self::general().execute(ctx, args).await;
         };
+        options.limit_time(ctx.shell, input.1);
         let mut stderr = ctx.stderr();
         let mut wrong = |name: &str| {
             writeln!(stderr, "read: `{name}': not a valid identifier")?;
@@ -123,11 +124,12 @@ fn fast(
     ctx: &mut ExecutionContext<'_, DefaultShellExtensions>,
     args: &[CommandArg],
 ) -> Option<Result<u8, Error>> {
-    let options = Options::parse(words(args)?)?;
+    let mut options = Options::parse(words(args)?)?;
     if !options.targets().all(|name| plain(ctx.shell, name)) {
         return None;
     }
     let input = input(ctx, options.fd)?;
+    options.limit_time(ctx.shell, input.1);
     Some((|| {
         let (line, status) = options.read(input)?;
         let ifs = ctx.shell.ifs().into_owned();
@@ -211,7 +213,7 @@ pub fn map_file(
     if !plain(ctx.shell, name) || ctx.shell.env_var(name).is_some_and(keys) {
         return None;
     }
-    let (file, kind) = input(ctx, fd)?;
+    let (file, kind) = input(ctx, fd).filter(|(_, kind)| *kind != SFlag::S_IFDIR)?;
     Some((|| {
         let seekable = kind == SFlag::S_IFREG;
         // Others may read what follows the last line.
@@ -292,7 +294,7 @@ fn input(ctx: &ExecutionContext<'_, DefaultShellExtensions>, fd: i32) -> Option<
     }
     let fd = file.try_borrow_as_fd().ok()?;
     let kind = SFlag::from_bits_truncate(fstat(fd).ok()?.st_mode) & SFlag::S_IFMT;
-    if kind == SFlag::S_IFDIR || (kind == SFlag::S_IFCHR && isatty(fd).unwrap_or(true)) {
+    if kind == SFlag::S_IFCHR && isatty(fd).unwrap_or(true) {
         return None;
     }
     Some((file, kind))
@@ -376,6 +378,16 @@ impl<'a> Options<'a> {
         Some(options)
     }
 
+    /// `TMOUT` counts where no option says how long to wait. Files never wait.
+    fn limit_time(&mut self, shell: &Shell, kind: SFlag) {
+        if self.timeout.is_none() && kind != SFlag::S_IFREG {
+            let seconds = shell.env_str("TMOUT").and_then(|value| value.parse().ok());
+            self.timeout = seconds
+                .filter(|seconds| *seconds > 0.0)
+                .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+        }
+    }
+
     fn targets(&self) -> impl Iterator<Item = &'a str> + use<'a> {
         let default = self.array.is_none() && self.names.is_empty();
         let names = if self.array.is_some() {
@@ -408,7 +420,7 @@ impl<'a> Options<'a> {
         // Files can go back to a place. They and devices never wait, and macOS can't say that
         // a device is ready.
         let seekable = kind == SFlag::S_IFREG;
-        let waits = !seekable && kind != SFlag::S_IFCHR;
+        let waits = !seekable && kind != SFlag::S_IFCHR && kind != SFlag::S_IFDIR;
         let deadline = self.timeout.and_then(|t| Instant::now().checked_add(t));
         if self.timeout == Some(Duration::ZERO) {
             let ready = !waits || poll_for_input(&file, Duration::ZERO)?;

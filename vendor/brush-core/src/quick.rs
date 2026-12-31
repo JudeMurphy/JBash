@@ -49,7 +49,7 @@ pub(crate) fn ready(shell: &Shell<impl ShellExtensions>) -> bool {
         || o.do_not_execute_commands
         || o.export_variables_on_modification
         || shell.traps().changed
-        || shell.traps().iter_handlers().next().is_some())
+        || !shell.traps().is_empty())
 }
 
 /// Runs a list from its beginning, as far as the shortcut goes.

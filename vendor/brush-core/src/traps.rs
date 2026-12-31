@@ -213,6 +213,22 @@ impl Watch {
     }
 }
 
+/// JBash: returns whether the caller of the shell ignores the signal. As in Bash, a script can
+/// then neither handle it nor bring it back.
+fn ignored_by_caller(signal: TrapSignal) -> bool {
+    #[cfg(target_os = "macos")]
+    return matches!(signal, TrapSignal::Signal(signal)
+        if sys::unix::pending::ignored_by_caller() & 1 << signal as u32 != 0);
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// JBash: lets a script handle also what the caller ignores, as in an interactive shell of Bash.
+pub fn handle_ignored_signals() {
+    #[cfg(target_os = "macos")]
+    let _ = sys::unix::pending::IGNORED.set(0);
+}
+
 /// JBash: waits for a signal that ends the shell although it has an `EXIT` handler to run, and
 /// returns its number. Let [`crate::Shell::end_by_signal`] follow.
 pub async fn ended_by_signal() -> i32 {
@@ -273,10 +289,12 @@ impl TrapHandlerConfig {
     }
 
     /// Iterates over the registered handlers for trap signals.
+    /// JBash: in the order of Bash, and with the signals that the caller of the shell ignores.
     pub fn iter_handlers(&self) -> impl Iterator<Item = (TrapSignal, &TrapHandler)> {
-        self.handlers
-            .iter()
-            .map(|(signal, handler)| (*signal, handler))
+        let signals = (1..32).filter_map(|number| TrapSignal::try_from(number).ok());
+        let last = [TrapSignal::Debug, TrapSignal::Err, TrapSignal::Return];
+        itertools::chain!([TrapSignal::Exit], signals, last)
+            .filter_map(|signal| Some((signal, self.get_handler(signal)?)))
     }
 
     /// Tries to find the handler associated with the given signal.
@@ -285,7 +303,10 @@ impl TrapHandlerConfig {
     ///
     /// * `signal_type` - The type of signal to get the handler for.
     pub fn get_handler(&self, signal_type: TrapSignal) -> Option<&TrapHandler> {
-        self.handlers.get(&signal_type)
+        static IGNORE: std::sync::LazyLock<TrapHandler> =
+            std::sync::LazyLock::new(Default::default);
+        let handler = self.handlers.get(&signal_type);
+        handler.or_else(|| ignored_by_caller(signal_type).then(|| &*IGNORE))
     }
 
     /// Returns whether a handler is registered for the given signal.
@@ -306,6 +327,9 @@ impl TrapHandlerConfig {
         command: String,
         source_info: crate::SourceInfo,
     ) {
+        if ignored_by_caller(signal_type) {
+            return;
+        }
         let _ = self.handlers.insert(
             signal_type,
             TrapHandler {
@@ -322,6 +346,9 @@ impl TrapHandlerConfig {
     ///
     /// * `signal_type` - The type of signal to remove handlers for.
     pub fn remove_handlers(&mut self, signal_type: TrapSignal) {
+        if ignored_by_caller(signal_type) {
+            return;
+        }
         self.handlers.remove(&signal_type);
         self.update(signal_type);
     }

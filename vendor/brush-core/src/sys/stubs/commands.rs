@@ -51,7 +51,10 @@ impl ExitStatusExt for std::process::ExitStatus {
 }
 
 /// Replaces the current process with `command`; not supported on this platform.
-pub(crate) fn exec(_command: std::process::Command) -> std::io::Error {
+pub(crate) fn exec(
+    _command: std::process::Command,
+    _files: impl Iterator<Item = crate::ShellFd>,
+) -> std::io::Error {
     std::io::ErrorKind::Unsupported.into()
 }
 

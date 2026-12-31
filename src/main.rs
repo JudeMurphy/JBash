@@ -4,6 +4,7 @@ mod core;
 mod kill;
 mod limits;
 mod loops;
+mod path;
 mod printf;
 mod read;
 mod script;
@@ -154,6 +155,9 @@ fn interpret(args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
 }
 
 async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
+    if args.interactive {
+        brush_core::traps::handle_ignored_signals();
+    }
     let stdin = args.script.is_none() && args.command.is_none();
     let mut shell = Shell::builder()
         .shell_name(args.name.clone())
@@ -190,6 +194,14 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
             brush_core::builtins::Registration::of::<loops::Loops>(),
         )
         .builtin(
+            ".",
+            brush_core::builtins::Registration::of::<path::Dot>().special(),
+        )
+        .builtin(
+            "source",
+            brush_core::builtins::Registration::of::<path::Dot>().special(),
+        )
+        .builtin(
             "umask",
             brush_core::builtins::Registration::of::<limits::Umask>(),
         )
@@ -210,6 +222,9 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     }
     if let Some(builtin) = shell.builtins_mut().get_mut("read") {
         read::Read::wrap(builtin);
+    }
+    if let Some(builtin) = shell.builtins_mut().get_mut("hash") {
+        builtin.set_fast(path::hash_again);
     }
     for name in ["mapfile", "readarray"] {
         if let Some(builtin) = shell.builtins_mut().get_mut(name) {

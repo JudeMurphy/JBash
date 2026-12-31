@@ -888,6 +888,10 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     // In POSIX mode, special builtins that return errors are to be treated as fatal.
     let mark_errors_fatal = builtin.is_special() && context.shell.options().posix_mode;
     let broken_pipe = broken_pipe(context.shell);
+    #[cfg(target_os = "macos")]
+    let handled = context.shell.owns_process()
+        && context.shell.traps().background.is_none()
+        && context.shell.traps().catches_signals();
 
     // `export` reports this itself. As in `to_control_flow`, it ends a shell with `set -e`.
     let ends = context.command_name == "export"
@@ -930,6 +934,10 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
                 if io_err.kind() == std::io::ErrorKind::BrokenPipe
                     && let Some(broken_pipe) = broken_pipe
                 {
+                    #[cfg(target_os = "macos")]
+                    if handled && !broken_pipe.is_exit() {
+                        sys::unix::pending::note_broken_pipe();
+                    }
                     return Ok(broken_pipe);
                 }
             }
@@ -1306,7 +1314,7 @@ pub(crate) fn literal_writer<SE: ShellExtensions>(
         || o.do_not_execute_commands
         || shell.funcs().get(name).is_some()
         || shell.aliases().contains_key(name)
-        || shell.traps().iter_handlers().next().is_some()
+        || !shell.traps().is_empty()
     {
         return None;
     }
