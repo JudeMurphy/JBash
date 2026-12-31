@@ -2091,20 +2091,32 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
     let program = bin.join("jbash");
     fs::copy(support::jbash(env!("CARGO_BIN_EXE_jbash")), &program)?;
     fs::copy(&jutils, bin.join("jutils"))?;
-    // Whoever starts Git gets an error.
-    let without = "(version 1)(allow default)(deny process-exec (regex #\"/bin/git$\"))";
-    let answered = [
+    // Whoever starts one of these gets an error.
+    let without = |names: &str| {
+        format!("(version 1)(allow default)(deny process-exec (regex #\"/bin/({names})$\"))")
+    };
+    // The shell itself looks at the files.
+    let inside = [
         "git -C repo status --short; echo $?",
         "cd repo; git status --porcelain | head -1; echo \"$? ${PIPESTATUS[*]}\"",
-        "cd repo; x=$(git status -s); echo \"$x\"; git diff --stat > ../out; cat ../out",
-        "cd repo; GIT_OPTIONAL_LOCKS=0 git status --short",
-        "cd repo; git diff --stat; git diff | tail -n 3; git diff --quiet || echo changed",
-        "cd repo; git diff --exit-code HEAD~1 -- text > ../out; echo $?; cat ../out",
+        "cd repo; x=$(git status -s); echo \"$x\"; git diff --stat; pwd; cat text",
+        "cd repo; git diff | tail -n 3; git diff --quiet || echo changed",
         "cd repo; git diff --name-only HEAD~1 HEAD; git diff --cached --check; echo $?",
         "cd repo; git status --short text; git status --porcelain -- text",
+        "cd repo/below; git diff --stat; git diff -- ../text | grep -c '^+'; cat ../text",
+        "cd repo; export COLUMNS=30; git diff --stat HEAD~1; unset COLUMNS; git diff --stat HEAD~1",
+        "cd repo; { git status -s; git diff; } > new; cat new; rm new",
+    ];
+    let answered = [
+        "cd repo; git status -s > ../out; git diff --stat >> ../out; cat ../out",
+        "cd repo; GIT_OPTIONAL_LOCKS=0 git status --short",
+        "cd repo; git diff --exit-code HEAD~1 -- text > ../out; echo $?; cat ../out",
         "cd repo; git grep -n line; echo $?; git --no-optional-locks grep -c other -- '*xt'",
         "x=$(git -C repo grep -l line); echo \"$x\"; cd repo; git grep -n e | head -1",
     ];
+    // The shell has tried it already, so the JUtils next to it is not asked again.
+    let once =
+        ["cd repo; git status --short nothere below; echo $?; git diff -- ':(top)text' | cat"];
     let left = [
         "cd repo; exec git diff --stat",
         "cd repo; git grep -n line HEAD; git grep -w line; git grep '('; echo $?",
@@ -2114,15 +2126,24 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
         "cd repo; PATH=/none /usr/bin/git status --short; echo $?",
         "cd /; git status --short; echo $?",
     ];
-    for code in answered.into_iter().chain(left) {
+    let all = [
+        (&inside[..], "git|jutils"),
+        (&answered, "git"),
+        (&once, "jutils"),
+        (&left, ""),
+    ];
+    for (code, names) in all
+        .iter()
+        .flat_map(|(codes, names)| codes.iter().map(move |code| (code, names)))
+    {
         let mut cmd = shell(&program, home);
         let actual = run(cmd.args(["-c", code]), "").await?;
         let mut cmd = shell(Path::new("/bin/bash"), home);
         assert_eq!(actual, run(cmd.args(["-c", code]), "").await?, "{code}");
-        if known && answered.contains(&code) {
+        if known && !names.is_empty() {
             let mut cmd = shell(Path::new("/usr/bin/sandbox-exec"), home);
-            cmd.args(["-p", without]).arg(&program).args(["-c", code]);
-            assert_eq!(actual, run(&mut cmd, "").await?, "{code}");
+            cmd.args(["-p", &without(names)]).arg(&program);
+            assert_eq!(actual, run(cmd.args(["-c", code]), "").await?, "{code}");
         }
     }
     Ok(())

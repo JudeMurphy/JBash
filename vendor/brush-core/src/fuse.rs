@@ -433,7 +433,10 @@ fn separate(
     if words().any(|word| matches!(word, "ls" | "find" | "stat")) {
         return None;
     }
-    if stages[0][0] == "git" && seen_by_git(output, &stages[0]) {
+    // A list of changed files has the new file in it, too.
+    if stages[0][0] == "git"
+        && (jutils_reads::git_state(&stages[0][1..]) || seen_by_git(output, &stages[0]))
+    {
         return None;
     }
     let known = match fs::metadata(output) {
@@ -668,24 +671,23 @@ fn read_all<'a>(
             let mut filters = stages[1..].iter().take_while(|stage| head(stage).is_none());
             let at_once = shell.statuses_unread() && filters.all(|stage| hands_on(stage));
             let source = first.strip_prefix(&["jutils"]).unwrap_or(first);
+            // The file that takes the answer.
+            let target = || {
+                let fd = stdout.as_ref()?.try_borrow_as_fd().ok()?;
+                let file = nix::sys::stat::fstat(fd).ok()?;
+                (file.st_mode & libc::S_IFMT == libc::S_IFREG)
+                    .then_some((file.st_dev as u64, file.st_ino))
+            };
             let (status, bytes, paired) = if let ["git", args @ ..] = first {
                 if input.is_some() {
                     return None;
                 }
                 let name = commands[0].0.word_or_name.as_ref()?.value.as_str();
-                (0, git(shell, name, args)?, false)
+                let (status, bytes) = git(shell, name, args, target())?;
+                (status, bytes, false)
             } else if input.is_none() && searches(first) {
                 let args = &first[1 + usize::from(first[0] == "jutils")..];
-                let output = output.or_else(|| {
-                    let fd = stdout
-                        .as_ref()
-                        .filter(|_| single)?
-                        .try_borrow_as_fd()
-                        .ok()?;
-                    let file = nix::sys::stat::fstat(fd).ok()?;
-                    (file.st_mode & libc::S_IFMT == libc::S_IFREG)
-                        .then_some((file.st_dev as u64, file.st_ino))
-                });
+                let output = output.or_else(|| target().filter(|_| single));
                 let run = |enough: Option<&Enough<'_>>| {
                     let mut found = search(shell, params, args, output, enough)?;
                     if !single && messages == Errors::Piped {
@@ -903,8 +905,9 @@ fn pass(
     statuses: &mut [u8; 8],
 ) -> Option<(Vec<u8>, bool)> {
     // Git writes one commit after the other and ends with the first filter that does not wait
-    // for the last one.
-    let mut live = stages[0][0] == "git" && stages[0].contains(&"log");
+    // for the last one. The changes of files come in blocks.
+    let blocks = || !at_once && bytes.len() > 4096 && jutils_reads::git_state(&stages[0][1..]);
+    let mut live = stages[0][0] == "git" && (stages[0].contains(&"log") || blocks());
     let mut sizes = [0; 8];
     let mut gone = false;
     for (index, stage) in stages.iter().enumerate().skip(from) {
@@ -1191,8 +1194,14 @@ fn known_ripgrep(program: &Path) -> bool {
         && version.is_some_and(|v| ["15.2.", "16.0."].iter().any(|known| v.starts_with(known)))
 }
 
-/// What Git would print. Refs, objects and settings are read here, without its program.
-fn git(shell: &Shell<impl ShellExtensions>, name: &str, args: &[&str]) -> Option<Vec<u8>> {
+/// The exit code of Git and what it would print. Its refs, objects and settings and the tracked
+/// files are read here, without its program. `output` is the file that takes the answer.
+fn git(
+    shell: &Shell<impl ShellExtensions>,
+    name: &str,
+    args: &[&str],
+    output: Option<(u64, u64)>,
+) -> Option<(u8, Vec<u8>)> {
     use crate::variables::ShellValue;
     let program = program(shell, name)?;
     let variables = shell.env().iter_exported().filter_map(|(name, var)| {
@@ -1201,8 +1210,20 @@ fn git(shell: &Shell<impl ShellExtensions>, name: &str, args: &[&str]) -> Option
         };
         Some((name.into(), value.into()))
     });
-    jutils_reads::git(shell.working_dir(), &program, variables, args)
+    let answer = jutils_reads::git(shell.working_dir(), &program, variables, args, output);
+    // A search was not tried here.
+    if answer.is_none()
+        && !args.contains(&"grep")
+        && let Ok(mut left) = FOR_GIT.lock()
+    {
+        *left = args.iter().map(|&word| word.to_owned()).collect();
+    }
+    answer
 }
+
+/// The words of the last call that needs Git itself. The JUtils next to this shell would only find
+/// that out again.
+static FOR_GIT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// Takes a redirection that a read can follow. Only a search has error messages here, and it is
 /// the first command. Another file that cannot be opened goes to the program.
@@ -1334,7 +1355,9 @@ pub(crate) fn git_state(
     program: &Path,
     args: &[String],
 ) -> Option<std::path::PathBuf> {
-    if program.file_name().is_none_or(|name| name != "git")
+    let left = FOR_GIT.lock().is_ok_and(|mut left| std::mem::take(&mut *left) == args);
+    if left
+        || program.file_name().is_none_or(|name| name != "git")
         || !shell.options().fuse_pipelines
         || !jutils_reads::git_state(&args.iter().map(String::as_str).collect::<Vec<_>>())
         || !shell
