@@ -2240,6 +2240,33 @@ async fn searches_run_without_the_program_of_ripgrep() -> io::Result<()> {
             "1\n       0\n",
         ),
         ("rg absent src | cat; echo \"${PIPESTATUS[*]}\"", "1 0\n"),
+        // ripgrep tells about a missing path and searches the others.
+        (
+            "rg fn src/none 2>&1; echo $?",
+            "rg: src/none: IO error for operation on src/none: \
+             No such file or directory (os error 2)\n2\n",
+        ),
+        (
+            "rg let none src 2>&1 | sort; echo \"${PIPESTATUS[*]}\"",
+            "rg: none: No such file or directory (os error 2)\nsrc/a.rs:let x\n2 0\n",
+        ),
+        (
+            "{ rg let none src | wc -l; } 2>&1",
+            "rg: none: No such file or directory (os error 2)\n       1\n",
+        ),
+        (
+            "{ rg let none src > out; } 2>&1; rg let none src > out 2>&1; cat out; rm out",
+            "rg: none: No such file or directory (os error 2)\n\
+             rg: none: No such file or directory (os error 2)\nsrc/a.rs:let x\n",
+        ),
+        (
+            "rg let none src 2>/dev/null; echo $?; rg --no-messages let none src | cat",
+            "src/a.rs:let x\n2\nsrc/a.rs:let x\n",
+        ),
+        (
+            "ln -s src to; rg let to; rm to; (set -e; rg let none src 2>/dev/null; echo not here)",
+            "to/a.rs:let x\nsrc/a.rs:let x\n",
+        ),
         ("set -o pipefail; rg absent src | cat; echo $?", "1\n"),
         ("(set -e; rg absent src; echo not here); echo $?", "1\n"),
         (
@@ -2309,7 +2336,7 @@ async fn ripgrep_starts_when_its_answer_could_be_another() -> io::Result<()> {
     stand_in(home, "15.2.0")?;
     for code in [
         "rg --json fn src",
-        "rg fn src/none",
+        "rg -j1 fn src/none src",
         "rg fn .env",
         "export RIPGREP_CONFIG_PATH=$HOME/config; rg fn src",
         "RIPGREP_CONFIG_PATH=config rg fn src",

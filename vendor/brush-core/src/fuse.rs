@@ -80,6 +80,17 @@ struct Files<'a> {
     moved: bool,
     /// Where PATH leads for the last command, if that is a tool of macOS and not remembered yet.
     found: &'static str,
+    /// Where the messages of a first command go that is not the last one.
+    errors: Errors,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Errors {
+    #[default]
+    Shown,
+    Dropped,
+    /// To the next command, with the answer.
+    Piped,
 }
 
 /// The standard input of the first command.
@@ -94,6 +105,8 @@ struct Results<'a> {
     search_miss: bool,
     /// The code of a search with ripgrep when its reader leaves before it has all of the answer.
     unread: Option<u8>,
+    /// What ripgrep says on standard error.
+    errors: String,
     /// The name and last word of a single command.
     completed: Option<(&'a str, String)>,
 }
@@ -192,6 +205,7 @@ pub(crate) async fn run(
             &stdout,
             files.output.is_empty(),
             output.flatten(),
+            files.errors,
             original,
         )
     })?;
@@ -204,6 +218,11 @@ pub(crate) async fn run(
                 .ok()?;
         }
         moved = Some(own);
+    }
+    if !results.errors.is_empty() && (last == 0 || files.errors == Errors::Shown) {
+        let own = moved.as_ref().filter(|_| last == 0).unwrap_or(params);
+        let mut stderr = own.try_stderr(shell)?;
+        stderr.write_all(results.errors.as_bytes()).ok()?;
     }
     let params = moved.as_ref().unwrap_or(params);
     let mut stdout = params.try_stdout(shell)?;
@@ -471,6 +490,7 @@ fn read_all<'a>(
     stdout: &Option<OpenFile>,
     in_place: bool,
     output: Option<(u64, u64)>,
+    messages: Errors,
     original: &mut Option<fs::File>,
 ) -> Option<Results<'a>> {
     let opts = shell.options();
@@ -523,6 +543,7 @@ fn read_all<'a>(
     let mut completed = None;
     let mut search_miss = false;
     let (mut threads, mut unread) = (false, None);
+    let mut errors = String::new();
     // These paths can replace several live pipes and child stdio handles.
     // Probe actual headroom, including inherited descriptors, before reading.
     if let Some(stdout) = stdout
@@ -640,7 +661,15 @@ fn read_all<'a>(
                     (file.st_mode & libc::S_IFMT == libc::S_IFREG)
                         .then_some((file.st_dev as u64, file.st_ino))
                 });
-                let run = |enough: Option<&Enough<'_>>| search(shell, params, args, output, enough);
+                let run = |enough: Option<&Enough<'_>>| {
+                    let mut found = search(shell, params, args, output, enough)?;
+                    if !single && messages == Errors::Piped {
+                        // ripgrep looks at all paths before it has the first answer.
+                        let text = std::mem::take(&mut found.errors);
+                        found.bytes.splice(..0, text.into_bytes());
+                    }
+                    Some(found)
+                };
                 let c = |index: usize| shell_c || scoped[index];
                 // A long search must not turn out useless because a filter is not known here.
                 pass(stages, 1, true, at_once, c, b"\n".to_vec(), &mut [0; 8])?;
@@ -650,11 +679,13 @@ fn read_all<'a>(
                     let (text, gone) =
                         pass(stages, 1, true, at_once, c, found.bytes, &mut statuses)?;
                     if gone {
+                        statuses[0] = found.code;
                         return Some(Results {
                             bytes: text,
                             statuses,
                             search_miss,
                             unread,
+                            errors: found.errors,
                             completed,
                         });
                     }
@@ -663,6 +694,7 @@ fn read_all<'a>(
                 }
                 threads = found.threads;
                 unread = Some(found.unread).filter(|_| single);
+                errors = found.errors;
                 (found.code, found.bytes, false)
             } else if let Some(input) = input {
                 let (status, bytes) = from_input(input, first, c)?;
@@ -738,6 +770,7 @@ fn read_all<'a>(
         statuses,
         search_miss,
         unread,
+        errors,
         completed,
     })
 }
@@ -1146,8 +1179,8 @@ fn git(shell: &Shell<impl ShellExtensions>, name: &str, args: &[&str]) -> Option
     jutils_reads::git(shell.working_dir(), &program, variables, args)
 }
 
-/// Takes a redirection that a read can follow. The reads here have no error messages, a
-/// file they cannot open goes to the program, so only the last command's own matter.
+/// Takes a redirection that a read can follow. Only a search has error messages here, and it is
+/// the first command. Another file that cannot be opened goes to the program.
 fn file<'a>(
     redirect: &'a IoRedirect,
     (first, last): (bool, bool),
@@ -1156,10 +1189,18 @@ fn file<'a>(
     let writes = |kind: &Kind| matches!(kind, Kind::Write | Kind::Append | Kind::Clobber);
     match redirect {
         IoRedirect::File(Some(2), kind, Target::Filename(word))
-            if writes(kind) && word.value == "/dev/null" => {}
-        IoRedirect::File(Some(2), Kind::DuplicateOutput, Target::Fd(1)) => {}
+            if writes(kind) && word.value == "/dev/null" =>
+        {
+            files.errors = if first { Errors::Dropped } else { files.errors };
+        }
+        IoRedirect::File(Some(2), Kind::DuplicateOutput, Target::Fd(1)) => {
+            files.errors = if first { Errors::Piped } else { files.errors };
+        }
         IoRedirect::File(Some(2), Kind::DuplicateOutput, Target::Duplicate(word))
-            if word.value == "1" => {}
+            if word.value == "1" =>
+        {
+            files.errors = if first { Errors::Piped } else { files.errors };
+        }
         IoRedirect::File(None | Some(1), kind, Target::Filename(_)) if last && writes(kind) => {
             files.moved = true;
         }
