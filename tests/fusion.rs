@@ -1918,13 +1918,16 @@ async fn folder_searches_use_the_jutils_next_to_the_shell() -> io::Result<()> {
         cmd.env("LC_ALL", locale).args(flag).args(["-c", code]);
         run(&mut cmd, "").await
     };
-    let line = "grep -rn fn src";
+    // For a link the shell itself has no answer.
+    let line = "grep -rn fn src src/alias.rs";
     // Without a neighbor the macOS program answers.
     let native = ask(&program, None, line, "C").await?;
     fs::copy(&jutils, bin.join("jutils"))?;
     for locale in ["C", "en_US.UTF-8"] {
         for code in [
             line,
+            "grep -rn fn src",
+            "grep -rn fn src missing",
             "grep -rn 'fn\\|abc' src | head -3; echo \"$? ${PIPESTATUS[*]}\"",
             "grep -rn fn src | head -1; echo \"${PIPESTATUS[*]}\"",
             "grep -Rl fn src missing; echo $?",
@@ -1983,14 +1986,145 @@ async fn folder_searches_use_the_jutils_next_to_the_shell() -> io::Result<()> {
     assert!(ask(&program, None, line, "C").await? != native);
     for (flag, code) in [
         (Some("--no-fuse"), line),
-        (None, "/usr/bin/env grep -rn fn src"),
-        (None, "ulimit -f 100; grep -rn fn src"),
+        (None, "/usr/bin/env grep -rn fn src src/alias.rs"),
+        (None, "ulimit -f 100; grep -rn fn src src/alias.rs"),
     ] {
         assert_eq!(ask(&program, flag, code, "C").await?, native, "{code}");
     }
     // Any other program with this name is left alone.
     fs::write(bin.join("jutils"), "#!/bin/sh\necho wrong\n")?;
     assert_eq!(ask(&program, None, line, "C").await?, native);
+    Ok(())
+}
+
+/// Each folder search started one program for itself and one for each filter behind it.
+#[tokio::test]
+async fn folder_searches_with_grep_skip_children() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    for locale in ["C", "en_US.UTF-8"] {
+        for (code, forks) in [
+            ("grep -rn fn src", false),
+            ("grep -rl fn src 2>/dev/null | sort", false),
+            ("grep -rniE 'FN|abc' src --include='*.rs' | cut -c1-9 | sort -u", false),
+            ("cd src && grep -rn fn . | grep -v abc | tail -n 2", false),
+            ("grep -rnC1 'fn b' src | wc -l", false),
+            ("grep -r absent src || grep -rh 'fn a' src", false),
+            ("grep -rn fn src missing 2>/dev/null; echo $?", false),
+            ("grep -rn fn missing src 2>&1 | cut -c1-9 | sort", false),
+            // How grep ends depends on the moment, and `read` can ask for it.
+            ("grep -rn fn src | head -2", true),
+            // The shell makes this file before grep looks at the folder.
+            ("grep -rn fn src > src/out; wc -l < src/out", true),
+        ] {
+            let code = format!("export LC_ALL={locale}; {code}");
+            assert_eq!(forked(home, &code, true).await?, forks, "{code}");
+            fs::remove_file(home.join("src/out")).or_else(|_| io::Result::Ok(()))?;
+            compare(home, &code, true).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The search went on until grep could not write any more, although `head` had all its lines.
+#[tokio::test]
+async fn folder_searches_with_grep_end_with_the_last_line_for_head() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::create_dir_all(home.join("t/a"))?;
+    fs::create_dir_all(home.join("last"))?;
+    for name in 0..300 {
+        fs::write(home.join(format!("t/a/{name}")), "one\ntwo\n")?;
+    }
+    // Who comes here has an error message.
+    fs::set_permissions(home.join("last"), fs::Permissions::from_mode(0))?;
+    let mut wrong = Vec::new();
+    for (code, early) in [
+        ("grep -rn one t last | head -5", true),
+        ("grep -rn . t last | grep -v two | cut -c1-9 | head -n 5", true),
+        ("if grep -rl one t last | head -1; then echo yes; fi", true),
+        ("grep -rn one t last | sort | head -5", false),
+        ("grep -rn one t last | head -500", false),
+        ("grep -rn one t last | wc -l", false),
+        ("grep -rn one t last", false),
+        ("grep -rn one t last | sort | head -5; echo $PIPESTATUS", false),
+        ("eval 'grep -rn one t last | sort | head -5'", false),
+    ] {
+        let own = run(jbash(home).args(["-c", code]), "").await?;
+        let native = run(shell(Path::new("/bin/bash"), home).args(["-c", code]), "").await?;
+        if own.stdout != native.stdout || own.stderr.is_empty() != early {
+            wrong.push((code, own, native));
+        }
+    }
+    fs::set_permissions(home.join("last"), fs::Permissions::from_mode(0o755))?;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// macOS grep keeps lines until it has a block, so a message can come before lines from earlier files.
+/// And one missing or closed path sent the whole search to a program.
+#[tokio::test]
+async fn folder_searches_with_grep_name_a_path_where_grep_does() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::create_dir_all(home.join("t/a"))?;
+    fs::create_dir_all(home.join("open"))?;
+    for name in 0..150 {
+        fs::write(home.join(format!("t/a/{name}")), "one more line than before\n".repeat(4))?;
+        fs::write(home.join(format!("open/{name}")), "one\n")?;
+    }
+    fs::set_permissions(home.join("t/a/77"), fs::Permissions::from_mode(0))?;
+    for code in [
+        // About 20 KB for each t.
+        "grep -rn one t none t t none 2>&1",
+        "{ grep -rn one none t t none t; echo $?; } >out 2>&1; cat out",
+        "grep -rn one t none t t none 2>&1 | cat",
+        "grep -rn one t none t 2>&1 | cut -c1-30 | tail -n 700",
+        "grep -rl one none t 2>&1 | head -3",
+        // It ends early, but nobody would hear of the missing paths later.
+        "grep -rl one open none typo | head -3",
+        "grep -rl one none open typo 2>&1 | head -3",
+        "grep -rn one none t t none t 2>&1 | grep -v 9 | head -n 4",
+        "grep -rn one t none t t 2>&1 | head -200 | cut -c1-20 | tail -3",
+        "grep -rsn one t none 2>&1 | wc -l",
+        "grep -rh two t none; echo $?",
+        "grep -rn one t none --include='1*' | sort",
+    ] {
+        compare(home, code, true).await?;
+        // The code of grep in front of head depends on the moment, and `read` can ask for it.
+        let (forks, _) = watch_command(home, code, true).await?;
+        assert_eq!(forks, code.contains("head"), "{code}");
+    }
+    Ok(())
+}
+
+/// On a full disk a search ended with 1, as if there were no hit.
+#[tokio::test]
+async fn an_answer_that_cannot_be_written_has_the_code_of_its_tool() -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    for code in [
+        "grep -rn fn src",
+        "grep -rn fn src | sort",
+        "grep -n fn src/a.rs",
+        "sort src/a.rs",
+        "cat src/a.rs",
+        "cut -c1-3 src/a.rs",
+    ] {
+        let ask = async |mut cmd: Command| {
+            // No file can be longer than this one would get.
+            let mut out = fs::File::create(home.join("out"))?;
+            out.seek(SeekFrom::Start(i64::MAX as u64 - 1))?;
+            let child = cmd.args(["-c", code]).stdout(out).spawn()?;
+            let out = child.wait_with_output().await?;
+            io::Result::Ok((out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned()))
+        };
+        let own = ask(jbash(home)).await?;
+        assert_eq!(own, ask(shell(Path::new("/bin/bash"), home)).await?, "{code}");
+    }
     Ok(())
 }
 
@@ -2696,6 +2830,8 @@ async fn ranges_follow_the_order_of_the_locale() -> io::Result<()> {
             "cat f | grep '[A-Z]' | head -5",
             "sed -n '/[A-Z]/p' f",
             "tr a-z A-Z < f",
+            "grep -r '[a-z]' f",
+            "grep -rn '[A-Z]' .",
             "cat f | tr -d A-C",
             "LC_ALL=C grep '[a-z]' f | wc -l",
         ]

@@ -108,8 +108,8 @@ struct Results<'a> {
     search_miss: bool,
     /// The code of a search with ripgrep when its reader leaves before it has all of the answer.
     unread: Option<u8>,
-    /// What ripgrep says on standard error.
-    errors: String,
+    /// What a search says on standard error, each with the bytes of its answer before it.
+    errors: Vec<(usize, Vec<u8>)>,
     /// The name and last word of a single command.
     completed: Option<(&'a str, String)>,
 }
@@ -234,7 +234,22 @@ pub(crate) async fn run(
     if !results.errors.is_empty() && (last == 0 || files.errors == Errors::Shown) {
         let own = moved.as_ref().filter(|_| last == 0).unwrap_or(params);
         let mut stderr = own.try_stderr(shell)?;
-        stderr.write_all(results.errors.as_bytes()).ok()?;
+        let place = |file: &OpenFile| {
+            let meta = nix::sys::stat::fstat(file.try_borrow_as_fd().ok()?).ok()?;
+            Some((meta.st_dev, meta.st_ino, meta.st_blksize))
+        };
+        let answer = own.try_stdout(shell).filter(|_| last == 0);
+        let same = answer.and_then(|out| place(&out)).filter(|out| place(&stderr) == Some(*out));
+        match same.map(|(.., block)| usize::try_from(block).unwrap_or(0).max(1 << 10)) {
+            // Lines that would be out before the last message.
+            Some(block) if results.errors.last().is_some_and(|(at, _)| *at >= block) => {
+                results.bytes = among(results.bytes, &results.errors, block);
+            }
+            _ => {
+                let rows: Vec<u8> = results.errors.iter().flat_map(|(_, row)| row).copied().collect();
+                stderr.write_all(&rows).ok()?;
+            }
+        }
     }
     let params = moved.as_ref().unwrap_or(params);
     let mut stdout = params.try_stdout(shell)?;
@@ -265,11 +280,16 @@ pub(crate) async fn run(
         if error.kind() == io::ErrorKind::BrokenPipe {
             *status = if rg { results.unread.unwrap_or(1) } else { 141 };
         } else {
-            let (text, code) = match stages[last][0] {
+            let tool = stages[last].iter().find(|word| !matches!(**word, "jutils" | "batch"));
+            let (text, code) = match *tool.unwrap_or(&"jutils") {
                 "git" => ("fatal: write failure on standard output".to_owned(), 128),
                 "rg" => ("rg: stdout".to_owned(), 2),
+                tool @ ("grep" | "sort") => (format!("{tool}: stdout"), 2),
                 tool => (format!("{tool}: stdout"), 1),
             };
+            // The programs of macOS do not name the number of the error.
+            let error = error.to_string();
+            let error = error.split(" (os error").next().filter(|_| !rg).unwrap_or(&error);
             let _ = writeln!(params.stderr(shell), "{text}: {error}");
             *status = code;
         }
@@ -418,6 +438,11 @@ fn has_rules(path: &Path) -> bool {
     ["ignore", "exclude", "config"]
         .iter()
         .any(|part| name.contains(part))
+}
+
+/// Whether macOS grep searches folders here. `source` starts with the name of the tool.
+fn recursive(source: &[&str]) -> bool {
+    matches!(source, ["grep", args @ ..] if jutils_reads::recursive(args))
 }
 
 /// The shell empties the file for the output before the programs read, here it is emptied
@@ -571,7 +596,7 @@ fn read_all<'a>(
     let mut completed = None;
     let mut search_miss = false;
     let (mut threads, mut unread) = (false, None);
-    let mut errors = String::new();
+    let mut errors = Vec::new();
     // These paths can replace several live pipes and child stdio handles.
     // Probe actual headroom, including inherited descriptors, before reading.
     if let Some(stdout) = stdout
@@ -685,14 +710,28 @@ fn read_all<'a>(
                 let name = commands[0].0.word_or_name.as_ref()?.value.as_str();
                 let (status, bytes) = git(shell, name, args, target())?;
                 (status, bytes, false)
-            } else if input.is_none() && searches(first) {
-                let args = &first[1 + usize::from(first[0] == "jutils")..];
+            } else if input.is_none() && (searches(first) || recursive(source)) {
+                let args = &source[1..];
+                let grep = source[0] == "grep";
+                // How macOS grep ends depends on the moment when its reader leaves.
+                if grep
+                    && (stdout.is_none()
+                        || !shell.statuses_unread()
+                            && !stages[1..].iter().all(|stage| stays(stage)))
+                {
+                    return None;
+                }
                 let output = output.or_else(|| target().filter(|_| single));
+                let merged = !single && messages == Errors::Piped;
                 let run = |enough: Option<&Enough<'_>>| {
-                    let mut found = search(shell, params, args, output, enough)?;
-                    if !single && messages == Errors::Piped {
-                        // ripgrep looks at all paths before it has the first answer.
-                        found.bytes.splice(..0, found.errors.bytes());
+                    let mut found = if grep {
+                        let (cwd, block) = (shell.working_dir(), if merged { BLOCK } else { 1 });
+                        jutils_reads::grep_folders(cwd, args, c, output, block, enough)?
+                    } else {
+                        search(shell, params, args, output, enough)?
+                    };
+                    if merged {
+                        found.bytes = among(found.bytes, &found.errors, BLOCK);
                     }
                     Some(found)
                 };
@@ -819,6 +858,24 @@ fn search(
     jutils_reads::rg(shell.working_dir(), args, output, ignored, enough)
 }
 
+/// Puts messages between lines that a program writes in blocks of this size. ripgrep looks at all
+/// paths before it has the first answer, so its messages stand at the start.
+fn among(lines: Vec<u8>, errors: &[(usize, Vec<u8>)], block: usize) -> Vec<u8> {
+    if errors.is_empty() {
+        return lines;
+    }
+    let mut all = Vec::with_capacity(lines.len());
+    let mut from = 0;
+    for (at, row) in errors {
+        let at = at / block * block;
+        all.extend_from_slice(&lines[from..at]);
+        all.extend_from_slice(row);
+        from = at;
+    }
+    all.extend_from_slice(&lines[from..]);
+    all
+}
+
 /// Gets each piece of what the first command finds and tells when nobody reads any more.
 type Enough<'a> = dyn Fn(&[u8]) -> bool + Sync + 'a;
 
@@ -884,6 +941,11 @@ fn hands_on(stage: &[&str]) -> bool {
             .all(|letters| letters.bytes().all(|letter| b"EFeinvwx".contains(&letter))),
         _ => false,
     }
+}
+
+/// Whether this filter reads everything.
+fn stays(stage: &[&str]) -> bool {
+    hands_on(stage) || matches!(stage[0], "sort" | "tail" | "uniq" | "wc")
 }
 
 /// Whether this filter reads everything before it writes.
