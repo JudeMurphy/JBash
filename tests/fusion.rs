@@ -2023,7 +2023,7 @@ async fn folder_searches_with_grep_skip_children() -> io::Result<()> {
         ] {
             let code = format!("export LC_ALL={locale}; {code}");
             assert_eq!(forked(home, &code, true).await?, forks, "{code}");
-            fs::remove_file(home.join("src/out")).or_else(|_| io::Result::Ok(()))?;
+            let _ = fs::remove_file(home.join("src/out"));
             compare(home, &code, true).await?;
         }
     }
@@ -2041,7 +2041,7 @@ async fn folder_searches_with_grep_end_with_the_last_line_for_head() -> io::Resu
         fs::write(home.join(format!("t/a/{name}")), "one\ntwo\n")?;
     }
     // Who comes here has an error message.
-    fs::set_permissions(home.join("last"), fs::Permissions::from_mode(0))?;
+    fs::set_permissions(home.join("last"), fs::Permissions::from_mode(0o0))?;
     let mut wrong = Vec::new();
     for (code, early) in [
         ("grep -rn one t last | head -5", true),
@@ -2086,7 +2086,7 @@ async fn folder_searches_with_grep_name_a_path_where_grep_does() -> io::Result<(
         )?;
         fs::write(home.join(format!("open/{name}")), "one\n")?;
     }
-    fs::set_permissions(home.join("t/a/77"), fs::Permissions::from_mode(0))?;
+    fs::set_permissions(home.join("t/a/77"), fs::Permissions::from_mode(0o0))?;
     // Exactly one block for a pipe, and four for a file.
     fs::write(home.join("block"), format!("{:63}\n", "one").repeat(256))?;
     for code in [

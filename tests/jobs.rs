@@ -450,7 +450,7 @@ async fn a_handler_runs_while_the_shell_waits() -> io::Result<()> {
         ("trap 'echo got; exit 7' TERM; (kill $$) & exec 3> p", "got\n", seven),
         ("trap 'echo got; exit 7' TERM; (kill $$) & . ./p", "error: .: failed to source file: ./p: Interrupted system call (os error 4)\ngot\n", seven),
         ("trap 'echo got $?; >f' TERM; (w) & . ./p; echo $?", "error: .: failed to source file: ./p: Interrupted system call (os error 4)\ngot 1\n1\n", done),
-        ("f() { trap 'echo got; return 5' TERM; read x < p; echo no; }; (kill $$) & f; echo $?", "got\n5\n", done),
+        ("f() { trap 'echo got; return 5' TERM; (kill $$) & read x < p; echo no; }; f; echo $?", "got\n5\n", done),
         // Or only after the handler.
         ("trap 'echo got; >f' TERM; (w; echo hi > p) & read x < p; echo $x", "got\nhi\n", done),
         ("trap 'echo got; >f' TERM; (w; cat p) & echo hi > p; wait", "got\nhi\n", done),
