@@ -2438,7 +2438,7 @@ async fn searches_end_with_the_last_line_for_head_if_nobody_asks_for_codes() -> 
     for name in 0..600 {
         fs::write(home.join(format!("t/{name}")), "one\ntwo\n")?;
     }
-    fs::set_permissions(&last, fs::Permissions::from_mode(0))?;
+    fs::set_permissions(&last, fs::Permissions::from_mode(0o0))?;
     // Startup file, script and whether the search ends early.
     let mut rows: Vec<(&str, String, bool)> = Vec::new();
     for (filters, early) in [

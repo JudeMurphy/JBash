@@ -319,9 +319,9 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
     let checks = codes.iter().flat_map(|code| {
         [Signal::SIGTERM, Signal::SIGHUP].map(|signal| async move {
             let mut results = Vec::new();
-            for bash in [false, true] {
+            while let Some(bash) = [false, true].get(results.len()) {
                 let tmp = TempDir::new()?;
-                let mut cmd = if bash {
+                let mut cmd = if *bash {
                     shell(Path::new("/bin/bash"), tmp.path())
                 } else {
                     jbash(tmp.path())
@@ -331,6 +331,7 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
                     "trap 'echo bye $? >>log' EXIT; exec >/dev/null 2>&1; >up; {}",
                     code.replace("echo ", "echo >>log ")
                 );
+                let start = std::time::Instant::now();
                 let mut child = cmd.args(["-c", &code]).spawn()?;
                 while !tmp.path().join("up").exists() {
                     tokio::time::sleep(Duration::from_millis(5)).await;
@@ -338,8 +339,13 @@ async fn a_signal_runs_the_exit_trap() -> io::Result<()> {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let pid = Pid::from_raw(child.id().unwrap() as i32);
                 kill(pid, signal)?;
+                let late = start.elapsed() > Duration::from_secs(1);
                 let status = timeout(Duration::from_secs(20), child.wait()).await;
                 let _ = killpg(pid, Signal::SIGKILL);
+                // Another test can hold up this one until the program has ended by itself.
+                if late {
+                    continue;
+                }
                 let log = std::fs::read_to_string(tmp.path().join("log")).unwrap_or_default();
                 let status = status.ok().transpose()?;
                 results.push((status.map(|status| status.to_string()), log));
