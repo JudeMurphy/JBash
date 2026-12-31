@@ -2364,7 +2364,19 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
             ));
         }
     }
-    let lines: String = (1..20_000).map(|n| format!("{n}\n")).collect();
+    for group in [
+        "{ git diff; }",
+        "(git diff)",
+        "{ git diff | cat; }",
+        "f() { git diff; }; f",
+        "{ git grep -n 1; echo more; }",
+    ] {
+        once.push(format!(
+            "cd repo; {group} | head -n 1; echo \"${{PIPESTATUS[*]}}\""
+        ));
+    }
+    // More than the pipes and the filters between Git and its last reader can hold.
+    let lines: String = (1..200_000).map(|n| format!("{n}\n")).collect();
     fs::write(home.join("repo/text"), lines)?;
     // The shell takes this JUtils, but it does not run.
     let broken = home.join("broken");
@@ -2377,6 +2389,16 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
         let actual = run(cmd.args(["-c", code]), "").await?;
         let mut cmd = shell(Path::new("/bin/bash"), home);
         assert_eq!(actual, run(cmd.args(["-c", code]), "").await?, "{code}");
+        if known {
+            let mut cmd = shell(Path::new("/usr/bin/sandbox-exec"), home);
+            cmd.args(["-p", &without("git")]).arg(broken.join("jbash"));
+            let actual = (actual, code);
+            assert_ne!(
+                actual,
+                (run(cmd.args(["-c", code]), "").await?, code),
+                "Git itself runs"
+            );
+        }
     }
     fs::write(home.join("repo/text"), "line 1\nother\n")?;
     let all = [(&inside[..], "git|jutils"), (&answered, "git"), (&left, "")];

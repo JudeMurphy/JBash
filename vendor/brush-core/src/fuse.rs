@@ -705,11 +705,11 @@ fn read_all<'a>(
                     .then_some((file.st_dev as u64, file.st_ino))
             };
             let (status, bytes, paired) = if let ["git", args @ ..] = first {
-                if input.is_some() {
+                let long = by_file(args);
+                if input.is_some() || long && params.piped && !shell.statuses_unread() {
                     return None;
                 }
                 if !single {
-                    let long = by_file(args);
                     let mut readers = stages[1..].iter().take_while(|stage| !waits(stage));
                     if long && !shell.statuses_unread() && readers.any(|stage| leaves(stage)) {
                         return None;
