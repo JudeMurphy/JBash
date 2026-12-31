@@ -618,6 +618,19 @@ async fn a_new_job_can_be_killed() -> io::Result<()> {
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 
+/// `( case a in a) echo x;; esac )` was a syntax error.
+#[tokio::test]
+async fn a_case_ends_in_front_of_a_parenthesis() -> io::Result<()> {
+    like_bash(&[
+        "(case a in a) echo x;; esac); f() ( case b in a) ;; (b) echo y;; esac ); f; (case a in b) ;; esac)",
+        "( case a in a) echo x;; esac | cat ); ( : && case a in a) case b in b) echo y;; esac;; esac ) & wait",
+        "x=$(case a in (a) echo x;; esac); echo $x; cat <(case a in (b) ;; (a) echo y;; esac)",
+        "case esac in a) ;; (esac) echo x;; esac; case esac in a | esac) echo y;; esac; case esac in \"esac\") echo z;; esac",
+        "case a in esac; echo x; (case a in esac); echo y",
+    ])
+    .await
+}
+
 /// A function whose own redirection failed ended the script.
 #[tokio::test]
 async fn a_function_without_its_files_fails_alone() -> io::Result<()> {
