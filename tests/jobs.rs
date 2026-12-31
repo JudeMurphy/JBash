@@ -510,6 +510,16 @@ async fn a_subshell_keeps_its_mask_to_itself() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn a_subshell_keeps_its_builtins_to_itself() -> io::Result<()> {
+    like_bash(&[
+        "(enable -n echo; type -t echo; enable -n; (enable echo; type -t echo)); type -t echo; enable -n",
+        "x=$(enable -n echo; type -t echo); echo $x; type -t echo; enable -n echo | cat; type -t echo",
+        "(sleep 0.1; type -t echo) & enable -n echo; wait; type -t echo; (type -t echo; enable echo); enable -n",
+    ])
+    .await
+}
+
+#[tokio::test]
 async fn a_subshell_keeps_its_limits_to_itself() -> io::Result<()> {
     like_bash(&[
         "(ulimit -n 100; ulimit -n; ulimit -Hn; sh -c 'ulimit -n'); ulimit -n; sh -c 'ulimit -n'",

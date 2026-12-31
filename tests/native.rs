@@ -66,6 +66,21 @@ fn fuzz_parser_without_evaluating_input() {
     }
 }
 
+/// `( )`, `$( )` and jobs each start with a copy of the shell.
+#[tokio::test]
+async fn a_copy_of_the_shell_shares_the_builtins_until_it_changes_one() {
+    use brush_builtins::{BuiltinSet, ShellBuilderExt};
+    let builder = brush_core::Shell::builder().default_builtins(BuiltinSet::BashMode);
+    let shell = builder.do_not_inherit_env(true).build().await.unwrap();
+    let mut copy = shell.clone();
+    let echo = shell.builtins().get("echo").unwrap();
+    assert!(std::ptr::eq(echo, copy.builtins().get("echo").unwrap()));
+
+    let own = copy.builtins_mut().get_mut("echo").unwrap();
+    own.set_enabled(false);
+    assert!(echo.is_enabled() && !copy.builtins().get("echo").unwrap().is_enabled());
+}
+
 #[test]
 fn malformed_input_and_invalid_cli_are_diagnosed() {
     use std::process::Command;
