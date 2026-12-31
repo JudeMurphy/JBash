@@ -576,6 +576,9 @@ async fn reads_find_their_tool_as_bash_does() -> io::Result<()> {
         "mine a; chmod 0 a; alone; piped; chmod 700 a; piped; alone",
         // Folders without a name of their own, twice, missing, and a file instead of one.
         "mine .; for p in '' . ./. ./b/..; do PATH=$p:$s; piped; alone; place; cd src; place; cd ..; done",
+        // Found behind a dot in PATH, the place gives way to a file that comes here later.
+        "PATH=.:$s; alone; mine .; alone; piped; place; cd src; alone; place; cd ..; rm grep; alone",
+        "PATH=./.:$PWD/a:$s; alone; mine .; alone; cd src; alone; cd ..; mine a; hash -r; rm grep; alone",
         "mine a; for p in $PWD/b:$PWD/b $PWD/none:$PWD/src/a.rs a $PWD/a/ $PWD/b/../a; do PATH=$p:$s; piped; alone; done",
         "mine .; PATH=$s:; alone; PATH=$s; HOME=$PWD; PATH='~':$s; piped; alone; unset PATH; alone",
     ] {
