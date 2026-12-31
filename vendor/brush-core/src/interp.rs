@@ -362,7 +362,8 @@ pub(crate) async fn finish_list(
 }
 
 /// JBash: whether the status of a compound command is one of its own. That of the others is the
-/// one of a command in it, and as in Bash only that counts for `set -e` and the ERR trap.
+/// one of a command in it, and as in Bash only that counts for `set -e` and the ERR trap, and only
+/// that is in `PIPESTATUS`.
 pub(crate) const fn fails_itself(command: &ast::CompoundCommand) -> bool {
     use ast::CompoundCommand as C;
     matches!(
@@ -418,8 +419,11 @@ async fn run_pipeline(
         shell.set_current_cmd(command);
         let result = compound.execute(shell, params).await?;
         if quick::settles(shell, &result) {
-            let suppress = params.suppress_errexit || !fails_itself(compound);
-            return Ok(quick::settle(shell, suppress, result));
+            if fails_itself(compound) {
+                return Ok(quick::settle(shell, params.suppress_errexit, result));
+            }
+            shell.set_last_exit_status(result.exit_code.into());
+            return Ok(result);
         }
         let results = std::iter::once(ExecutionSpawnResult::Completed(result));
         return Box::pin(finish_pipeline(pipeline, results, None, shell, params)).await;
@@ -1073,6 +1077,11 @@ async fn finish_pipeline(
     // Invert the exit code if requested.
     if pipeline.bang && !result.is_return_or_exit() {
         result.exit_code = ExecutionExitCode::from(if result.is_success() { 1 } else { 0 });
+        // JBash: as in Bash, these two leave the inverted code.
+        use ast::CompoundCommand::{Arithmetic, ExtendedTest};
+        if let [ast::Command::Compound(Arithmetic(_) | ExtendedTest(_), _)] = &pipeline.seq[..] {
+            *shell.last_pipeline_statuses_mut() = vec![result.exit_code.into()];
+        }
     }
 
     // Update exit status.
@@ -1257,8 +1266,16 @@ async fn wait_for_pipeline_processes_and_update_status(
     let mut stopped_children = vec![];
     let mut last_failure_exit_code: Option<ExecutionExitCode> = None;
 
+    // JBash: a command that runs others leaves their codes.
+    let own = match pipeline.seq.as_slice() {
+        [ast::Command::Compound(command, _)] => fails_itself(command),
+        [ast::Command::Function(_)] => false,
+        _ => true,
+    };
     // Clear our the pipeline status so we can start filling it out.
-    shell.last_pipeline_statuses_mut().clear();
+    if own {
+        shell.last_pipeline_statuses_mut().clear();
+    }
 
     for child in process_spawn_results {
         let wait_result = match child {
@@ -1284,9 +1301,10 @@ async fn wait_for_pipeline_processes_and_update_status(
                     writeln!(params.stderr(shell), "{:<27}{}", "Terminated: 15", pipeline)?;
                 }
                 shell.set_last_exit_status(result.exit_code.into());
-                shell
-                    .last_pipeline_statuses_mut()
-                    .push(result.exit_code.into());
+                if own {
+                    let statuses = shell.last_pipeline_statuses_mut();
+                    statuses.push(result.exit_code.into());
+                }
 
                 // Track the last failure for pipefail option
                 if !result.is_success() {

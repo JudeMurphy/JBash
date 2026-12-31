@@ -1680,3 +1680,39 @@ async fn a_folder_has_nothing_to_read() -> io::Result<()> {
     ])
     .await
 }
+
+/// `{ false | tee log; }` left one code in `PIPESTATUS`, that of the block, so a failure in the
+/// last pipeline of a block, a loop or an `if` read as success.
+#[tokio::test]
+async fn a_block_leaves_the_codes_of_its_last_pipeline() -> io::Result<()> {
+    let show = r#"s() { echo "$? ${PIPESTATUS[*]}"; }; "#;
+    let codes = [
+        "{ false | tee log; }; [ ${PIPESTATUS[0]} = 0 ] && echo passed",
+        "for t in a b; do false | cat; done; echo ${PIPESTATUS[0]}",
+        "{ false | true; }; s; { { false | true; }; :; }; s; { x=1; }; s; { (exit 3) | (exit 4); }; s",
+        "for t in a b; do false | true; done; s; for ((i=0;i<2;i++)); do true | false; done; s",
+        "i=0; while [ $i -lt 2 ]; do i=$((i+1)); false | true; done; s; until false | true; do :; done; s",
+        "while true | false; do :; done; s; while :; do false | true; break; done; s",
+        "for x in a b; do false | true; continue; done; s; for a in 1; do for b in 1; do false | true; done; done; s",
+        "if true; then false | true; fi; s; if false; then :; fi; s; if false; then :; elif true | false; then :; fi; s",
+        "case a in a) false | true;; esac; s; case a in b) ;; esac; s; false | true; case a in a) ;; esac; s",
+        "true | false; for x in; do :; done; s; true | false; f() { :; }; s; true | false; { g() { :; }; }; s",
+        // These have a code of their own.
+        "(false | true); s; f() { false | true; return 5; }; f; s; { f; }; s; eval 'false | true'; s",
+        "true | false; [[ a = b ]]; s; true | false; { ((0)); }; s; true | false; { x=$(exit 3); }; s",
+        "! { false | true; }; s; ! (false | true); s; ! [[ a = b ]]; s; ! ((0)); s; ! false; s; ! false | true; s",
+        "! if false | true; then false | false; fi; s; { ! [[ a ]]; }; s",
+        "{ false | true; } && true; s; { false | true; } || true; s; true && { false | true; }; s; false && { :; }; s",
+        "false || { false | true | false; }; s; { true | false; } && true; s",
+        "{ false | true; } | cat; s; { false | true; } > out; s; for t in a; do false | true; done < /dev/null; s",
+        "true | false; { :; } < nofile; s; true | false; { false | true; } > /nodir/x; s; { false | true; } <<X\nhi\nX\ns",
+        "{ time false | true; } 2> /dev/null; s; time { false | true; }; s",
+        "set -o pipefail; { false | true; }; s; if false | true; then :; else true; fi; s",
+        "x=$({ false | true; }; s); echo \"<$x>\"; { false | true; }; x=${PIPESTATUS[*]}; echo \"<$x>\"",
+        "{ sh -c 'exit 3' | true; }; s; { nosuch | true; }; s; { sleep 0.01 & wait $!; }; s",
+        "set -e; f() { if false | true; then false | true; fi; }; f; s; { false | true; }; s; { true | false; }; echo no",
+        "trap 's; false | true | true' EXIT; { false | true; }",
+    ]
+    .map(|code| format!("{show}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
