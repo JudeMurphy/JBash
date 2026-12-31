@@ -1626,3 +1626,20 @@ async fn a_backslash_in_a_set_means_the_next_character() -> io::Result<()> {
     ])
     .await
 }
+
+/// A quoted `-` in a set was a range, and a quoted `!` excluded what follows.
+#[tokio::test]
+async fn a_set_takes_what_is_quoted_as_it_is() -> io::Result<()> {
+    like_bash(&[
+        r#"s=a-c; for c in a b c - '!' '^' : ']' '['; do
+            [[ $c == ["a-c"] ]] && echo 1 "$c"; [[ $c == [a"-"c] ]] && echo 2 "$c"
+            [[ $c == ["a"-"c"] ]] && echo 3 "$c"; [[ $c == ["!a"] ]] && echo 4 "$c"
+            [[ $c == ["^a"] ]] && echo 5 "$c"; [[ $c == [!"a-b"] ]] && echo 6 "$c"
+            [[ $c == [[":alpha:"]] ]] && echo 7 "$c"; [[ $c == ["$s"] ]] && echo 8 "$c"
+            [[ $c == [$s] ]] && echo 9 "$c"; [[ $c == ['a-']* ]] && echo 10 "$c"
+        done"#,
+        r#"for c in b - a; do case $c in ["a-c"]) echo set "$c";; [a-c]) echo range "$c";; esac; done"#,
+        r#"v='a-b!'; echo "${v//["a-b"]/_}" "${v#["b-c"]}" "${v%["!a"]}" "${v//[a"-"b]/_}""#,
+    ])
+    .await
+}

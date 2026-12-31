@@ -504,7 +504,8 @@ impl Pattern {
                 }
                 PatternPiece::Literal(s) => {
                     for c in s.chars() {
-                        if crate::regex::regex_char_is_special(c) {
+                        // JBash: a quoted `-` in a set is no range, and a quoted `!` no "not".
+                        if c.is_ascii_punctuation() {
                             current_pattern.push('\\');
                         }
                         current_pattern.push(c);
