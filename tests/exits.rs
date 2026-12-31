@@ -1413,6 +1413,8 @@ async fn a_return_handler_runs_at_the_end_of_a_function_or_sourced_file() -> io:
         "f() { trap 'echo \"R $?\"' RETURN; while :; do case x in x) return 4;; esac; done; echo no; }; f; echo $?",
         "f() { trap 'echo \"R $?\"' RETURN; (return 4); echo \"in $?\"; sh -c 'exit 3'; eval 'return 5'; }; f; echo $?",
         "f() { trap 'false; echo \"R $?\"' RETURN; sh -c 'exit 3'; }; f; echo $?",
+        "f() { trap 'echo \"R $?\"' RETURN; false; builtin return 4; }; f; echo $?",
+        "set -T; trap 'echo \"R $?\"' RETURN; f() (exit 3); g() [[ a = b ]]; h() if :; then false; fi; f; g; h; . /dev/null; echo $?",
         // As with `ERR` it depends on who set it.
         "f() { g; echo f; }; g() { trap 'echo R' RETURN; echo g; }; f; echo b; h() { echo h; }; h",
         "trap 'echo R' RETURN; f() { trap; echo a; }; f; f() { trap - RETURN; echo a; }; f; trap",
@@ -1422,6 +1424,8 @@ async fn a_return_handler_runs_at_the_end_of_a_function_or_sourced_file() -> io:
         // A file that `.` reads, with its own arguments.
         "echo 'echo \"s $*\"; return 3; echo no' >s; f() { trap 'echo \"R $? $*\"' RETURN; . ./s a; echo \"f $?\"; }; f b; . ./s; echo b",
         "trap 'echo R; return 7' RETURN; . /dev/null; echo $?; trap 'echo R; break' RETURN; for i in 1 2; do . /dev/null; echo $i; done",
+        // Not at the end of a file that the shell reads as it starts.
+        "echo 'trap \"echo R\" RETURN; . /dev/null; echo e' >e; BASH_ENV=./e \"$BASH\" -c 'echo a; . /dev/null; echo b'",
         // What ends the shell or the function in another way.
         "f() { trap 'echo R; exit 6' RETURN; echo a; }; (f; echo no); echo $?; x=$(f; echo no); echo \"$? $x\"; f; echo no",
         "trap 'echo X' EXIT; f() { trap 'echo R' RETURN; exit 3; }; (f; echo no); echo $?; f; echo no",

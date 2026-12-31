@@ -216,7 +216,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
             (None, parsed) => shell.run_parsed_result(parsed, source_info, params).await?,
         };
+        let at_start = params.at_start && shell.call_stack.depth() == 1;
         if matches!(call_type, callstack::ScriptCallType::Source)
+            && !at_start
             && shell.traps.handles(crate::traps::TrapSignal::Return)
         {
             result = Box::pin(shell.run_return_trap(Ok(result), params)).await?;

@@ -400,6 +400,7 @@ async fn startup(shell: &mut Shell, args: &cli::Args) -> Result<Option<u8>> {
 async fn source(shell: &mut Shell, path: PathBuf) -> Result<bool> {
     let mut params = shell.default_exec_params();
     params.process_group_policy = brush_core::ProcessGroupPolicy::SameProcessGroup;
+    params.at_start = true;
     match shell
         .source_script(path, std::iter::empty::<String>(), &params)
         .await

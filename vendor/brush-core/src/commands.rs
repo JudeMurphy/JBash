@@ -627,7 +627,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             last.replaced();
         }
 
-        if self.command_name == "return" {
+        if matches!(self.command_name.as_str(), "return" | "builtin") {
             shell.traps_mut().before_return = shell.last_exit_status();
         }
         self.params.errexit_off |= self.params.suppress_errexit
@@ -1356,6 +1356,12 @@ pub(crate) async fn invoke_shell_function(
     shell.lend_files(&replaced);
     let mut result = body.execute(&mut shell, &context.params).await;
     if shell.traps().handles(traps::TrapSignal::Return) {
+        // The handler sees the status of a body without braces, too.
+        if let Ok(ended) = &result
+            && ended.is_normal_flow()
+        {
+            shell.set_last_exit_status(ended.exit_code.into());
+        }
         if without.is_some() && result.is_ok() {
             shell.give_back_files(std::mem::take(&mut replaced));
         }

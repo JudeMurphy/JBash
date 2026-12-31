@@ -48,6 +48,8 @@ pub struct ExecutionParameters {
     /// Whether `errexit` (exit on error) behavior should be
     /// suppressed in this execution context. Defaults to `false`.
     pub suppress_errexit: bool,
+    /// JBash: whether the shell reads a file because it starts, not because of a command.
+    pub at_start: bool,
     /// JBash: whether `eval` or `.` runs in a condition. As in Bash `errexit` is then off for
     /// the handlers, too, that run meanwhile.
     pub(crate) errexit_off: bool,
