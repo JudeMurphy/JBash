@@ -675,6 +675,63 @@ async fn a_new_job_can_be_killed() -> io::Result<()> {
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
 
+/// With `set -E` and an `ERR` handler, or `set -T` and a `DEBUG` handler, `kill $!` ended only the
+/// shell of the job and its program lived on. The `ERR` handler ran for the program, too.
+#[tokio::test]
+async fn a_program_is_its_job_with_any_handler() -> io::Result<()> {
+    let program = "sh -c 'echo $$ >p; exec sleep 20'";
+    // The job has ended after the `wait`, so if the program is the job, it is gone.
+    let kill = "read x <p; kill $!; wait $! 2>/dev/null; echo $?; kill $x 2>/dev/null || echo gone";
+    let err = "trap 'echo E $?' ERR; set -E; mkfifo p";
+    let debug = "trap : DEBUG; set -T; mkfifo p";
+    let mut codes = vec![
+        format!("{err}; x=$({program} & {kill}); echo $x; ({program} & {kill})"),
+        format!("{err}; f() {{ {program} & {kill}; }}; f; {program} & read x <p; kill %1; wait $!; echo $?"),
+        "set -Eeuo pipefail; trap 'echo E $?' ERR; mkfifo p; sh -c 'echo $$ >p; exec sleep 20' & read x <p; kill $!; wait $! || echo $?; kill $x 2>/dev/null || echo gone".into(),
+        // A shell stays for what is more than a program, and has the handler.
+        format!("{err}; {{ sh -c 'echo $$ >p; exit 4'; }} & read x <p; [ $x = $! ] || echo other; wait; echo $?"),
+    ];
+    for handler in [err, debug] {
+        for job in [
+            "",
+            "V=1 ",
+            "command ",
+            "nice ",
+            "! ",
+            "v=$(echo a) ",
+            "( ",
+            "( V=1 ",
+        ] {
+            let end = if job.starts_with('(') { " )" } else { "" };
+            codes.push(format!("{handler}; {job}{program}{end} & {kill}"));
+        }
+        codes.push(format!("{handler}; {program} 3>o & {kill}"));
+        codes.push(format!("{handler}; ( {program} ) 3>o & {kill}"));
+    }
+    codes.push(format!("{err}; ( ( {program} ) ) & {kill}"));
+    codes.push(format!("{err}; : | {program} & {kill}"));
+    codes.extend(
+        [
+            "sh -c 'exit 4'",
+            "( sh -c 'exit 4' )",
+            "false",
+            "V=1 false",
+            "V=$(false)",
+            "no-such-program 2>/dev/null",
+            "false | cat",
+            "true | false",
+            "f",
+            "eval false",
+            "( false )",
+            "{ false; }",
+            ": && false",
+            "( :; sh -c 'exit 4' )",
+        ]
+        .map(|job| format!("{err}; f() {{ sh -c 'exit 4'; }}; {job} & wait; echo $?")),
+    );
+    like_bash(&codes.iter().map(String::as_str).collect::<Vec<_>>()).await
+}
+
 /// `( case a in a) echo x;; esac )` was a syntax error.
 #[tokio::test]
 async fn a_case_ends_in_front_of_a_parenthesis() -> io::Result<()> {

@@ -551,9 +551,6 @@ async fn background_pipeline<'a, SE: extensions::ShellExtensions>(
     if !single(list)
         || shell.options().do_not_execute_commands
         || shell.traps().handles(crate::traps::TrapSignal::Debug)
-        || (parts.len() == 1
-            && shell.options().shell_functions_inherit_err_trap
-            && shell.traps().handles(crate::traps::TrapSignal::Err))
     {
         return None;
     }
@@ -1217,8 +1214,9 @@ impl Execute for ast::Pipeline {
     ) -> Result<ExecutionResult, error::Error> {
         // Loops such as `while [ $(jobs -r | wc -l) -ge 4 ]` depend on the jobs' state.
         shell.jobs_mut().refresh();
+        // Before the job enters a function, whose own commands count.
+        let handled = shell.traps().handles_failures() && !shell.is_whole_job(self);
         shell.enter_pipeline(self);
-        let handled = shell.traps().handles_failures();
 
         // Capture current timing if so requested.
         let stopwatch = self

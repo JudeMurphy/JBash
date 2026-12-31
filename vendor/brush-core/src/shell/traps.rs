@@ -203,6 +203,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         last.enter(pipeline, self.call_stack.function_call_depth(), function);
     }
 
+    /// JBash: returns whether this background job is just the pipeline, a simple command.
+    pub(crate) fn is_whole_job(&self, pipeline: &brush_parser::ast::Pipeline) -> bool {
+        self.last.as_ref().is_some_and(|last| last.is_all(pipeline))
+    }
+
     /// JBash: returns whether nothing follows the pipeline in this background job.
     pub(crate) fn is_last(&self, pipeline: &brush_parser::ast::Pipeline) -> bool {
         self.last
@@ -220,7 +225,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .is_some_and(crate::background::Last::can_be_replaced)
             && self.traps.own_process
             && !handles(TrapSignal::Exit)
-            && !handles(TrapSignal::Err)
+            && (self
+                .last
+                .as_ref()
+                .is_some_and(crate::background::Last::is_only)
+                || !handles(TrapSignal::Err) && !handles(TrapSignal::Debug))
             && !self.traps.has_outer()
             && !self.traps.catches_signals()
             && !crate::background::needs_shell()
@@ -385,11 +394,17 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // JBash: a handler that comes during the condition of an `if` is no part of it.
         params.suppress_errexit = params.errexit_off;
 
+        let last = self.last.as_ref().map(crate::background::Last::state);
         // The guard leaves the handler, restoring `$?`, once this finishes -- or is cancelled.
         let result = self
             .enter_trap_handler(signal, Some(&handler))
             .run_string(&handler.command, &handler.source_info, &params)
-            .await?;
+            .await;
+        // The pipelines of the handler are not those of the job.
+        if let (Some(last), Some(state)) = (&mut self.last, last) {
+            last.go_on(state);
+        }
+        let result = result?;
         if result.is_return_or_exit() {
             self.traps.before_return = self.last_exit_status;
         }

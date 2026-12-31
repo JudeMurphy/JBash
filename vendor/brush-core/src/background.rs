@@ -60,6 +60,8 @@ pub(crate) struct Last {
     now: bool,
     /// Whether that is a single command, whose status is that of the job.
     single: bool,
+    /// The simple command that is all of the job, if it is one, and whether it is in `( )`.
+    only: Option<(usize, bool)>,
 }
 
 impl Last {
@@ -76,7 +78,28 @@ impl Last {
             depth,
             now: false,
             single: false,
+            only: only_command(list),
         }
+    }
+
+    /// Returns whether the pipeline is all of the job. As in Bash no `ERR` handler runs for it.
+    pub(crate) fn is_all(&self, pipeline: &ast::Pipeline) -> bool {
+        self.only == Some((address(pipeline), false))
+    }
+
+    /// Returns whether the program that starts next is all of the job, whatever handlers there are.
+    pub(crate) const fn is_only(&self) -> bool {
+        self.only.is_some()
+    }
+
+    /// What a handler changes while it runs, to be given back to [`Self::go_on`].
+    pub(crate) const fn state(&self) -> (bool, bool) {
+        (self.now, self.single)
+    }
+
+    pub(crate) const fn go_on(&mut self, (now, single): (bool, bool)) {
+        self.now = now;
+        self.single = single;
     }
 
     pub(crate) fn is(&self, pipeline: &ast::Pipeline, depth: usize) -> bool {
@@ -96,6 +119,7 @@ impl Last {
             && let Some(function) = function
         {
             self.now = false;
+            self.only = None;
             self.depth += 1;
             self.pipelines.clear();
             last_of_compound(&function.definition().body.0, true, &mut self.pipelines);
@@ -125,6 +149,28 @@ impl Last {
 
 fn address(pipeline: &ast::Pipeline) -> usize {
     std::ptr::from_ref(pipeline).addr()
+}
+
+fn only_command(mut list: &ast::AndOrList) -> Option<(usize, bool)> {
+    let mut inside = false;
+    loop {
+        if !list.additional.is_empty() || list.first.bang || list.first.timed.is_some() {
+            return None;
+        }
+        match list.first.seq.as_slice() {
+            [ast::Command::Simple(_)] => return Some((address(&list.first), inside)),
+            [ast::Command::Compound(ast::CompoundCommand::Subshell(sub), _)] => {
+                let [ast::CompoundListItem(inner, ast::SeparatorOperator::Sequence)] =
+                    sub.list.0.as_slice()
+                else {
+                    return None;
+                };
+                list = inner;
+                inside = true;
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// `own` is whether subshells run in the shell of the code itself.
