@@ -422,3 +422,32 @@ async fn patterns_that_almost_match_take_no_time() -> io::Result<()> {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "20\n");
     Ok(())
 }
+
+/// Each kept what its search had built. With 64 of them that was 162 MB.
+#[tokio::test]
+async fn patterns_on_a_long_text_take_little_memory() -> io::Result<()> {
+    let home = TempDir::new()?;
+    // Where nothing repeats, a search builds the most.
+    let mut seed = 1_u32;
+    let letters = std::iter::repeat_with(|| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        b'a' + (seed >> 16) as u8 % 26
+    });
+    fs::write(
+        home.path().join("text"),
+        letters.take(60_000).collect::<Vec<_>>(),
+    )?;
+    let code = "t=$(<text); for i in {1..32}; do \
+        [[ $t =~ ([a-z]+)[a-f]{2,9}(x|y|$i)*[^0-9]{1,40}q ]] && n=$i; done; echo $n";
+    let mut command = shell("/usr/bin/time".as_ref(), home.path());
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let output = finish(command.arg("-l").arg(own).args(["-c", code]).spawn()?, 20).await?;
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "32\n");
+    let stats = String::from_utf8_lossy(&output.stderr);
+    let peak = stats
+        .lines()
+        .find_map(|s| s.strip_suffix("maximum resident set size"));
+    let peak = peak.unwrap().trim().parse::<u64>().unwrap() >> 20;
+    assert!(peak < 64, "{peak} MB");
+    Ok(())
+}

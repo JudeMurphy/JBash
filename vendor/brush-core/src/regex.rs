@@ -5,18 +5,74 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::error;
-use cached::Cached;
 
-/// Cache mapping a (pattern, case-insensitive, multiline) key to a compiled regex. JBash: it is
-/// shared, since a clone would build all that a search keeps for the next one anew.
-type RegexCache = cached::LruCache<(String, bool, bool), Arc<fancy_regex::Regex>>;
+/// JBash: a compiled regex. It is shared, since a clone would build all that a search keeps for
+/// the next one anew.
+struct Compiled {
+    /// The pattern, whether it is case-insensitive, and whether it is multiline.
+    key: (String, bool, bool),
+    regex: Arc<fancy_regex::Regex>,
+    /// Whether it may keep something from a search.
+    used: bool,
+}
+
+/// JBash: what this thread has compiled.
+struct RegexCache {
+    /// The last used one is the last.
+    regexes: Vec<Compiled>,
+    /// How much text they have searched since only the last one kept anything.
+    searched: usize,
+}
+
+impl RegexCache {
+    /// How many regexes stay compiled.
+    const MOST: usize = 64;
+    /// What a regex keeps grows with the text that it searches, for some to megabytes. After this
+    /// many bytes of text all but the last one start anew.
+    const TEXT: usize = 128 << 10;
+
+    fn get(
+        &mut self,
+        key: &(String, bool, bool),
+        length: usize,
+    ) -> Option<Arc<fancy_regex::Regex>> {
+        let at = self.regexes.iter().rposition(|other| other.key == *key)?;
+        self.regexes[at..].rotate_left(1);
+        self.count(length);
+        Some(self.regexes.last()?.regex.clone())
+    }
+
+    fn add(&mut self, key: (String, bool, bool), regex: Arc<fancy_regex::Regex>, length: usize) {
+        if self.regexes.len() == Self::MOST {
+            self.regexes.remove(0);
+        }
+        let used = false;
+        self.regexes.push(Compiled { key, regex, used });
+        self.count(length);
+    }
+
+    /// Notes that the last one is to search a text of this length.
+    fn count(&mut self, length: usize) {
+        let Some((last, others)) = self.regexes.split_last_mut() else {
+            return;
+        };
+        last.used = true;
+        self.searched += length;
+        if self.searched > Self::TEXT {
+            self.searched = length;
+            for other in others.iter_mut().filter(|other| other.used) {
+                // A clone shares what is compiled and keeps nothing yet.
+                other.regex = Arc::new(fancy_regex::Regex::clone(&other.regex));
+                other.used = false;
+            }
+        }
+    }
+}
 
 thread_local! {
-    // Wrapped in `Option` so that if cache construction ever fails we gracefully
-    // degrade to compiling regexes uncached rather than panicking. (With a fixed
-    // positive `max_size` this always succeeds, but `build()` is fallible.)
-    static REGEX_CACHE: RefCell<Option<RegexCache>> =
-        RefCell::new(cached::LruCache::builder().max_size(64).build().ok());
+    static REGEX_CACHE: RefCell<RegexCache> = const {
+        RefCell::new(RegexCache { regexes: vec![], searched: 0 })
+    };
 }
 
 /// Represents a piece of a regular expression.
@@ -92,7 +148,12 @@ impl Regex {
             .map(|piece| piece.to_regex_str())
             .collect();
 
-        let re = compile_regex(regex_pattern, self.case_insensitive, self.multiline)?;
+        let re = compile_regex(
+            regex_pattern,
+            self.case_insensitive,
+            self.multiline,
+            value.len(),
+        )?;
 
         Ok(re.captures(value)?.map(|captures| {
             captures
@@ -103,21 +164,21 @@ impl Regex {
     }
 }
 
+/// Compiles a regex, or takes the one from before.
+///
+/// # Arguments
+///
+/// * `length` - The length of the text that it is to search.
 pub(crate) fn compile_regex(
     regex_str: String,
     case_insensitive: bool,
     multiline: bool,
+    length: usize,
 ) -> Result<Arc<fancy_regex::Regex>, error::Error> {
     // Move regex_str into the key to avoid cloning on cache-hit path.
     let key = (regex_str, case_insensitive, multiline);
 
-    let cached_regex = REGEX_CACHE.with(|cache| {
-        cache
-            .borrow_mut()
-            .as_mut()
-            .and_then(|c| c.cache_get(&key).cloned())
-    });
-    if let Some(re) = cached_regex {
+    if let Some(re) = REGEX_CACHE.with_borrow_mut(|cache| cache.get(&key, length)) {
         return Ok(re);
     }
 
@@ -142,14 +203,10 @@ pub(crate) fn compile_regex(
         Err(e) => return Err(error::ErrorKind::InvalidRegexError(e, regex_str.to_string()).into()),
     };
 
-    // Release borrow on key.0 before moving key into cache_set.
+    // Release borrow on key.0 before moving key into the cache.
     drop(regex_str);
 
-    REGEX_CACHE.with(|cache| {
-        if let Some(c) = cache.borrow_mut().as_mut() {
-            c.cache_set(key, re.clone());
-        }
-    });
+    REGEX_CACHE.with_borrow_mut(|cache| cache.add(key, re.clone(), length));
 
     Ok(re)
 }
@@ -241,8 +298,25 @@ mod tests {
     /// Each use got a clone, which built all that a search keeps for the next one anew.
     #[test]
     fn a_compiled_regex_is_shared() {
-        let compile = || compile_regex("a[0-9]".to_owned(), false, false).unwrap();
+        let compile = || compile_regex("a[0-9]".to_owned(), false, false, 1 << 20).unwrap();
         assert!(Arc::ptr_eq(&compile(), &compile()));
+    }
+
+    /// All 64 kept what their searches had built, some patterns 169 MB together.
+    #[test]
+    fn after_much_text_only_the_last_regex_keeps_what_it_built() {
+        let compile = |n: usize, length| {
+            compile_regex(format!("a[0-9]{{{n}}}"), false, false, length).unwrap()
+        };
+        let text = RegexCache::TEXT / 4;
+        let first: Vec<_> = (1..=8).map(|n| compile(n, text)).collect();
+        let again: Vec<_> = (1..=8).map(|n| compile(n, 0)).collect();
+        let kept = first.iter().zip(&again).map(|(a, b)| Arc::ptr_eq(a, b));
+        let expected = [false, false, false, false, true, true, true, true];
+        assert_eq!(kept.collect::<Vec<_>>(), expected);
+        // Short texts leave them all as they are.
+        let short: Vec<_> = (1..=8).map(|n| compile(n, 100)).collect();
+        assert!((1..=8).all(|n| Arc::ptr_eq(&compile(n, 100), &short[n - 1])));
     }
 
     #[test]

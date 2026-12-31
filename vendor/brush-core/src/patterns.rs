@@ -274,7 +274,7 @@ impl Pattern {
             _ => None,
         };
         let regex = if simple.is_none() {
-            Some(self.to_regex(true, true)?)
+            Some(self.to_regex(true, true, 0)?)
         } else {
             None
         };
@@ -532,17 +532,18 @@ impl Pattern {
     ///   the string.
     /// * `strict_suffix_match` - Whether or not the pattern should strictly match the end of the
     ///   string.
+    /// * `length` - The length of the text that it is to search.
     pub(crate) fn to_regex(
         &self,
         strict_prefix_match: bool,
         strict_suffix_match: bool,
+        length: usize,
     ) -> Result<std::sync::Arc<fancy_regex::Regex>, error::Error> {
         let regex_str = self.to_regex_str(strict_prefix_match, strict_suffix_match)?;
 
         tracing::debug!(target: trace_categories::PATTERN, "pattern: '{self:?}' => regex: '{regex_str}'");
 
-        let re = regex::compile_regex(regex_str, self.case_insensitive, self.multiline)?;
-        Ok(re)
+        regex::compile_regex(regex_str, self.case_insensitive, self.multiline, length)
     }
 
     /// Checks if the pattern exactly matches the given string. An error result
@@ -579,7 +580,7 @@ impl Pattern {
                 _ => {}
             }
         }
-        let re = self.to_regex(true, true)?;
+        let re = self.to_regex(true, true, value.len())?;
         Ok(re.is_match(value)?)
     }
 }
@@ -636,7 +637,7 @@ pub(crate) fn remove_largest_matching_prefix<'a>(
         if let Some(keep) = pattern.trim_star_prefix(s, true) {
             return Ok(keep);
         }
-        let re = pattern.to_regex(true, true)?;
+        let re = pattern.to_regex(true, true, s.len())?;
         let indices = s.char_indices().rev();
         let mut last_idx = s.len();
 
@@ -676,7 +677,7 @@ pub(crate) fn remove_smallest_matching_prefix<'a>(
         if let Some(keep) = pattern.trim_star_prefix(s, false) {
             return Ok(keep);
         }
-        let re = pattern.to_regex(true, true)?;
+        let re = pattern.to_regex(true, true, s.len())?;
 
         // The smallest match may be the empty string (e.g., for `*`).
         if re.is_match("")? {
@@ -720,7 +721,7 @@ pub(crate) fn remove_largest_matching_suffix<'a>(
         if let Some(keep) = pattern.trim_star_suffix(s, true) {
             return Ok(keep);
         }
-        let re = pattern.to_regex(true, true)?;
+        let re = pattern.to_regex(true, true, s.len())?;
         #[allow(
             clippy::string_slice,
             reason = "because we get the indices from char_indices()"
@@ -755,7 +756,7 @@ pub(crate) fn remove_smallest_matching_suffix<'a>(
         if let Some(keep) = pattern.trim_star_suffix(s, false) {
             return Ok(keep);
         }
-        let re = pattern.to_regex(true, true)?;
+        let re = pattern.to_regex(true, true, s.len())?;
 
         // The smallest match may be the empty string (e.g., for `*`).
         if re.is_match("")? {

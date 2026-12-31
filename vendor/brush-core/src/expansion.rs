@@ -2454,9 +2454,11 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
                     .await;
                 }
 
+                let pieces = expanded_parameter.fields.iter().flat_map(|field| &field.0);
                 let regex = expanded_pattern.to_regex(
                     matches!(match_kind, brush_parser::word::SubstringMatchKind::Prefix),
                     matches!(match_kind, brush_parser::word::SubstringMatchKind::Suffix),
+                    pieces.map(|piece| piece.as_str().len()).sum(),
                 )?;
 
                 transform_expansion(expanded_parameter, async |s| {
@@ -2895,7 +2897,7 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
     {
         if let Some(pattern) = pattern {
             if !pattern.is_empty() {
-                let regex = pattern.to_regex(false, false)?;
+                let regex = pattern.to_regex(false, false, s.len())?;
                 let result = regex
                     .replace_all(s.as_ref(), |caps: &fancy_regex::Captures<'_, str>| {
                         transform(&caps[0])
