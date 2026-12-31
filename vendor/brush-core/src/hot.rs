@@ -78,7 +78,9 @@ impl Attempt {
         if self.program.is_none() {
             self.program = Compiler::compile(shell, params, code);
         }
-        let Some(program) = self.program.as_ref().filter(|_| quick::ready(shell)) else {
+        // The handler of a function's caller asks for the last command, which nobody notes here.
+        let ready = quick::ready(shell) && !shell.traps().has_outer();
+        let Some(program) = self.program.as_ref().filter(|_| ready) else {
             self.never = true;
             return Ok(0);
         };

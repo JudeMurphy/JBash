@@ -203,7 +203,7 @@ fn one<SE: ShellExtensions>(
                 let args = &words[..=items.len()];
                 if let Some(function) = function {
                     shell.set_current_pos(position.cloned());
-                    commands::set_command_variable(shell, args);
+                    commands::set_command_variable(shell, |t| commands::write_command(t, cmd));
                     let call = Box::new(Call {
                         function,
                         name: name.to_owned(),
@@ -252,8 +252,8 @@ fn one<SE: ShellExtensions>(
                     shell.set_current_pos(position.cloned());
                     result
                 };
-                // Only now: a refused command expands its words again, `$BASH_COMMAND` included.
-                commands::set_command_variable(shell, args);
+                // Only now: a refused command does it again.
+                commands::set_command_variable(shell, |t| commands::write_command(t, cmd));
                 shell.set_last_arg(args.last().and_then(CommandArg::as_text));
                 Some(Ok(finish(shell, pipeline, suppress, result)))
             });

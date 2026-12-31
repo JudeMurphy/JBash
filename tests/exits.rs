@@ -1323,6 +1323,87 @@ async fn a_handler_runs_in_the_function_or_subshell_that_sets_it() -> io::Result
     .await
 }
 
+/// `trap 'echo "line $LINENO: $BASH_COMMAND"' ERR` gave the line of `trap` and the values in the
+/// command, such as a password, or the last `echo` of the handler itself. That one held the one
+/// before it, so 2,000 failures wrote 26 MB.
+#[tokio::test]
+async fn a_handler_sees_the_command_that_it_runs_for() -> io::Result<()> {
+    like_bash(&[
+        "trap 'echo \"[$BASH_COMMAND]\"' ERR; v=secret; false \"$v\" 'a  b' $v; x=$(exit 4); v=1 false >o 2>&1; echo on",
+        "f() { trap 'echo \"[$BASH_COMMAND]\"' ERR; for i in 1 2 3; do x=$(false); done; g $i; true | false; }; g() { return $1; }; f",
+        "trap g ERR; g() { : a; echo \"$FUNCNAME $BASH_COMMAND\" $(echo 1; echo \"$BASH_COMMAND\"); }; false b; false c",
+        "trap 'echo \"[$BASH_COMMAND]\"' EXIT; v=secret; false \"$v\"; f() { exit $1; }; f 3",
+        // A function's commands run on faster paths, but the handler of its caller asks for them.
+        "f() { [ $1 = b ]; }; trap 'echo \"[$BASH_COMMAND]\"' ERR; f a; for i in {1..300}; do [ $i -le 300 ]; done; [ $i = 1 ]",
+        "trap 'echo \"[$BASH_COMMAND]\"' ERR; echo a >o; f() { grep -q b o; }; f; f() { cat o | grep b; }; f; f() { for i in {1..99}; do [ $i = b ]; done; }; f",
+        "f() { ls o 2>&1 >/dev/null 3<&2 4>&-; echo a >&\"$o\"; }; declare -f f",
+        // It runs before the command's words are expanded and its files are opened.
+        "trap 'echo \"[$BASH_COMMAND]\"' DEBUG; echo a >o; v=1 w=2; trap - DEBUG; echo; cat o",
+        "trap 'x=2; echo D' DEBUG; x=1; echo $x; f() { trap 'echo F' DEBUG; echo b >o; trap - DEBUG; }; f; trap - DEBUG; echo; cat o",
+        // It can end the shell, and with `extdebug` skip the command.
+        "( trap 'echo D; exit 3' DEBUG; echo no ); echo $?; f() { trap 'exit 4' DEBUG; x=1; }; f; echo no",
+        "set -e; trap 'false; echo no' DEBUG; echo no",
+        "shopt -s extdebug; trap '[ \"$BASH_COMMAND\" != \"echo b\" ]' DEBUG; echo a; echo b; echo c; echo $?",
+        // What it comes in doesn't count for it.
+        "( trap 'echo E' ERR; trap 'false; echo X' EXIT; : ) && echo on",
+        "set -e; trap 'false; echo no' USR1; if { kill -USR1 $$; :; }; then echo no; fi; echo no",
+        "trap 'echo E' ERR; trap 'false; echo U' USR1; { kill -USR1 $$; :; } || :; ! kill -USR1 $$; echo on",
+        "trap 'echo E; exit 5' ERR; trap 'echo X $?; false; echo x' EXIT; false; echo no",
+        // But `eval` turns `set -e` off for all that runs meanwhile.
+        "set -e; trap 'false; echo U' USR1; if eval 'kill -USR1 $$; :'; then echo t; fi; echo on",
+    ])
+    .await?;
+
+    // Bash 3.2 counts lines in its own way, and runs no handler for some of these.
+    let code = r#"trap 'echo "$LINENO: $BASH_COMMAND"' ERR
+if x=$(trap 'echo E' ERR; trap 'false; echo X' EXIT; echo a); then echo $x; fi
+false "$x" 2>&1
+f() {
+  return 3
+}
+f
+[[ b < a ]]
+for i in 1; do
+  ( exit 3 )
+done
+g() { trap 'echo "$LINENO in $FUNCNAME
+$LINENO"' ERR
+  :
+  false
+}
+g || :
+g
+trap 'echo "$LINENO"' EXIT USR1
+trap 'echo "$LINENO: $BASH_COMMAND"' DEBUG
+kill -USR1 $$
+x=1"#;
+    let folder = TempDir::new()?;
+    let child = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), folder.path())
+        .args(["-c", code])
+        .spawn()?;
+    let out = finish(child, 20).await?;
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        r#"a X
+3: false "$x" 2>&1
+7: return 3
+8: [[ b < a ]]
+10: ( exit 3 )
+15 in g
+15
+18 in 
+18
+21: kill -USR1 $$
+1: kill -USR1 $$
+1
+22: x=1
+1: x=1
+1
+"#
+    );
+    Ok(())
+}
+
 /// `trap 'rm -f "$file"' RETURN` in a function did nothing, so the file stayed.
 #[tokio::test]
 async fn a_return_handler_runs_at_the_end_of_a_function_or_sourced_file() -> io::Result<()> {

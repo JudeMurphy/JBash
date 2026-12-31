@@ -623,6 +623,7 @@ fn text_length(shell: &Shell<impl extensions::ShellExtensions>, text: &str) -> u
 
 // Only read ordinary strings. Defer unset variables, arrays, namerefs and
 // dynamic lookups to Brush before evaluating anything with side effects.
+// `BASH_COMMAND` is the command itself, which only Brush sets beforehand.
 pub(crate) fn string_parameter<'a>(
     shell: &'a Shell<impl extensions::ShellExtensions>,
     name: &str,
@@ -633,7 +634,7 @@ pub(crate) fn string_parameter<'a>(
             .get(usize::from(*n - b'1'))
             .map(String::as_str);
     }
-    if !env::valid_variable_name(name) {
+    if name == "BASH_COMMAND" || !env::valid_variable_name(name) {
         return None;
     }
     let (_, var) = shell.env().get(name)?;

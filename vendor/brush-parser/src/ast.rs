@@ -1564,7 +1564,13 @@ impl Display for IoRedirect {
                     write!(f, "{fd_num}")?;
                 }
 
-                write!(f, "{kind} {target}")?;
+                // JBash: `2>&1`, as Bash writes it.
+                let space = if matches!(target, IoFileRedirectTarget::Duplicate(_)) {
+                    ""
+                } else {
+                    " "
+                };
+                write!(f, "{kind}{space}{target}")?;
             }
             Self::OutputAndError(target, append) => {
                 write!(f, "&>")?;

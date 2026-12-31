@@ -1862,6 +1862,8 @@ async fn shortcut_commands_leave_the_same_state() -> io::Result<()> {
         "echo(){ builtin echo \"E $*\"; }; echo 1; unset -f echo; echo 2; enable -n echo; echo 3",
         "i=0; while [ \"$i\" -lt 3 ]; do i=$((i+1)); [ \"$i\" = 2 ] && continue; f \"$i\"; st; done; echo $?",
         "h(){ [ \"$1\" = 0 ] && return 4; h $(($1-1)); echo \"$1 $?\"; }; h 3; st",
+        // Each command sees itself. The shortcut refuses the second one when it has its words.
+        "echo \"$BASH_COMMAND\" $x; [ -n \"$BASH_COMMAND\" -a 1 = 1 ]; f \"$BASH_COMMAND\"; x=$BASH_COMMAND; echo \"$x\"",
     ] {
         let code = format!("{state}{code}\n");
         for (args, input) in [(vec!["-c", &code], ""), (vec!["-s"], code.as_str())] {
@@ -1871,10 +1873,6 @@ async fn shortcut_commands_leave_the_same_state() -> io::Result<()> {
             assert_eq!(ours.status, bash.status, "{args:?} {code}");
         }
     }
-    // A refused test expands its words a second time and must see the previous command.
-    let code = "echo a b; [ -n \"$BASH_COMMAND\" -a 1 = 1 ]; echo \"$BASH_COMMAND\"";
-    let ours = run(jbash(home).args(["-c", code]), "").await?;
-    assert_eq!(ours.stdout, b"a b\n[ -n echo a b -a 1 = 1 ]\n".as_slice());
     Ok(())
 }
 

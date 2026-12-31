@@ -363,12 +363,27 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             return Ok(ExecutionResult::success());
         }
 
-        let Some(handler) = self.traps.own_handler(signal).cloned() else {
+        let Some(mut handler) = self.traps.own_handler(signal).cloned() else {
             return Ok(ExecutionResult::success());
         };
 
+        // JBash: as in Bash 5.3 `$LINENO` is the line of the command in the handlers that run for
+        // one, and counts from 1 in the others.
+        let line = matches!(signal, TrapSignal::Debug | TrapSignal::Err | TrapSignal::Return)
+            .then(|| self.call_stack.current_frame()?.current_line())
+            .flatten();
+        handler.source_info.start = line.map(|line| {
+            std::sync::Arc::new(crate::SourcePosition {
+                byte_offset: 0,
+                line,
+                column: 1,
+            })
+        });
+
         let mut params = params.clone();
         params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+        // JBash: a handler that comes during the condition of an `if` is no part of it.
+        params.suppress_errexit = params.errexit_off;
 
         // The guard leaves the handler, restoring `$?`, once this finishes -- or is cancelled.
         let result = self
@@ -377,6 +392,9 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             .await?;
         if result.is_return_or_exit() {
             self.traps.before_return = self.last_exit_status;
+        }
+        if result.is_exit() && !matches!(signal, TrapSignal::Signal(_)) {
+            self.call_stack.stay_in_trap_handler(signal);
         }
         Ok(result)
     }

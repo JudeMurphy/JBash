@@ -48,6 +48,9 @@ pub struct ExecutionParameters {
     /// Whether `errexit` (exit on error) behavior should be
     /// suppressed in this execution context. Defaults to `false`.
     pub suppress_errexit: bool,
+    /// JBash: whether `eval` or `.` runs in a condition. As in Bash `errexit` is then off for
+    /// the handlers, too, that run meanwhile.
+    pub(crate) errexit_off: bool,
 }
 
 impl ExecutionParameters {
@@ -454,7 +457,8 @@ async fn run_pipeline(
         shell.set_current_cmd(command);
         let handled = shell.traps().handles_failures();
         let result = compound.execute(shell, params).await?;
-        if quick::settles(shell, &result) {
+        // The handler of a function's caller asks what has failed.
+        if quick::settles(shell, &result) && (result.is_success() || !shell.traps().has_outer()) {
             if fails_itself(compound) {
                 return Ok(quick::settle(shell, params.suppress_errexit, result));
             }
@@ -1146,6 +1150,11 @@ impl Execute for ast::Pipeline {
         #[cfg(not(target_os = "macos"))]
         let fused: Option<[u8; 8]> = None;
         let (single, stages) = if let Some(codes) = fused {
+            if shell.traps().has_outer()
+                && let Some(last) = self.seq.last()
+            {
+                name_command(last, shell);
+            }
             let completed = |&code| ExecutionSpawnResult::Completed(ExecutionResult::new(code));
             if self.seq.len() == 1 {
                 (Some(completed(&codes[0])), Vec::new())
@@ -1177,6 +1186,34 @@ impl Execute for ast::Pipeline {
         }
         let spawn_results = single.into_iter().chain(stages);
         finish_pipeline(self, spawn_results, stopwatch, handled, shell, &params).await
+    }
+}
+
+/// JBash: puts a command into `BASH_COMMAND`.
+fn name_command(command: &ast::Command, shell: &mut Shell<impl extensions::ShellExtensions>) {
+    use std::fmt::Write as _;
+
+    commands::set_command_variable(shell, |text| {
+        let _ = write!(text, "{command}");
+    });
+}
+
+/// JBash: tells the handlers which part of a pipeline failed: the last one that this shell has
+/// started, or `(( … ))`, `[[ … ]]` or `( … )`. A simple command on its own has done that itself.
+fn name_failure(pipeline: &ast::Pipeline, shell: &mut Shell<impl extensions::ShellExtensions>) {
+    let command = match pipeline.seq.as_slice() {
+        [ast::Command::Simple(_)] => None,
+        [command] => Some(command),
+        commands => commands.iter().rfind(|command| {
+            use ast::{Command, CompoundCommand::Subshell};
+            matches!(
+                command,
+                Command::Simple(_) | Command::Compound(Subshell(_), _)
+            )
+        }),
+    };
+    if let Some(command) = command {
+        name_command(command, shell);
     }
 }
 
@@ -1215,6 +1252,9 @@ async fn finish_pipeline(
 
     let counted = matches!(pipeline.seq.as_slice(), [ast::Command::Compound(command, _)] if !fails_itself(command));
     if !counted && !pipeline.bang {
+        if !result.is_success() && (!shell.traps().is_empty() || shell.traps().has_outer()) {
+            name_failure(pipeline, shell);
+        }
         result = count_failure(result, handled, shell, params).await?;
     }
 
@@ -2249,6 +2289,10 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
         mut context: PipelineExecutionContext<'_, SE>,
         mut params: ExecutionParameters,
     ) -> Result<ExecutionSpawnResult, error::Error> {
+        if let Some(ended) = commands::on_preexecute(&mut context.shell, self, &params).await {
+            return Ok(ended.into());
+        }
+
         let prefix_iter = self.prefix.as_ref().map(|s| s.0.iter()).unwrap_or_default();
         let suffix_iter = self.suffix.as_ref().map(|s| s.0.iter()).unwrap_or_default();
         let mut assignments = vec![];
@@ -2510,11 +2554,6 @@ async fn execute_command(
     // Construct the command struct.
     let mut cmd = commands::SimpleCommand::new(shell, params, cmd_name, args);
     cmd.process_group_id = context.process_group_id;
-
-    // Run through any pre-execution hooks as best effort.
-    if let Ok(Some(ended)) = commands::on_preexecute(&mut cmd).await {
-        return Ok(ended.into());
-    }
 
     // Execute
     // TODO(jobs): do we need to move self back to foreground on error here?

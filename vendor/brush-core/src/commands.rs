@@ -2,7 +2,7 @@
 
 use std::{
     borrow::Cow,
-    fmt::{Display, Write as _},
+    fmt::Display,
     path::{Path, PathBuf},
 };
 
@@ -10,7 +10,7 @@ use brush_parser::ast;
 
 use crate::{
     ErrorKind, ExecutionControlFlow, ExecutionExitCode, ExecutionParameters, ExecutionResult,
-    Shell, ShellFd, arithmetic, builtins, commands, env, error, escape,
+    Shell, ShellFd, arithmetic, builtins, env, error, escape,
     extensions::{self, ProcessLauncher as _, ShellExtensions, TaskSpawner as _},
     functions,
     interp::{self, Execute, ProcessGroupPolicy},
@@ -165,13 +165,6 @@ impl CommandArg {
         }
     }
 
-    const fn to_string_len_hint(&self) -> usize {
-        match self {
-            Self::String(s) => s.len(),
-            Self::Assignment(_) => 0,
-        }
-    }
-
     pub(crate) fn quote_for_tracing(&self) -> Cow<'_, str> {
         match self {
             Self::String(s) => escape::quote_if_needed(s, escape::QuoteMode::SingleQuote),
@@ -320,41 +313,47 @@ pub fn compose_env(
     env
 }
 
+/// Sets `BASH_COMMAND` and runs the `DEBUG` handler. JBash: as in Bash before the command's words
+/// are expanded and its files are opened. Returns the result if the handler ends or skips the
+/// command.
 pub(crate) async fn on_preexecute(
-    cmd: &mut commands::SimpleCommand<'_, impl extensions::ShellExtensions>,
-) -> Result<Option<ExecutionResult>, error::Error> {
-    // Set BASH_COMMAND before invoking the DEBUG trap (and generally before
-    // executing commands).
-    if !set_command_variable(&mut cmd.shell, &cmd.args) {
-        return Err(error::ErrorKind::ReadonlyVariable.into());
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    command: &ast::SimpleCommand,
+    params: &ExecutionParameters,
+) -> Option<ExecutionResult> {
+    if !set_command_variable(shell, |text| write_command(text, command))
+        || !shell.traps().handles(traps::TrapSignal::Debug)
+    {
+        return None;
     }
-
-    // Fire the DEBUG trap if one is registered.
-    if cmd.shell.traps().handles(traps::TrapSignal::Debug) {
-        let result = cmd
-            .shell
-            .invoke_trap_handler(traps::TrapSignal::Debug, &cmd.params)
-            .await?;
-        // JBash: an `exit`, `return` or `break` in the handler comes before the command.
-        if !result.is_normal_flow() {
-            return Ok(Some(result));
-        }
+    let handler = Box::pin(shell.invoke_trap_handler(traps::TrapSignal::Debug, params)).await;
+    let result = handler.ok()?;
+    let skips = shell.options().enable_debugger && !result.is_success();
+    if result.is_normal_flow() {
+        skips.then(ExecutionResult::success)
+    } else {
+        Some(result)
     }
-
-    Ok(None)
 }
 
 /// Sets `BASH_COMMAND`. Returns whether it could be set.
+///
+/// JBash: it holds a command as it is written, so that a handler that prints it shows no values. A
+/// handler sees the command it runs for, not its own. That one would be in the next message, that
+/// one in the next, and so on.
 pub(crate) fn set_command_variable(
     shell: &mut Shell<impl extensions::ShellExtensions>,
-    args: &[CommandArg],
+    write: impl FnOnce(&mut String),
 ) -> bool {
+    if shell.call_stack().in_trap_handler() {
+        return true;
+    }
     if let Some(text) = shell.env_mut().plain_text("BASH_COMMAND", false) {
-        write_command_args(text, args);
+        write(text);
         return true;
     }
     let mut full_cmd = String::new();
-    write_command_args(&mut full_cmd, args);
+    write(&mut full_cmd);
     shell
         .env_mut()
         .update_or_add(
@@ -367,25 +366,34 @@ pub(crate) fn set_command_variable(
         .is_ok()
 }
 
-fn write_command_args(result: &mut String, args: &[CommandArg]) {
-    result.reserve(
-        args.iter()
-            .map(CommandArg::to_string_len_hint)
-            .sum::<usize>()
-            + args.len().saturating_sub(1),
-    );
+/// JBash: writes a simple command as it is in the script.
+pub(crate) fn write_command(text: &mut String, command: &ast::SimpleCommand) {
+    use ast::CommandPrefixOrSuffixItem as Item;
+    use std::fmt::Write as _;
 
-    for (i, arg) in args.iter().enumerate() {
-        if i > 0 {
-            result.push(' ');
+    fn space(text: &mut String) {
+        if !text.is_empty() {
+            text.push(' ');
         }
-        match arg {
-            CommandArg::String(word) => result.push_str(word),
-            CommandArg::Assignment(_) => {
-                let _ = write!(result, "{arg}");
+    }
+    fn add(text: &mut String, items: Option<&Vec<Item>>) {
+        for item in items.into_iter().flatten() {
+            space(text);
+            match item {
+                Item::Word(word) | Item::AssignmentWord(_, word) => text.push_str(&word.value),
+                _ => {
+                    let _ = write!(text, "{item}");
+                }
             }
         }
     }
+
+    add(text, command.prefix.as_ref().map(|items| &items.0));
+    if let Some(name) = &command.word_or_name {
+        space(text);
+        text.push_str(&name.value);
+    }
+    add(text, command.suffix.as_ref().map(|items| &items.0));
 }
 
 /// Represents a simple command to be executed.
@@ -587,7 +595,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     }
 
     async fn execute_via_builtin_in_parent_shell(
-        self,
+        mut self,
         builtin: builtins::Registration<SE>,
     ) -> Result<ExecutionSpawnResult, error::Error> {
         let mut shell = self.shell;
@@ -622,6 +630,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         if self.command_name == "return" {
             shell.traps_mut().before_return = shell.last_exit_status();
         }
+        self.params.errexit_off |= self.params.suppress_errexit
+            && matches!(self.command_name.as_str(), "eval" | "." | "source");
         let cmd_context = ExecutionContext::new(&mut shell, self.command_name, self.params);
 
         let result = execute_builtin_command(&builtin, cmd_context, self.args).await;
@@ -1456,6 +1466,8 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
     // Get our own set of parameters we can customize and use.
     let mut params = parent_params.clone();
     params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+    // JBash: as in Bash 5.3 a condition holds here for the handlers, too.
+    params.errexit_off = params.suppress_errexit;
 
     let parse_result = subshell.parse_string(s);
     if let Ok(program) = &parse_result

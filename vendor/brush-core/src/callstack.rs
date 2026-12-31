@@ -289,6 +289,8 @@ pub struct CallStack {
     script_source_depth: usize,
     active_trap_signals: HashSet<traps::TrapSignal>,
     trap_delivery_suppress_count: usize,
+    /// JBash: how many handlers are running. In a subshell those around it count too.
+    trap_handler_depth: usize,
 }
 
 impl CallStack {
@@ -400,6 +402,7 @@ impl CallStack {
 
         if let FrameType::TrapHandler(signal) = &frame.frame_type {
             self.active_trap_signals.remove(signal);
+            self.trap_handler_depth = self.trap_handler_depth.saturating_sub(1);
         }
 
         Some(frame)
@@ -497,6 +500,7 @@ impl CallStack {
         });
 
         self.active_trap_signals.insert(signal);
+        self.trap_handler_depth += 1;
     }
 
     /// Pushes a new eval frame onto the stack.
@@ -606,6 +610,17 @@ impl CallStack {
     /// (i.e., there is an active frame on the stack for this signal).
     pub fn is_trap_signal_active(&self, signal: traps::TrapSignal) -> bool {
         self.active_trap_signals.contains(&signal)
+    }
+
+    /// JBash: lets a handler that ends the shell not run again. As in Bash an `ERR` handler with
+    /// `exit` doesn't count what fails in the `EXIT` handler.
+    pub(crate) fn stay_in_trap_handler(&mut self, signal: traps::TrapSignal) {
+        self.active_trap_signals.insert(signal);
+    }
+
+    /// JBash: returns whether a handler is running.
+    pub(crate) const fn in_trap_handler(&self) -> bool {
+        self.trap_handler_depth > 0
     }
 
     /// Clears the set of active trap signals. This should be called when
