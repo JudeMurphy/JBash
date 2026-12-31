@@ -4,10 +4,12 @@ use brush_core::{
         Builtin, ContentOptions, ContentType, Invocation, ParseArgs, Registration, UsageError,
     },
     extensions::DefaultShellExtensions,
+    openfiles::{OpenFile, OpenFiles, Stream},
 };
 use std::{
-    io::{self, Write},
-    sync::OnceLock,
+    io::{self, Read, Write},
+    os::fd::{BorrowedFd, OwnedFd},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 static FORMATTER: OnceLock<Registration<DefaultShellExtensions>> = OnceLock::new();
@@ -43,8 +45,11 @@ impl ParseArgs for Printf {
 impl Builtin<DefaultShellExtensions> for Printf {
     type Error = Error;
 
-    async fn execute(mut self, ctx: ExecutionContext<'_>) -> Result<ExecutionResult, Error> {
+    async fn execute(mut self, mut ctx: ExecutionContext<'_>) -> Result<ExecutionResult, Error> {
         let valid = check(&mut self.0, ctx.stderr())?;
+        let joined = Joined(Arc::new(Mutex::new(io::BufWriter::new(ctx.stdout()))));
+        ctx.params
+            .set_fd(OpenFiles::STDOUT_FD, OpenFile::Stream(Box::new(joined)));
         let args = std::iter::once(ctx.command_name.clone())
             .chain(self.0)
             .map(CommandArg::String)
@@ -55,6 +60,39 @@ impl Builtin<DefaultShellExtensions> for Printf {
         } else {
             ExecutionResult::general_error()
         })
+    }
+}
+
+/// Joins the pieces that the general printf writes one by one, up to its flush at the end.
+struct Joined<W: Write>(Arc<Mutex<io::BufWriter<W>>>);
+
+impl<W: Write> Write for Joined<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.lock().unwrap().flush()
+    }
+}
+
+impl<W: Write> Read for Joined<W> {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(nix::libc::EBADF))
+    }
+}
+
+impl<W: Write + Send + 'static> Stream for Joined<W> {
+    fn clone_box(&self) -> Box<dyn Stream> {
+        Box::new(Self(self.0.clone()))
+    }
+
+    fn try_clone_to_owned(&self) -> Result<OwnedFd, Error> {
+        Err(io::Error::from_raw_os_error(nix::libc::EBADF).into())
+    }
+
+    fn try_borrow_as_fd(&self) -> Result<BorrowedFd<'_>, Error> {
+        Err(io::Error::from_raw_os_error(nix::libc::EBADF).into())
     }
 }
 

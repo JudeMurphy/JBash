@@ -203,7 +203,7 @@ enum Step {
     Fill(usize, bool, Vec<Values>),
     Echo(Vec<Values>),
     /// Texts, each with what comes after it and whether that is a number.
-    Printf(Vec<(String, Option<(Word, bool)>)>),
+    Printf(Vec<(String, Option<(Word, Field)>)>),
     Read {
         names: Vec<usize>,
         /// Without names all of the line goes to `REPLY`.
@@ -278,13 +278,73 @@ enum Condition {
     Match(Word, Pattern),
 }
 
-/// A pattern of plain text, `*` and `?`.
+/// A pattern of plain text, `*`, `?` and simple sets such as `[a-z_]`.
 type Pattern = Vec<Piece>;
 
 enum Piece {
     Text(String),
     Any,
     One,
+    /// One of these ASCII characters.
+    Set(u128),
+}
+
+impl Piece {
+    /// Whether it stands for one character of any length.
+    const fn character(&self) -> bool {
+        matches!(self, Self::One | Self::Set(_))
+    }
+}
+
+/// How `printf` writes an argument.
+struct Field {
+    kind: char,
+    left: bool,
+    zero: bool,
+    width: usize,
+}
+
+impl Field {
+    /// Returns `None` when only the general `printf` can tell.
+    fn write(&self, text: &str, output: &mut Vec<u8>) -> Option<()> {
+        // How wide a character is depends on the locale.
+        if self.width > 0 && !text.is_ascii() {
+            return None;
+        }
+        let digits;
+        let text = if self.kind == 's' {
+            text
+        } else {
+            let number = canonical(text)?;
+            digits = match self.kind {
+                'd' | 'i' => None,
+                kind => {
+                    let number = u64::try_from(number).ok()?;
+                    match kind {
+                        'x' => Some(format!("{number:x}")),
+                        'X' => Some(format!("{number:X}")),
+                        'o' => Some(format!("{number:o}")),
+                        _ => None,
+                    }
+                }
+            };
+            digits.as_deref().unwrap_or(text)
+        };
+        let fill = self.width.saturating_sub(text.len());
+        let (sign, rest) = text.split_at(usize::from(self.zero && text.starts_with('-')));
+        if !self.left && !self.zero {
+            output.resize(output.len() + fill, b' ');
+        }
+        output.extend_from_slice(sign.as_bytes());
+        if self.zero {
+            output.resize(output.len() + fill, b'0');
+        }
+        output.extend_from_slice(rest.as_bytes());
+        if self.left {
+            output.resize(output.len() + fill, b' ');
+        }
+        Some(())
+    }
 }
 
 enum Word {
@@ -958,12 +1018,12 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         Some(all)
     }
 
-    /// A format with exactly one `%s` or `%d` for each argument.
+    /// A format with exactly one `%s`, `%5d` or the like for each argument.
     fn format(
         &mut self,
         format: &str,
         args: &[&str],
-    ) -> Option<Vec<(String, Option<(Word, bool)>)>> {
+    ) -> Option<Vec<(String, Option<(Word, Field)>)>> {
         let Word::Fixed(Value::Text(format)) = self.word(format)? else {
             return None;
         };
@@ -982,14 +1042,34 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                     '\\' => '\\',
                     _ => return None,
                 }),
-                '%' => match chars.next()? {
-                    '%' => text.push('%'),
-                    kind @ ('s' | 'd') => {
-                        let word = self.word(args.next()?)?;
-                        parts.push((std::mem::take(&mut text), Some((word, kind == 'd'))));
+                '%' => {
+                    let rest = chars.as_str();
+                    let (flag, rest) = rest.split_at(usize::from(rest.starts_with(['-', '0'])));
+                    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                    let (width, rest) = rest.split_at(digits);
+                    chars = rest.chars();
+                    let field = Field {
+                        kind: chars.next()?,
+                        left: flag == "-",
+                        zero: flag == "0",
+                        width: match width {
+                            "" => 0,
+                            width => width.parse().ok().filter(|width| *width < 1000)?,
+                        },
+                    };
+                    match field.kind {
+                        '%' if flag.is_empty() && width.is_empty() => text.push('%'),
+                        'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
+                            let word = self.word(args.next()?)?;
+                            parts.push((std::mem::take(&mut text), Some((word, field))));
+                        }
+                        's' if !field.zero => {
+                            let word = self.word(args.next()?)?;
+                            parts.push((std::mem::take(&mut text), Some((word, field))));
+                        }
+                        _ => return None,
                     }
-                    _ => return None,
-                },
+                }
                 c => text.push(c),
             }
         }
@@ -1661,6 +1741,12 @@ fn pattern_of(text: &str) -> Option<Pattern> {
         let piece = match first {
             '*' => Piece::Any,
             '?' => Piece::One,
+            '[' => {
+                let (inside, after) = rest[1..].split_once(']')?;
+                // The loop below skips the `]`.
+                rest = &rest[rest.len() - after.len() - 1..];
+                Piece::Set(set_of(inside)?)
+            }
             '\'' | '"' => {
                 let (inside, after) = rest[1..].split_once(first)?;
                 if first == '"' && inside.contains(['$', '`', '\\']) {
@@ -1689,7 +1775,34 @@ fn pattern_of(text: &str) -> Option<Pattern> {
     Some(pieces)
 }
 
-/// With `?` the text has to be ASCII.
+/// The inside of `[...]`: letters, digits, their ranges and a few signs.
+fn set_of(inside: &str) -> Option<u128> {
+    let members = inside.strip_prefix(['!', '^']);
+    let bytes = members.unwrap_or(inside).as_bytes();
+    let mut set = 0;
+    let mut at = 0;
+    while let Some(from) = bytes.get(at) {
+        at += if bytes.get(at + 1) == Some(&b'-') { 2 } else { 0 };
+        let to = bytes.get(at)?;
+        at += 1;
+        let both = |kind: fn(&u8) -> bool| kind(from) && kind(to);
+        let known = from == to && b"_.,:+=@%/".contains(from)
+            || both(u8::is_ascii_digit)
+            || both(u8::is_ascii_lowercase)
+            || both(u8::is_ascii_uppercase);
+        if !known || from > to {
+            return None;
+        }
+        set |= (*from..=*to).fold(0, |set, b| set | 1 << b);
+    }
+    match (set, members) {
+        (0, _) => None,
+        (set, Some(_)) => Some(!set),
+        (set, None) => Some(set),
+    }
+}
+
+/// With `?` or a set the text has to be ASCII.
 fn matches(mut pattern: &[Piece], mut text: &str) -> bool {
     // What follows the last `*`, and the text it was tried on. Those before stay where they
     // fitted first: they leave the most to the rest.
@@ -1706,6 +1819,10 @@ fn matches(mut pattern: &[Piece], mut text: &str) -> bool {
                 text.strip_prefix(plain.as_str()).map(|text| (rest, text))
             }
             [Piece::One, rest @ ..] => text.get(1..).map(|text| (rest, text)),
+            [Piece::Set(set), rest @ ..] => {
+                let first = text.bytes().next();
+                first.filter(|b| set >> b & 1 == 1).map(|_| (rest, &text[1..]))
+            }
             [] if text.is_empty() => return true,
             [] => None,
         };
@@ -1742,6 +1859,10 @@ mod tests {
                 .strip_prefix(plain.as_str())
                 .is_some_and(|text| slowly(rest, text)),
             [Piece::One, rest @ ..] => text.get(1..).is_some_and(|text| slowly(rest, text)),
+            [Piece::Set(set), rest @ ..] => text
+                .bytes()
+                .next()
+                .is_some_and(|b| set >> b & 1 == 1 && slowly(rest, &text[1..])),
             [Piece::Any, rest @ ..] => (0..=text.len()).any(|at| slowly(rest, &text[at..])),
         }
     }
@@ -1759,7 +1880,8 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let texts = words(&["a", "b"], 6);
-        for pattern in words(&["a", "b", "*", "?"], 5) {
+        let pieces = ["a", "b", "*", "?", "[b]", "[!b]"];
+        for pattern in words(&pieces, 4).into_iter().chain(words(&pieces[..4], 5)) {
             let pieces = pattern_of(&pattern).unwrap();
             for text in &texts {
                 assert_eq!(
@@ -2370,12 +2492,11 @@ impl State {
             Step::Printf(parts) => {
                 for (text, arg) in parts {
                     self.output.extend_from_slice(text.as_bytes());
-                    if let Some((word, number)) = arg {
+                    if let Some((word, field)) = arg {
                         let text = self.text(word, 0)?;
-                        if *number && canonical(&text).is_none() {
+                        if field.write(&text, &mut self.output).is_none() {
                             return Err(Leave::Undo);
                         }
-                        self.output.extend_from_slice(text.as_bytes());
                         self.spare[0] = text;
                     }
                 }
@@ -2451,7 +2572,7 @@ impl State {
                 let ascii = text.is_ascii();
                 for (patterns, list) in items {
                     for pattern in patterns {
-                        if !ascii && pattern.iter().any(|piece| matches!(piece, Piece::One)) {
+                        if !ascii && pattern.iter().any(Piece::character) {
                             return Err(Leave::Undo);
                         }
                         if matches(pattern, &text) {
@@ -2516,7 +2637,7 @@ impl State {
             }
             Condition::Match(word, pattern) => {
                 let text = self.text(word, 0)?;
-                if !text.is_ascii() && pattern.iter().any(|piece| matches!(piece, Piece::One)) {
+                if !text.is_ascii() && pattern.iter().any(Piece::character) {
                     return Err(Leave::Undo);
                 }
                 let result = matches(pattern, &text);

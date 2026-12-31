@@ -7,7 +7,11 @@ mod like;
 mod support;
 
 use like::like_bash;
-use std::{fs, io};
+use std::{
+    fs, io,
+    os::{fd::OwnedFd, unix::net::UnixDatagram},
+    time::Duration,
+};
 use support::{TempDir, finish, jbash, shell};
 
 #[tokio::test]
@@ -48,6 +52,9 @@ async fn loops_that_compute() -> io::Result<()> {
         "for i in {1..30}; do [ $i = 3 ]; done; echo $?",
         r#"for i in {1..30}; do x=$i; done; echo "$_""#,
         "for i in {1..30}; do case $i in 4) x=a;; esac; done; echo $?",
+        "for i in {1..40}; do case $i in [1-3]?) a=$a$i;; [!12]) b=$b,$i;; *[0-9]) c=$i;; esac; done; echo $a $b $c",
+        r#"for i in B _ z9 "" "]" - a.b x-1; do for k in {1..20}; do case "$i" in [A-Z_]) x=1;; [a-z][0-9]) x=2;; *[.-]?) x=3;; [!a-z]) x=4;; [[:lower:]]*) x=5;; *) x=6;; esac; done; echo $x; done"#,
+        "for i in {1..30}; do [[ x$i == x[1-4]* && $i != *[05] ]] && n=$n$i; done; echo $n",
         "i=5; while [ $i -gt 0 ] || [ $i -gt -30 ]; do i=$((i - 1)); done; echo $i",
         "x=1; for i in {1..70}; do x=$((x*3)); done; echo $x",
         "for i in {1..30}; do x=$((1<<i)); y=$((x>>2 | 1 & 3 ^ i)); done; echo $x $y",
@@ -74,12 +81,35 @@ async fn loops_that_print() -> io::Result<()> {
         r#"for i in {1..50}; do echo; echo ""; echo "" $i; done"#,
         r#"for i in {1..50}; do printf %s "$i"; printf "\t%%x\\\n"; done"#,
         r#"for i in {1..50}; do printf "%s %s\n" $i; done"#,
+        r#"for i in {1..30}; do printf "%05d|%-5s|%5s|%x|%X|%o|%i|%u|%3d|%-3d|\n" $i a$i $i $i $((i*1000)) $i $i $i $i $i; done"#,
+        r#"for i in {-15..15}; do printf "%05d|%5d|%-5d|%d\n" $i $i $i $i; done"#,
+        r#"for i in {-9..30}; do printf "%x %o %u %08X\n" $i $i $i $((i*i*i*i*i)); done"#,
+        r#"for i in {1..30}; do printf "%5s|%-5s|%05d\n" é$i é$i 0$((i%8)); done"#,
+        r#"for i in {1..30}; do printf "%s %05d\n" $i; done; printf "%s %05d %x\n" a 5 255 b 6 256"#,
         "for i in {1..30}; do echo a$i; echo b >&2; done 2>&1",
         "x=$(for i in {1..50}; do echo $i; done); echo $x",
         r#"for i in 1 2 3 4 5 6 7 8; do for l in {1..3000}; do echo "$i $l"; done; done | cksum"#,
         r#"touch ab; x='a*'; for i in {1..30}; do echo $x "$x"; done | tail -1"#,
     ])
     .await
+}
+
+/// Each piece of a format was a write of its own, which took ten times as long and let the
+/// lines of parallel jobs mix.
+#[tokio::test]
+async fn a_format_is_written_at_once() -> io::Result<()> {
+    let home = TempDir::new()?;
+    // Every write is a message of its own there.
+    let (messages, output) = UnixDatagram::pair()?;
+    messages.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut command = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), home.path());
+    command.args(["-c", r#"printf "%s|%05d|%x\n" a 7 255 b 8 16 >&2"#]);
+    command.stderr(OwnedFd::from(output));
+    assert!(finish(command.spawn()?, 20).await?.status.success());
+    let mut message = [0; 100];
+    let length = messages.recv(&mut message)?;
+    assert_eq!(&message[..length], b"a|00007|ff\nb|00008|10\n");
+    Ok(())
 }
 
 #[tokio::test]
@@ -308,6 +338,37 @@ async fn ranges_replacements_and_lines_keep_up() -> io::Result<()> {
     println!("{best:?}");
     let most = best[0] * 4;
     assert!(best.iter().all(|time| *time < most), "{best:?}");
+    Ok(())
+}
+
+/// A set in a pattern or a width in a format left every round to the interpreter, which took
+/// many times as long.
+#[tokio::test]
+async fn sets_and_widths_keep_up() -> io::Result<()> {
+    use std::time::Instant;
+    let home = TempDir::new()?;
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    for codes in [
+        [
+            "case $i in 3*|4*) n=$i;; esac",
+            "case $i in [34]*) n=$i;; esac",
+        ],
+        ["[[ $i == 3* ]] && n=$i", "[[ $i == [3]* ]] && n=$i"],
+        [r#"printf "%s %d\n" a $i"#, r#"printf "%-2s%05d\n" a $i"#],
+    ] {
+        let mut best = [Duration::MAX; 2];
+        for _ in 0..3 {
+            for (time, code) in best.iter_mut().zip(codes) {
+                let code = format!("for i in {{1..20000}}; do {code}; done >f; echo $i");
+                let mut cmd = shell(&own, home.path());
+                let start = Instant::now();
+                let output = finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
+                *time = start.elapsed().min(*time);
+                assert_eq!(output.stdout, b"20000\n");
+            }
+        }
+        assert!(best[1] < best[0] * 4, "{codes:?} {best:?}");
+    }
     Ok(())
 }
 
