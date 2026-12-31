@@ -170,6 +170,7 @@ pub(crate) async fn run(
         None
     };
     let mut output = None;
+    let mut new = false;
     for redirect in &files.output {
         if let IoRedirect::File(_, _, Target::Filename(word)) | IoRedirect::OutputAndError(word, _) =
             redirect
@@ -178,11 +179,15 @@ pub(crate) async fn run(
             let path = place(&word.value, shell, params).await?;
             let known = separate(&path, &stages, input.as_ref(), shell)?;
             // A search leaves one file out, and a list of names has the new file in it.
+            // The shell empties a file with rules before ripgrep reads them.
             if searches(&stages[0])
-                && (output.is_some() || known.is_none() && stages[0].contains(&"--files"))
+                && (output.is_some()
+                    || known.is_none() && stages[0].contains(&"--files")
+                    || known.is_some() && has_rules(&path))
             {
                 return None;
             }
+            new |= known.is_none();
             // What the file has already is found, unless ripgrep itself writes there.
             let keeps = matches!(
                 redirect,
@@ -212,6 +217,10 @@ pub(crate) async fn run(
             original,
         )
     })?;
+    // A path that is missing now could be the file that the shell makes for the output.
+    if new && results.statuses[0] == 2 {
+        return None;
+    }
     let mut moved = None;
     if !files.output.is_empty() {
         let mut own = params.clone();
@@ -397,6 +406,18 @@ fn regular(path: &Path) -> Option<fs::File> {
 /// Whether this is a search of files or folders. Its first word is the name of the tool.
 fn searches(first: &[&str]) -> bool {
     matches!(first, ["rg", ..] | ["jutils", "rg", ..])
+}
+
+/// Whether Git or ripgrep could read rules or settings from a file of this name.
+fn has_rules(path: &Path) -> bool {
+    let Ok(real) = fs::canonicalize(path) else {
+        return true;
+    };
+    let name = real.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.to_lowercase();
+    ["ignore", "exclude", "config"]
+        .iter()
+        .any(|part| name.contains(part))
 }
 
 /// The shell empties the file for the output before the programs read, here it is emptied
@@ -669,8 +690,7 @@ fn read_all<'a>(
                     let mut found = search(shell, params, args, output, enough)?;
                     if !single && messages == Errors::Piped {
                         // ripgrep looks at all paths before it has the first answer.
-                        let text = std::mem::take(&mut found.errors);
-                        found.bytes.splice(..0, text.into_bytes());
+                        found.bytes.splice(..0, found.errors.bytes());
                     }
                     Some(found)
                 };

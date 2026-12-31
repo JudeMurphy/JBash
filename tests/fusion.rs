@@ -2240,6 +2240,10 @@ async fn searches_run_without_the_program_of_ripgrep() -> io::Result<()> {
             "1\n       0\n",
         ),
         ("rg absent src | cat; echo \"${PIPESTATUS[*]}\"", "1 0\n"),
+        (
+            "touch out; rg fn src/none src/b 2>/dev/null > out; echo $?; cat out; rm out",
+            "2\nsrc/b/c.txt:fn c\n",
+        ),
         // ripgrep tells about a missing path and searches the others.
         (
             "rg fn src/none 2>&1; echo $?",
@@ -2255,7 +2259,8 @@ async fn searches_run_without_the_program_of_ripgrep() -> io::Result<()> {
             "rg: none: No such file or directory (os error 2)\n       1\n",
         ),
         (
-            "{ rg let none src > out; } 2>&1; rg let none src > out 2>&1; cat out; rm out",
+            // A path that is missing could be the new file for the output, so that is there already.
+            "echo > out; { rg let none src > out; } 2>&1; rg let none src > out 2>&1; cat out; rm out",
             "rg: none: No such file or directory (os error 2)\n\
              rg: none: No such file or directory (os error 2)\nsrc/a.rs:let x\n",
         ),
@@ -2358,6 +2363,16 @@ async fn ripgrep_starts_when_its_answer_could_be_another() -> io::Result<()> {
         "export XDG_CONFIG_HOME=$PWD/other; rg fn src",
         "trap '' PIPE; rg fn src",
         "rg --files src > new; cat new; rm new",
+        // The shell makes this file before ripgrep looks for its paths.
+        "rg fn src/a.rs new > new; cat new; rm new",
+        "rg -l fn src src/new >> src/new 2>&1; cat src/new; rm src/new",
+        "rg fn new &> new; cat new; rm new",
+        "rg fn src new 2>/dev/null > new; cat new; rm new",
+        "rg fn src new 2>/dev/null | sort > new; cat new; rm new",
+        "rg fn src new 2>&1 | sort > new; cat new; rm new",
+        "rg --no-messages fn src new > new; cat new; rm new",
+        "echo '*' > src/.ignore; rg fn src > src/.ignore; cat src/.ignore; rm src/.ignore",
+        "echo '*' > .gitignore; ln -s .gitignore new; rg fn src > new; cat new; rm new .gitignore",
         "rg fn src > src/b/c.txt > out; cat out; rm out",
         "rg fn src | awk 1",
         "rg fn src | cat | head -1; : $PIPESTATUS",
