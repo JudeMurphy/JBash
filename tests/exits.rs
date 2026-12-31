@@ -630,6 +630,53 @@ async fn a_failed_exec_changes_nothing() -> io::Result<()> {
     Ok(())
 }
 
+/// As file 8 the program took the socket through which the shell learns of signals. After a failed
+/// `exec` the shell waited for its next program without an end.
+#[tokio::test]
+async fn a_failed_exec_takes_no_file_from_the_shell() -> io::Result<()> {
+    let make = "echo text > t; printf '#! /none/sh -x\n' > lost; mkdir d; printf '#!./d\n' > dir; \
+        chmod +x lost dir; shopt -s execfail; exec 2>/dev/null; ";
+    let then = "/usr/bin/true; echo $?; x=$(/bin/echo in); echo $x; /bin/echo pipe | /bin/cat";
+    let mut codes: Vec<_> = (3..=23)
+        .map(|n| format!("{make}exec {n}<t; exec ./t; {then}; read x <&{n}; echo $x"))
+        .collect();
+    codes.extend(
+        [
+            "exec ./t 8<t",
+            "exec 8<t; exec ./lost",
+            "exec 8<t; exec ./dir",
+            "exec 8<t; cd d; exec ../dir",
+            "exec 8<t; exec ./d; exec ./none; exec ./t/none; exec none",
+            "exec 8>out; { exec ./t; }",
+            "{ exec ./t; } 8<t",
+            "f() { exec ./t; }; f 8<t",
+            "exec 8<&0; exec ./t",
+        ]
+        .map(|code| format!("{make}{code}; {then}")),
+    );
+    // What can start still does, readable or not, with a script as interpreter or without any.
+    codes.extend(
+        ["#!/bin/sh", "#!  /bin/sh -e", "#!./again", "#!/bin/sh#x", "#!", "", ":"].map(|line| {
+            format!(
+                "{make}printf '#!/bin/sh\necho again\n' > again; chmod +x again; \
+                printf '%s\necho ran; read x <&8; echo $x\n' '{line}' > p; chmod +x p; exec 8<t; exec ./p; echo $?"
+            )
+        }),
+    );
+    codes.push(format!(
+        "{make}cp /bin/cat c; chmod 111 c; exec 8<t; exec ./c t"
+    ));
+    like_bash(&codes.iter().map(String::as_str).collect::<Vec<_>>()).await?;
+    // The handler runs in the shell that could not start the program. The older Bash runs none.
+    let dir = TempDir::new()?;
+    let code = format!("echo text > t; trap '{then}' EXIT; exec 8<t; exec ./t 2>/dev/null");
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let out = finish(shell(&exe, dir.path()).args(["-c", &code]).spawn()?, 5).await?;
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "0\nin\npipe\n");
+    assert_eq!(out.status.code(), Some(126));
+    Ok(())
+}
+
 /// The handler never ran, as nothing sends the signal to the shell itself.
 #[tokio::test]
 async fn a_handler_for_sigpipe_runs_when_nobody_reads() -> io::Result<()> {

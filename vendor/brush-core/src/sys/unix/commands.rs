@@ -4,6 +4,7 @@ pub use std::os::unix::process::CommandExt;
 pub use std::os::unix::process::ExitStatusExt;
 
 use command_fds::{CommandFdExt, FdMapping};
+use std::{ffi::OsStr, io::Read as _, os::unix::ffi::OsStrExt as _, path::Path};
 
 use crate::ShellFd;
 use crate::error;
@@ -18,6 +19,14 @@ pub(crate) fn exec(
     // JBash: the standard library gives this process the files of the program and the default for
     // SIGPIPE before it starts it. When that fails, a shell with `execfail` goes on with its own.
     let files: Vec<_> = files.chain(0..=2).collect();
+    // One of them can take the number of a socket through which the shell learns of signals. What
+    // waits for it is lost then, so look first.
+    if files.iter().any(|fd| *fd > 2) {
+        let folder = command.get_current_dir().unwrap_or(Path::new("."));
+        if let Err(err) = can_start(folder, command.get_program().as_ref()) {
+            return err;
+        }
+    }
     let above = files.iter().max().map_or(10, |last| last + 1).max(10);
     // SAFETY: fcntl only reads flags and makes copies here.
     let own = files.into_iter().map(|fd| unsafe {
@@ -43,6 +52,31 @@ pub(crate) fn exec(
         }
     }
     failed
+}
+
+/// Returns why the system would not start this program, as far as its file and that of its
+/// interpreter tell. Arguments that are too long, another kind of processor, a damaged program, too
+/// little memory and what a sandbox forbids only show when it starts.
+fn can_start(folder: &Path, program: &Path) -> std::io::Result<()> {
+    let mut program = folder.join(program);
+    for interpreted in [false, true] {
+        if !program.metadata()?.is_file() {
+            return Err(std::io::Error::from_raw_os_error(libc::EACCES));
+        }
+        nix::unistd::access(&program, nix::unistd::AccessFlags::X_OK)?;
+        // As much of it as macOS looks at. A program need not be readable.
+        let mut start = [0; 512];
+        let read = std::fs::File::open(&program).and_then(|mut file| file.read(&mut start));
+        let line = read.ok().and_then(|n| start[..n].strip_prefix(b"#!"));
+        let line = line.and_then(|line| line.split(|b| b"\n#".contains(b)).next());
+        let mut words = line.into_iter().flat_map(|line| line.split(|b| b" \t".contains(b)));
+        // The interpreter of an interpreter doesn't count.
+        match words.find(|word| !word.is_empty()) {
+            Some(name) if !interpreted => program = folder.join(OsStr::from_bytes(name)),
+            _ => break,
+        }
+    }
+    Ok(())
 }
 
 /// Returns the standard stream for a process to have `file` as: the shell's own
