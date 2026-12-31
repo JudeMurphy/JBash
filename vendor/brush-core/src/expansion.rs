@@ -761,7 +761,10 @@ fn split_name(after_dollar: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn join_fields(shell: &Shell<impl extensions::ShellExtensions>, mut rest: &str) -> Option<String> {
+pub(crate) fn join_fields(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    mut rest: &str,
+) -> Option<String> {
     let mut out = String::with_capacity(rest.len());
     while let Some((prefix, after)) = rest.split_once('$') {
         out.push_str(prefix);

@@ -495,6 +495,35 @@ fn spawn_compound_in_subshell<SE: extensions::ShellExtensions>(
     spawner.spawn_stage(stage, apart)
 }
 
+/// JBash: runs a part of a pipeline on a thread of its own, which opens its files, too.
+///
+/// Like [`spawn_compound_in_subshell`] this isn't `async`, for the same reason.
+fn spawn_whole_stage<SE: extensions::ShellExtensions>(
+    command: ast::Command,
+    target: Box<Shell<SE>>,
+    params: ExecutionParameters,
+    stderr: Option<OpenFile>,
+) -> impl Future<Output = tasks::TaskHandle<Result<ExecutionResult, error::Error>>> + use<SE> {
+    let spawner = target.task_spawner().clone();
+    let apart = target.options().runs_last_stage();
+    let stage = async move {
+        let mut parent = target.clone();
+        let context = PipelineExecutionContext {
+            shell: commands::ShellForCommand::OwnedShell {
+                target,
+                parent: &mut parent,
+            },
+            process_group_id: None,
+        };
+        let ended = match command.execute_in_pipeline(context, params).await {
+            Ok(started) => started.wait().await,
+            Err(err) => Err(err),
+        };
+        Ok(parent.end_subshell(ended.map(ExecutionResult::from), || stderr))
+    };
+    spawner.spawn_stage(stage, apart)
+}
+
 /// JBash: returns the pipeline or the program that a background list is, if it is just that. This
 /// shell then starts each part itself. As in Bash `$!` is the last one, which gets the signals and
 /// whose status counts. The rest runs as a task.
@@ -539,6 +568,109 @@ async fn background_pipeline<'a, SE: extensions::ShellExtensions>(
     Some(&list.first)
 }
 
+/// JBash: whether a word runs no command.
+fn is_plain(word: &str) -> bool {
+    !word.contains("$(") && !word.contains('`')
+}
+
+/// JBash: returns the word that names the file of a redirection.
+fn named_file(redirect: &ast::IoRedirect) -> Option<&ast::Word> {
+    use ast::IoFileRedirectTarget::{Duplicate, Filename};
+    use ast::IoRedirect::{File, OutputAndError};
+
+    let is_number = |word: &str| word.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    match redirect {
+        File(_, _, Filename(word)) | OutputAndError(word, _) => Some(word),
+        // As in `>& file`, but not in `2>&1`.
+        File(_, _, Duplicate(word)) if !is_number(&word.value) => Some(word),
+        _ => None,
+    }
+}
+
+/// JBash: returns whether opening one of these files can wait for somebody at its other side, or
+/// `None` if only a command tells the name of one.
+async fn can_wait<SE: extensions::ShellExtensions>(
+    files: Vec<&ast::Word>,
+    shell: &Shell<SE>,
+    params: &ExecutionParameters,
+) -> Option<bool> {
+    let is_text = |text: &str| text.is_empty() || crate::literal::literal(text.as_bytes());
+    // The look happens in a copy, as a word such as `${a[i++]}` counts up.
+    let mut copy = None;
+    let mut answer = Some(false);
+    for file in files {
+        let word = file.value.as_str();
+        let path: Cow<'_, str> = if crate::literal::literal(word.as_bytes()) {
+            word.into()
+        } else if let Some(path) = expansion::borrow_word(shell, word, true)
+            .filter(|path| word.starts_with(['"', '\'']) || is_text(path))
+        {
+            path
+        } else if word.split(['$', '{', '}']).all(is_text)
+            && let Some(path) = expansion::join_fields(shell, word).filter(|path| is_text(path))
+        {
+            path.into()
+        } else if !is_plain(word) {
+            answer = None;
+            continue;
+        } else {
+            let copy = copy.get_or_insert_with(|| shell.clone());
+            let found = expansion::full_expand_and_split_word(copy, params, word).await;
+            let Some(path) = found.ok().and_then(|mut fields| fields.pop()) else {
+                answer = None;
+                continue;
+            };
+            path.into()
+        };
+        if path != "/dev/null"
+            && std::fs::metadata(shell.absolute_path(&*path))
+                .is_ok_and(|found| !found.is_file() && !found.is_dir())
+        {
+            return Some(true);
+        }
+    }
+    answer
+}
+
+/// JBash: returns whether a part of a pipeline opens a FIFO in this process. That waits for the
+/// other side, which may be another part.
+async fn opens_fifo<SE: extensions::ShellExtensions>(
+    command: &ast::Command,
+    shell: &Shell<SE>,
+    params: &ExecutionParameters,
+) -> bool {
+    let mut files: Vec<_> = match command {
+        ast::Command::Simple(ast::SimpleCommand { prefix, suffix, .. }) => {
+            let prefix = prefix.iter().flat_map(|prefix| &prefix.0);
+            let suffix = suffix.iter().flat_map(|suffix| &suffix.0);
+            let redirects = prefix.chain(suffix).filter_map(|item| match item {
+                CommandPrefixOrSuffixItem::IoRedirect(redirect) => Some(redirect),
+                _ => None,
+            });
+            redirects.filter_map(named_file).collect()
+        }
+        ast::Command::Compound(_, redirects) => {
+            let redirects = redirects.iter().flat_map(|redirects| &redirects.0);
+            redirects.filter_map(named_file).collect()
+        }
+        ast::Command::Function(_) => vec![],
+    };
+    // What is there opens at once.
+    files.retain(|file| !file.value.starts_with("/dev/"));
+    if can_wait(files, shell, params).await != Some(true) {
+        return false;
+    }
+    // A process of its own opens them itself.
+    #[cfg(target_os = "macos")]
+    if stage_needs_process(command, shell)
+        && !shell.options().interactive
+        && sys::unix::fork::is_possible()
+    {
+        return false;
+    }
+    true
+}
+
 /// JBash: whether a command is a program and nothing in it could hold up the shell here, such as
 /// substitutions, here documents and named pipes.
 async fn starts_at_once<SE: extensions::ShellExtensions>(
@@ -546,14 +678,15 @@ async fn starts_at_once<SE: extensions::ShellExtensions>(
     shell: &mut Shell<SE>,
     params: &ExecutionParameters,
 ) -> bool {
+    use ast::IoFileRedirectTarget::{Duplicate, Fd, Filename};
+
     let ast::Command::Simple(cmd) = command else {
         return false;
     };
     let Some(name) = cmd.word_or_name.as_ref().map(|name| name.value.as_str()) else {
         return false;
     };
-    let plain = |word: &str| !word.contains("$(") && !word.contains('`');
-    if !plain(name) {
+    if !is_plain(name) {
         return false;
     }
     // Only a program has a slash in its name.
@@ -584,49 +717,22 @@ async fn starts_at_once<SE: extensions::ShellExtensions>(
                 },
                 word,
             ) => word,
-            CommandPrefixOrSuffixItem::IoRedirect(
-                ast::IoRedirect::File(_, _, ast::IoFileRedirectTarget::Filename(word))
-                | ast::IoRedirect::OutputAndError(word, _),
-            ) => {
-                files.push(word);
-                word
+            CommandPrefixOrSuffixItem::IoRedirect(redirect) => {
+                files.extend(named_file(redirect));
+                match redirect {
+                    ast::IoRedirect::File(_, _, Filename(word) | Duplicate(word))
+                    | ast::IoRedirect::OutputAndError(word, _) => word,
+                    ast::IoRedirect::File(_, _, Fd(_)) => continue,
+                    _ => return false,
+                }
             }
-            CommandPrefixOrSuffixItem::IoRedirect(ast::IoRedirect::File(
-                _,
-                _,
-                ast::IoFileRedirectTarget::Duplicate(word),
-            )) => word,
-            CommandPrefixOrSuffixItem::IoRedirect(ast::IoRedirect::File(
-                _,
-                _,
-                ast::IoFileRedirectTarget::Fd(_),
-            )) => continue,
             _ => return false,
         };
-        if !plain(&word.value) {
+        if !is_plain(&word.value) {
             return false;
         }
     }
-    // Opening anything but a file can wait for its other end. The look happens in a copy, as a word
-    // such as `${a[i++]}` counts up.
-    let mut copy = None;
-    for file in files {
-        let shell = if crate::literal::literal(file.value.as_bytes()) {
-            &mut *shell
-        } else {
-            copy.get_or_insert_with(|| shell.clone())
-        };
-        let Ok(path) = expansion::basic_expand_word(shell, params, &file.value).await else {
-            return false;
-        };
-        if path != "/dev/null"
-            && std::fs::metadata(shell.absolute_path(&path))
-                .is_ok_and(|found| !found.is_file() && !found.is_dir())
-        {
-            return false;
-        }
-    }
-    true
+    can_wait(files, shell, params).await == Some(false)
 }
 
 async fn start_background<'a, SE: extensions::ShellExtensions>(
@@ -1384,6 +1490,15 @@ async fn spawn_pipeline_processes(
                         }
                     }
                 }
+            }
+            // JBash: as in Bash each part opens its own files. This thread has to start the others,
+            // and to notice when their programs end.
+            if opens_fifo(command, &target, &cmd_params).await {
+                // No other part gets to know its process group.
+                cmd_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+                let task = spawn_whole_stage(command.clone(), target, cmd_params, stage_stderr);
+                spawn_results.push(ExecutionSpawnResult::StartedTask(task.await));
+                continue;
             }
             PipelineExecutionContext {
                 shell: commands::ShellForCommand::OwnedShell {

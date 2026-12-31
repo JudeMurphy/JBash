@@ -220,6 +220,17 @@ async fn explicit_closures_match_bash_for_external_commands() {
     }
 }
 
+/// The shell can't fork here, so it opened the files of all parts itself.
+#[tokio::test]
+async fn parts_of_a_pipeline_meet_at_a_fifo() {
+    let home = TempDir::new().unwrap();
+    let script = "mkfifo p; echo a > p | cat p; { /bin/echo x; echo b > p; } | cat < p
+        while read x; do echo \"<$x>\"; done < p | { /bin/echo c > p; cat; }; echo ${PIPESTATUS[*]}";
+    let input = format!("{}\n", json!({"id":1,"script":script}));
+    let data = rows(run(&mut session(home.path()), &input).await.unwrap(), 0);
+    assert_eq!(data[0]["stdout"], "a\nb\n<c>\n0 0\n");
+}
+
 #[tokio::test]
 async fn concurrent_streams_stay_ordered_under_descriptor_pressure() {
     use nix::sys::resource::{Resource, setrlimit};

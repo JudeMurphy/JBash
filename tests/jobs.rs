@@ -534,6 +534,46 @@ async fn a_fifo_is_opened_once() -> io::Result<()> {
     Ok(())
 }
 
+/// The shell opened the files of a pipeline's parts one after the other. In front of a FIFO it waited
+/// for the other side, which was a part that had not started, or one whose program had to end first.
+///
+/// Here each writer writes: Darwin can lose the end of a FIFO that a writer closes right after it
+/// has opened it, and then Bash waits for ever, too.
+#[tokio::test]
+async fn parts_of_a_pipeline_meet_at_a_fifo() -> io::Result<()> {
+    let codes = [
+        "echo hi > p | cat p; echo $?; /bin/echo hi >> p | cat < p; f &> p | cat p; echo x >& p | cat p",
+        "{ echo a; echo b; } > p | while read x; do echo \"<$x>\"; done < p; while read x; do echo \"<$x>\"; done < p | { echo hi > p; cat; }",
+        "echo hi > p | tr h H < p > q | cat q",
+        // The names are expanded once.
+        "n=p a=(x p) i=0; echo 1 > \"$n\" | cat p; echo 2 > $n | cat p; echo 3 > \"$PWD/p\" | cat p; echo 4 > ${a[++i]} | cat p; echo $i; echo 5 > ${n%x} | cat p",
+        "d=. n=p; echo 1 > $d/p | cat p; echo 2 > ${d}/$n | cat p; echo 3 > \"$d\"/p | cat p; HOME=$PWD; echo 4 > ~/p | cat p; n='[p]'; echo 5 > [p] | cat p; echo 6 > $n | cat p",
+        "x=$(echo a > p | cat p); echo $x; (echo b > p | cat p); for i in 1 2 3; do echo $i > p | cat p; done; g() { echo g > p | cat p; }; g",
+        "(echo; exit 3) > p | cat p; echo ${PIPESTATUS[*]}; ! { echo a; exit 4; } > p | cat p; echo $?; set -o pipefail; { echo a; exit 4; } > p | cat p; echo $?",
+        // Its other file can't be opened.
+        "echo hi > p | cat < p 2> no/such; echo $?; echo hi > p | { cat; } < p 2> no/such; echo $?",
+        "set -E; trap 'echo E' ERR; trap 'echo bye' EXIT; { echo a; false; } > p | cat p; (trap 'echo T' EXIT; echo hi) > p | cat p; cat p | sh -c 'echo b; exit 3' > p; echo $?",
+        // Meanwhile a program of another part ends.
+        "{ /bin/echo x; echo hi > p; } | cat < p; f | cat < p; { /bin/echo x; echo hi > p; } | { cat; } < p",
+        "echo hi > p | cat p & wait $!; echo $?; /bin/cat t >& p & cat p",
+        // This part is a process of its own.
+        "{ [ $(sh -c 'echo $PPID') = $$ ] || echo own; } > p | cat p",
+    ]
+    .map(|code| {
+        let setup = "mkfifo p q; echo text > t; f() { /bin/echo f; echo g > p; }";
+        format!("{setup}; {code}")
+    });
+    like_bash(&codes.each_ref().map(String::as_str)).await?;
+
+    // The shell opens all other files itself, so that the messages stay in order.
+    let tmp = TempDir::new()?;
+    let code =
+        "for i in 1 2 3; do cat < no1 | { cat; } < no2 | cat < no3; done 2>&1 | grep -o 'no[123]'";
+    let ours = run(jbash(tmp.path()).args(["-c", code]), "").await?;
+    assert_eq!(ours.stdout, b"no1\nno2\nno3\n".repeat(3));
+    Ok(())
+}
+
 /// A signal with a handler had to wait for input, in front of a FIFO for ever. With any handler
 /// the shell never saw the end of a FIFO.
 #[tokio::test]
