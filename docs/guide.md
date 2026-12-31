@@ -23,7 +23,7 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 file target/universal/jbash
 ```
 
-The release script signs the shell with Apple's hardening entitlement `com.apple.security.hardened-process.dyld-ro`. The loader's memory is then read-only, and on macOS 27 a short command takes about 6% less time. Older systems ignore the entitlement. A plain Cargo build does not have it.
+The release script signs the shell with Apple's hardening entitlement `com.apple.security.hardened-process.dyld-ro`. The loader's memory is then read-only, and on macOS 27 a short command takes about 6% less time. A background job takes more: a script with eight of them ran about 5% longer when 10 or 30 such shells worked at once. Older systems ignore the entitlement. A plain Cargo build does not have it.
 
 Extract filenames from an array, then pass a command through standard input.
 

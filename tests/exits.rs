@@ -1768,6 +1768,20 @@ async fn a_shell_starts_without_a_present_folder() -> io::Result<()> {
     like_bash(&codes).await
 }
 
+/// `x=$(< <(echo hi))` left `x` empty, with status 0. Only a file was copied.
+#[tokio::test]
+async fn a_command_substitution_copies_a_process_substitution() -> io::Result<()> {
+    like_bash(&[
+        "x=$(< <(echo hi)); echo \"[$x] $?\"; x=`< <(echo a; echo; exit 3)`; echo \"[$x] $?\"",
+        "x=$(0< <(sleep 0.05; echo late)); echo \"[$x]\"; x=$(< <(false)); echo \"[$x] $?\"",
+        "x=$(< <(yes | head -100000)); echo ${#x}; x=$(< <(cat < <(echo deep))); echo $x",
+        "f() { for i in 1 2; do printf '%s,' \"$(< <(echo $i $1; cat <&3))\"; done; }; f a 3<<< b",
+        "f() { echo \"$(< $1)$(< <(cat $1; echo in))\"; }; f <(echo out)",
+        "set -e; x=$(< <(echo a) < /dev/null); echo \"[$x]\"; x=$(3< <(sleep 0) echo a); echo $x",
+    ])
+    .await
+}
+
 /// `f() { cat $1 <(echo in); }; f <(echo out)` printed only `in`, without an error: both had the
 /// number 63. So it was with a script that got one from its caller.
 #[tokio::test]

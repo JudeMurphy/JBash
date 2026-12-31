@@ -1514,12 +1514,13 @@ fn try_unwrap_bare_input_redir_program(program: &ast::Program) -> Option<&ast::I
         return None;
     };
 
-    // ...that is a file input redirection to a filename, targeting stdin.
+    // ...that is a file input redirection to a filename or `<( )`, targeting stdin.
     match redir {
         ast::IoRedirect::File(
             fd,
             ast::IoFileRedirectKind::Read,
-            ast::IoFileRedirectTarget::Filename(..),
+            ast::IoFileRedirectTarget::Filename(..)
+            | ast::IoFileRedirectTarget::ProcessSubstitution(ast::ProcessSubstitutionKind::Read, _),
         ) if fd.is_none_or(|fd| fd == openfiles::OpenFiles::STDIN_FD) => Some(redir),
         _ => None,
     }
