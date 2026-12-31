@@ -207,6 +207,11 @@ pub struct RuntimeOptions {
 }
 
 impl RuntimeOptions {
+    /// JBash: returns whether the shell runs the last command of a pipeline itself.
+    pub(crate) const fn runs_last_stage(&self) -> bool {
+        self.run_last_pipeline_cmd_in_current_shell && !self.enable_job_control
+    }
+
     /// Creates a default set of runtime options based on the given creation options.
     ///
     /// # Arguments

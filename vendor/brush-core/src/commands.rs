@@ -566,7 +566,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         // Builtins may block (e.g., reading input), so keep them from holding up the
         // rest of the pipeline.
         let spawner = shell.task_spawner().clone();
-        let task = spawner.spawn_blocking(async move {
+        let apart = shell.options().runs_last_stage();
+        let stage = async move {
             // The stage runs in a shell of its own, as a subshell does, so an
             // error ends the stage alone: it's reported on the stage's
             // standard error and becomes the stage's status.
@@ -579,7 +580,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             shell.update_last_arg_variable(last_arg);
 
             Ok(result)
-        });
+        };
+        let task = spawner.spawn_stage(stage, apart);
 
         async move { ExecutionSpawnResult::StartedTask(task.await) }
     }
@@ -592,16 +594,20 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         let last_arg = Self::take_last_arg(&self.args);
         // JBash: `exec` runs the program as a child here, since the shell itself has to go on.
         // To the subshell it's the end all the same.
-        // So it is with background jobs that need this process.
+        // So it is with background jobs and earlier stages of a pipeline that need this process.
         let exec = self.command_name == "exec" && self.args.len() > 1;
         let has_options =
             exec && matches!(&self.args[1], CommandArg::String(arg) if arg.starts_with('-'));
-        let as_child =
-            exec && shell.owns_process() && !has_options && crate::background::needs_shell();
+        let as_child = exec
+            && shell.owns_process()
+            && !has_options
+            && (crate::background::needs_shell()
+                || shell.options().runs_last_stage() && sys::tasks::others_work());
         // Without a terminal, a shell that can't run the program ends, too. The name of this
         // option is misleading: it's on when the shell goes on.
         let goes_on = shell.options().interactive || shell.options().exit_on_exec_fail;
-        let replaces = exec && (as_child || shell.is_subshell() || !goes_on);
+        let ends = exec && (shell.is_subshell() || !goes_on);
+        let replaces = as_child || ends;
         // Only as a child it has said so itself.
         let own_message = (exec && !as_child && shell.owns_process())
             .then(|| (self.args[1].to_string(), self.params.stderr(&shell)));
@@ -637,7 +643,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
                 let _ = std::io::Write::write_all(&mut stderr, line.as_bytes());
                 ExecutionExitCode::CannotExecute.into()
             }
-            (Err(err), _) if replaces => return Err(err.into_fatal()),
+            // The program has not started.
+            (Err(err), _) if ends => return Err(err.into_fatal()),
             (result, _) => result?,
         };
         if replaces && !(has_options && u8::from(result.exit_code) == 2) {
@@ -697,7 +704,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     ) -> impl Future<Output = ExecutionSpawnResult> + use<SE> {
         let last_arg = Self::take_last_arg(&args);
         let spawner = shell.task_spawner().clone();
-        let task = spawner.spawn_blocking(async move {
+        let apart = shell.options().runs_last_stage();
+        let stage = async move {
             // The stage runs in a shell of its own, as a subshell does, so an
             // error ends the stage alone.
             let cmd_context = ExecutionContext::new(&mut shell, command_name, params.clone());
@@ -723,7 +731,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
                 }
             };
             Ok(shell.leave_subshell(result, &params).await)
-        });
+        };
+        let task = spawner.spawn_stage(stage, apart);
 
         async move { ExecutionSpawnResult::StartedTask(task.await) }
     }

@@ -85,10 +85,15 @@ pub(crate) fn wait_for_next() -> impl Drop + Send {
     Waiting
 }
 
+/// Returns whether another thread runs shell code.
+pub(crate) fn others_work() -> bool {
+    WORKING.load(Relaxed) != WAITING.load(Relaxed)
+}
+
 /// Returns whether this is the only thread that works.
 #[cfg(target_os = "macos")]
 pub(crate) fn alone() -> bool {
-    WORKING.load(Relaxed) == WAITING.load(Relaxed) && !APART.get() && IO.get().is_none()
+    !others_work() && !APART.get() && IO.get().is_none()
 }
 
 /// Keeps the thread that drives this one's runtime from doing anything until the guard is dropped,
@@ -184,21 +189,57 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
+    spawn_stage(future, false)
+}
+
+/// Starts running a stage of a pipeline as [`spawn_blocking`] does.
+///
+/// # Arguments
+///
+/// * `future` - The future to run.
+/// * `own_runtime` - Whether it can't rely on the caller's thread to drive the runtime.
+pub(crate) fn spawn_stage<F>(
+    future: F,
+    own_runtime: bool,
+) -> impl Future<Output = TaskHandle<F::Output>>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
     let apart = APART.get();
     let working = Working::new();
     let run = move || {
         let _working = working;
-        BLOCKING.set(true);
-        APART.set(apart);
         #[cfg(target_os = "macos")]
         let _stay = super::unix::folder::Stay::default();
-        tokio::runtime::Handle::current().block_on(future)
+        if own_runtime {
+            return run_apart(future);
+        }
+        BLOCKING.set(true);
+        APART.set(apart);
+        Ok(tokio::runtime::Handle::current().block_on(future))
     };
     #[cfg(target_os = "macos")]
     let run = super::unix::fork::share_stack(run);
     let handle = tokio::task::spawn_blocking(run);
-    let task = TaskHandle::from_future(handle.map(|r| r.map_err(join_error)));
+    let task = TaskHandle::from_future(handle.map(|r| Ok(r.map_err(join_error)??)));
     std::future::ready(task)
+}
+
+/// Room for deep functions, like the main thread's.
+const STACK: usize = 256 << 20;
+
+/// Runs a future on a runtime of its own, which this thread drives.
+fn run_apart<F: Future>(future: F) -> std::io::Result<F::Output> {
+    BLOCKING.set(false);
+    APART.set(true);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .thread_stack_size(STACK)
+        .build()?;
+    let output = runtime.block_on(future);
+    runtime.shutdown_background();
+    Ok(output)
 }
 
 /// Starts running a future on a thread with a runtime of its own. Neither it nor the caller
@@ -212,23 +253,11 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    /// Room for deep functions, like the main thread's.
-    const STACK: usize = 256 << 20;
-
     let working = Working::new();
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let run = move || {
         let _working = working;
-        APART.set(true);
-        let output = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .thread_stack_size(STACK)
-            .build()
-            .map(|runtime| {
-                let output = runtime.block_on(future);
-                runtime.shutdown_background();
-                output
-            });
+        let output = run_apart(future);
         #[cfg(target_os = "macos")]
         super::unix::folder::follow_process();
         let _ = sender.send(output);

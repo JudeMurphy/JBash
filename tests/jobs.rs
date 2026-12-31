@@ -41,6 +41,52 @@ async fn builtins_read_from_process_substitutions() -> io::Result<()> {
     Ok(())
 }
 
+/// With `lastpipe` the shell runs the last command itself. While that waited for input, nobody saw
+/// that a program before it had ended, and both waited for ever.
+#[tokio::test]
+async fn the_last_command_reads_while_others_run_programs() -> io::Result<()> {
+    const LOOP: &str = "while read -r x; do echo \"<$x>\"; done";
+    // macOS Bash doesn't know the option, but prints the same.
+    let codes = [
+        "{ /bin/echo a; echo b; } | @; echo $?",
+        "(/bin/echo a; /bin/echo b) | @; echo $?",
+        "f() { /bin/echo a; echo b; }; f | @; f | f | @",
+        "eval '/bin/echo a; echo b' | @; echo c | @",
+        "{ /bin/echo a; echo b; } | cat | @; { /bin/echo a; echo b; } | { cat; /bin/echo c; } | @",
+        "{ /bin/echo a; (exit 3); } | @; echo ${PIPESTATUS[*]}; set -o pipefail; { /bin/echo a; (exit 3); } | @; echo $?",
+        "x=$({ /bin/echo a; echo b; } | @); echo $x; { { /bin/echo a; echo b; } | @; } & wait",
+        "for i in 1 2 3; do { /bin/echo $i; :; } | @; done; { /bin/echo j; echo j; } & wait; (exit 4) & wait $!; echo $?",
+        "{ { /bin/echo a; echo b; } | @; /bin/echo c; } | @; { /bin/echo a; echo b; } | (@)",
+    ]
+    .map(|code| format!("shopt -s lastpipe 2>/dev/null; {}", code.replace('@', LOOP)));
+    like_bash(&codes.each_ref().map(String::as_str)).await?;
+
+    let tmp = TempDir::new()?;
+    for (code, wanted, status) in [
+        ("f | read x; echo $x", "a\n", 0),
+        ("f | { read x; read y; }; echo $x $y", "a b\n", 0),
+        ("f | mapfile -t x; echo ${#x[@]}", "2\n", 0),
+        ("f | while read x; do n=$((n + 1)); done; echo $n", "2\n", 0),
+        // The other command needs the shell's process.
+        ("f | exec cat; echo no", "a\nb\n", 0),
+        ("f | exec sh -c 'cat; exit 3'; echo no", "a\nb\n", 3),
+        ("shopt -s execfail; f | exec nosuch; echo $?", "127\n", 0),
+        ("f | exec nosuch; echo no", "", 127),
+        // These leave their own code.
+        ("e | exec cat; echo no", "a\nb\n", 0),
+        ("e | { cat; exit 0; }", "a\nb\n", 0),
+        ("g() { e | { cat; return 0; }; }; g", "a\nb\n", 0),
+    ] {
+        let setup = "shopt -s lastpipe; set -o pipefail; f() { /bin/echo a; echo b; }
+            e() { f; return 3; }";
+        let code = format!("{setup}\n{code}");
+        let ours = run(jbash(tmp.path()).args(["-c", &code]), "").await?;
+        let ours = (String::from_utf8_lossy(&ours.stdout), ours.status.code());
+        assert_eq!(ours, (wanted.into(), Some(status)), "{code}");
+    }
+    Ok(())
+}
+
 /// `export` asks for the user's shell in a thread of its own. When `cat` started at that moment,
 /// macOS killed it and its output was missing, in about one of 40 runs.
 #[tokio::test]

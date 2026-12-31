@@ -185,6 +185,26 @@ pub trait TaskSpawner: Clone + Default + Send + Sync + 'static {
     {
         self.spawn(future)
     }
+
+    /// JBash: starts running a stage of a pipeline.
+    ///
+    /// # Arguments
+    ///
+    /// * `future` - The future to run. It may block the thread it runs on.
+    /// * `apart` - Whether the caller itself is the last stage, as with `lastpipe`. Its `read`
+    ///   would block the thread that tells the other stages when their programs end.
+    fn spawn_stage<F>(
+        &self,
+        future: F,
+        apart: bool,
+    ) -> impl Future<Output = TaskHandle<F::Output>> + Send + use<Self, F>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + Sync + 'static,
+    {
+        let _ = apart;
+        self.spawn_blocking(future)
+    }
 }
 
 /// Default task spawner implementation: runs tasks on tokio's runtime, with
@@ -218,6 +238,18 @@ impl TaskSpawner for DefaultTaskSpawner {
         F::Output: Send + 'static,
     {
         sys::tasks::spawn_apart(future)
+    }
+
+    fn spawn_stage<F>(
+        &self,
+        future: F,
+        apart: bool,
+    ) -> impl Future<Output = TaskHandle<F::Output>> + Send + use<F>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + Sync + 'static,
+    {
+        sys::tasks::spawn_stage(future, apart)
     }
 }
 

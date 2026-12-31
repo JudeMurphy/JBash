@@ -483,10 +483,12 @@ fn spawn_compound_in_subshell<SE: extensions::ShellExtensions>(
 ) -> impl Future<Output = tasks::TaskHandle<Result<ExecutionResult, error::Error>>> + use<SE> {
     params.give_files(&mut shell);
     let spawner = shell.task_spawner().clone();
-    spawner.spawn_blocking(async move {
+    let apart = shell.options().runs_last_stage();
+    let stage = async move {
         let result = compound.execute(&mut shell, &params).await;
         Ok(shell.leave_subshell(result, &params).await)
-    })
+    };
+    spawner.spawn_stage(stage, apart)
 }
 
 /// JBash: returns the pipeline or the program that a background list is, if it is just that. This
@@ -1282,8 +1284,7 @@ async fn spawn_pipeline_processes(
 
         let run_in_current_shell = pipeline_len == 1
             || (current_pipeline_index == pipeline_len - 1
-                && shell.options().run_last_pipeline_cmd_in_current_shell
-                && !shell.options().enable_job_control
+                && shell.options().runs_last_stage()
                 && !background);
 
         // Set up parameters appropriate for this command.
@@ -1464,7 +1465,8 @@ async fn wait_for_pipeline_processes_and_update_status(
     }
 
     // Apply pipefail semantics if enabled
-    if shell.options().return_last_failure_from_pipeline {
+    // JBash: as in Bash, `exit` and `return` leave their own code.
+    if shell.options().return_last_failure_from_pipeline && !result.is_return_or_exit() {
         if let Some(failure_exit_code) = last_failure_exit_code {
             result.exit_code = failure_exit_code;
         }
