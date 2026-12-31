@@ -1,20 +1,28 @@
-// GitHub's phone view is 324 px wide: four short columns, one number per cell.
+// GitHub's phone view is 324 px wide: four short columns, and one number per cell for each shell.
 #[test]
 fn phone_tables_compare_every_rival() {
     let mut rows = 0;
     let mut ours = 0.0;
-    for line in include_str!("../bench/results.md")
-        .lines()
-        .filter(|s| s.starts_with("| "))
-    {
-        let cells: Vec<_> = line
+    let (mut before, mut shells) = ("", false);
+    for line in include_str!("../bench/results.md").lines() {
+        let first = !before.starts_with('|');
+        before = line;
+        if !line.starts_with("| ") {
+            continue;
+        }
+        let plain = line.replace("\\|", "/");
+        let cells: Vec<_> = plain
             .trim_matches('|')
             .split('|')
             .map(|s| s.trim().trim_matches('*'))
             .collect();
         assert!(cells.len() == 4 && !line.contains("]("), "{line}");
-        if cells[0] == "Shell" {
-            assert_eq!(cells[1..], ["Time (ms)", "Speed (per s)", "vs JBash"]);
+        if first {
+            shells = cells[0] == "Shell";
+            assert!(!shells || cells[1..] == ["Time (ms)", "Speed (per s)", "vs JBash"]);
+        }
+        // The others compare builds and numbers of shells.
+        if first || !shells {
             continue;
         }
         let number = |s: &str| s.replace(',', "").parse::<f64>().expect(line);
