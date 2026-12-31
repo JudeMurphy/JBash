@@ -2033,9 +2033,23 @@ async fn git_reads_skip_children() -> io::Result<()> {
     assert!(forked(home, code, false).await?);
     assert!(!forked(home, code, true).await?);
     // Git writes each commit on its own. A filter that ends before the last one ends Git too.
-    for filter in ["head -1", "cat | head -n 2", "grep -q change", "sed 1q"] {
+    for filter in [
+        "head -1",
+        "cat | head -n 2",
+        "grep -q change",
+        "grep -l change",
+        "sed 1q",
+    ] {
         let code = format!("git -C repo log --oneline -3 | {filter}");
         assert!(forked(home, &code, true).await?, "{code}");
+    }
+    let Some(rg) = ripgrep() else {
+        return Ok(());
+    };
+    for (flag, early) in [("-n", false), ("-m1", true), ("-l", true)] {
+        let log = "git -C repo log --oneline -3";
+        let code = format!("PATH=$PATH:{}; {log} | rg {flag} change", rg.display());
+        assert_eq!(forked(home, &code, true).await?, early, "{code}");
     }
     Ok(())
 }
@@ -2419,6 +2433,34 @@ async fn ripgrep_starts_when_its_answer_could_be_another() -> io::Result<()> {
     // One that is not from Homebrew can be any release.
     fs::copy(home.join("Cellar/ripgrep/15.2.0/bin/rg"), home.join("rg"))?;
     assert_eq!(search(jbash(home), home, "rg fn src").await?, "started\n");
+    Ok(())
+}
+
+/// A search that has enough leaves before the end of its input, which ends the command before it.
+/// With `rg -m1` and `rg -l` the shell said 0 for that one.
+#[tokio::test]
+async fn a_search_that_has_enough_ends_the_command_before_it() -> io::Result<()> {
+    let Some(rg) = ripgrep() else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::write(home.join("long"), "a\n".repeat(1 << 19))?;
+    for filter in [
+        "grep -q a",
+        "grep -l a",
+        "grep -m1 a",
+        "rg -m1 a",
+        "rg -n --max-count 2 a",
+        "rg -l a",
+        "rg a | rg -m1 a",
+    ] {
+        let code = format!(
+            "PATH={}:$PATH; set -o pipefail; cat long | {filter}; echo \"$? ${{PIPESTATUS[*]}}\"",
+            rg.display()
+        );
+        compare(home, &code, true).await?;
+    }
     Ok(())
 }
 

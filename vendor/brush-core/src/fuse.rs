@@ -1314,9 +1314,10 @@ fn ends_early(stage: &[&str], text: &[u8]) -> bool {
             let mut ends = memchr_iter(b'\n', text);
             ends.nth(limit - 1).is_some_and(|end| end + 1 < text.len())
         }),
-        "grep" => stage
-            .iter()
-            .any(|word| word.starts_with('-') && word.contains(['q', 'm', 's'])),
+        "grep" | "rg" => stage.iter().any(|word| {
+            let list = word.contains('l') && !word.starts_with("--");
+            word.starts_with('-') && (list || word.contains(['q', 'm', 's']))
+        }),
         "sed" => stage.iter().any(|word| word.contains('q')),
         _ => false,
     }
