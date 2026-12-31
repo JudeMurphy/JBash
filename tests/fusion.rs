@@ -2098,10 +2098,16 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
         "cd repo; git status --porcelain | head -1; echo \"$? ${PIPESTATUS[*]}\"",
         "cd repo; x=$(git status -s); echo \"$x\"; git diff --stat > ../out; cat ../out",
         "cd repo; GIT_OPTIONAL_LOCKS=0 git status --short",
-        "cd repo; git diff --stat",
+        "cd repo; git diff --stat; git diff | tail -n 3; git diff --quiet || echo changed",
+        "cd repo; git diff --exit-code HEAD~1 -- text > ../out; echo $?; cat ../out",
+        "cd repo; git diff --name-only HEAD~1 HEAD; git diff --cached --check; echo $?",
+        "cd repo; git status --short text; git status --porcelain -- text",
+        "cd repo; git grep -n line; echo $?; git --no-optional-locks grep -c other -- '*xt'",
+        "x=$(git -C repo grep -l line); echo \"$x\"; cd repo; git grep -n e | head -1",
     ];
     let left = [
         "cd repo; exec git diff --stat",
+        "cd repo; git grep -n line HEAD; git grep -w line; git grep '('; echo $?",
         "cd repo/below; git status --short",
         "cd repo; git status --short --branch; git diff --stat HEAD~1; git status --short x",
         "cd repo; GIT_DIR=/none git status --short; echo $?",
