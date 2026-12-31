@@ -129,6 +129,18 @@ async fn read_takes_its_time_from_tmout_and_no_folder() -> io::Result<()> {
     Ok(())
 }
 
+/// `TMOUT=1e-3` was a thousandth of a second, and `read -t inf` waited for ever.
+#[tokio::test]
+async fn a_time_has_no_exponent_and_no_name() -> io::Result<()> {
+    like_bash(&[
+        "for t in 1e-3 1E-3 1e0 inf infinity nan; do \
+            TMOUT=$t; read -r x < <(sleep 0.02; echo k); echo $t $? $x; done",
+        "for t in 1e-3 1E3 1e0 inf infinity nan; do read -t $t x <<< a; echo $t $? $x; done",
+        "for t in 0 1 +1; do TMOUT=$t; read x <<< a; echo $? $x; read -t 1 x <<< b; echo $? $x; done",
+    ])
+    .await
+}
+
 /// These always have more to read, and the time was looked at only while there was nothing.
 #[tokio::test]
 async fn read_stops_in_time_where_there_is_always_more() -> io::Result<()> {

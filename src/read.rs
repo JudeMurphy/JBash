@@ -54,8 +54,12 @@ impl Builtin<DefaultShellExtensions> for Read {
     type Error = Error;
 
     async fn execute(self, ctx: ExecutionContext<'_>) -> Result<ExecutionResult, Error> {
-        let args = self.0.iter().map(String::as_str);
-        let input = Options::parse(args).and_then(|o| Some((input(&ctx, o.fd)?, o)));
+        let options = Options::parse(self.0.iter().map(String::as_str));
+        if let Some(time) = options.as_ref().and_then(|o| o.wrong_time) {
+            writeln!(ctx.stderr(), "read: {time}: invalid timeout specification")?;
+            return Ok(ExecutionResult::general_error());
+        }
+        let input = options.and_then(|o| Some((input(&ctx, o.fd)?, o)));
         let Some((input, mut options)) = input else {
             let args = std::iter::once(ctx.command_name.clone()).chain(self.0);
             let args = args.map(CommandArg::String).collect();
@@ -125,7 +129,7 @@ fn fast(
     args: &[CommandArg],
 ) -> Option<Result<u8, Error>> {
     let mut options = Options::parse(words(args)?)?;
-    if !options.targets().all(|name| plain(ctx.shell, name)) {
+    if options.wrong_time.is_some() || !options.targets().all(|name| plain(ctx.shell, name)) {
         return None;
     }
     let input = input(ctx, options.fd)?;
@@ -336,6 +340,7 @@ struct Options<'a> {
     exact: bool,
     limit: Option<usize>,
     timeout: Option<Duration>,
+    wrong_time: Option<&'a str>,
     fd: i32,
     array: Option<&'a str>,
     names: Vec<&'a str>,
@@ -349,6 +354,7 @@ impl<'a> Options<'a> {
             exact: false,
             limit: None,
             timeout: None,
+            wrong_time: None,
             fd: 0,
             array: None,
             names: Vec::new(),
@@ -365,10 +371,12 @@ impl<'a> Options<'a> {
                 }
                 // Only a terminal shows the prompt.
                 'p' => {}
-                't' => {
-                    let seconds = value.parse().ok().filter(|s| *s >= 0.0)?;
-                    options.timeout = Duration::try_from_secs_f64(seconds).ok();
-                }
+                't' => match seconds(value) {
+                    Some(seconds) => {
+                        options.timeout = Duration::try_from_secs_f64(seconds).ok();
+                    }
+                    None => options.wrong_time = options.wrong_time.or(Some(value)),
+                },
                 'u' => options.fd = value.parse().ok().filter(|fd| *fd >= 0)?,
                 _ => return None,
             }
@@ -381,7 +389,7 @@ impl<'a> Options<'a> {
     /// `TMOUT` counts where no option says how long to wait. Files never wait.
     fn limit_time(&mut self, shell: &Shell, kind: SFlag) {
         if self.timeout.is_none() && kind != SFlag::S_IFREG {
-            let seconds = shell.env_str("TMOUT").and_then(|value| value.parse().ok());
+            let seconds = shell.env_str("TMOUT").and_then(|value| seconds(&value));
             self.timeout = seconds
                 .filter(|seconds| *seconds > 0.0)
                 .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
@@ -496,6 +504,14 @@ impl<'a> Options<'a> {
         line.characters += usize::from(line.missing == 0);
         line.characters == limit
     }
+}
+
+/// A time as Bash takes it: digits with at most one dot. Rust's numbers can also have an
+/// exponent, or be `inf`.
+fn seconds(value: &str) -> Option<f64> {
+    let plain = |b: u8| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-');
+    let seconds: f64 = value.parse().ok().filter(|_| value.bytes().all(plain))?;
+    (seconds >= 0.0).then_some(seconds)
 }
 
 #[derive(Default)]
