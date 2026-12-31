@@ -3034,6 +3034,18 @@ pub(crate) async fn setup_redirect(
         }
     }
 
+    // JBash: as in Bash, no file gets a number above the limit. A program couldn't have it.
+    #[cfg(unix)]
+    if let ast::IoRedirect::File(Some(number), ..)
+    | ast::IoRedirect::HereDocument(Some(number), _)
+    | ast::IoRedirect::HereString(Some(number), _) = redirect
+        && *number > OpenFiles::STDERR_FD
+        && params.open_files.try_fd(*number).is_some()
+        && !shell.limits().allow_number(*number)
+    {
+        return Err(error::ErrorKind::BadFileDescriptor(*number).into());
+    }
+
     Ok(())
 }
 

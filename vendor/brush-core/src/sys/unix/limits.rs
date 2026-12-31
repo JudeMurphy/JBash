@@ -93,6 +93,12 @@ impl Limits {
         }
     }
 
+    /// Returns whether a file can have this number.
+    pub(crate) fn allow_number(&self, number: c_int) -> bool {
+        self.get(libc::RLIMIT_NOFILE as c_int)
+            .is_ok_and(|limit| limit.rlim_cur > number.unsigned_abs().into())
+    }
+
     /// Changes a limit.
     pub fn set(&mut self, resource: c_int, limit: rlimit) -> io::Result<()> {
         if self.masks == 0 {

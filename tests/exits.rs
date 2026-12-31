@@ -2194,6 +2194,22 @@ async fn a_written_dash_moves_a_file() -> io::Result<()> {
     Ok(())
 }
 
+/// With the limit of 256 that macOS gives apps, `300>f` ended a program with a panic, and a builtin ran.
+#[tokio::test]
+async fn a_file_gets_no_number_above_the_limit() -> io::Result<()> {
+    like_bash(&[
+        "ulimit -Sn 64; /bin/echo a 70>f; echo $?; echo a 64>f; echo $?; { echo a; } 70>f; echo $?; exec 70>f; echo $?",
+        "ulimit -Sn 64; cat 70</dev/null; echo $?; cat 70<<<x; echo $?; cat 70<<x\ny\nx\necho $?; exec 70>&1; echo $?",
+        "ulimit -Sn 64; /bin/echo a 70>f & wait $!; echo $?; echo a | cat 70>f; echo $?; x=$(/bin/echo a 70>f); echo $? $x",
+        "ulimit -Sn 64; /bin/echo a 63>f; echo $?; exec 63>f; echo x >&63; cat f; /bin/echo a 70>&-; echo $?; exec 70>&-; echo $?",
+        "(ulimit -Sn 64; /bin/echo a 70>f; echo $?; echo a 70>f; echo $?); /bin/echo a 70>f; echo $?",
+        // Bash starts these two. Here they fail, but not with a panic.
+        "exec 70>f; ulimit -Sn 64; /bin/echo a > o; [ $? -lt 128 ]; echo $?; (exec /bin/echo a > o); [ $? -lt 128 ]; echo $?",
+        "/bin/echo a 2000000000>f; [ $? -lt 128 ]; echo $?",
+    ])
+    .await
+}
+
 /// `echo hi >&3` did not know a file from the caller of the shell, and `3>&-` left it open for
 /// programs, so that who read from it waited for them.
 #[tokio::test]

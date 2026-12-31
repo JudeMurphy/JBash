@@ -4,7 +4,12 @@ pub use std::os::unix::process::CommandExt;
 pub use std::os::unix::process::ExitStatusExt;
 
 use command_fds::{CommandFdExt, FdMapping};
-use std::{ffi::OsStr, io::Read as _, os::unix::ffi::OsStrExt as _, path::Path};
+use std::{
+    ffi::OsStr,
+    io::Read as _,
+    os::{fd::AsRawFd as _, unix::ffi::OsStrExt as _},
+    path::Path,
+};
 
 use crate::ShellFd;
 use crate::error;
@@ -129,6 +134,24 @@ impl CommandFdInjectionExt for std::process::Command {
         // JBash: an empty pre_exec hook would prevent posix_spawn on Darwin.
         if fd_mappings.is_empty() {
             return Ok(());
+        }
+
+        // JBash: a number that the system doesn't allow, such as after `ulimit -n`, would end the
+        // new process with a panic. So ask for it first.
+        if let Some(last) = fd_mappings.iter().max_by_key(|one| one.child_fd) {
+            let (file, number) = (last.parent_fd.as_raw_fd(), last.child_fd);
+            // SAFETY: the child makes only system calls and closes only its copy.
+            unsafe {
+                self.pre_exec(move || {
+                    let copy = libc::fcntl(file, libc::F_DUPFD_CLOEXEC, number);
+                    if copy >= 0 {
+                        libc::close(copy);
+                    } else if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL) {
+                        return Err(std::io::Error::from_raw_os_error(libc::EBADF));
+                    }
+                    Ok(())
+                });
+            }
         }
 
         self.fd_mappings(fd_mappings)
