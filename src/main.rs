@@ -1,3 +1,4 @@
+mod cd;
 mod cli;
 mod condition;
 mod core;
@@ -236,25 +237,10 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
         builtin.set_fast(|ctx, args| printf::echo(ctx, args).map(|r| r.map_err(Into::into)));
     }
     if let Some(builtin) = shell.builtins_mut().get_mut("cd") {
-        builtin.set_fast(|ctx, args| {
-            use brush_core::CommandArg::String as Word;
-            let [Word(name), Word(path)] = args else {
-                return None;
-            };
-            if name != "cd"
-                || path.is_empty()
-                || path.starts_with('-')
-                || ctx
-                    .shell
-                    .options()
-                    .do_not_resolve_symlinks_when_changing_dir
-                || ctx.shell.env().is_set("CDPATH")
-            {
-                return None;
-            }
-            // Use the shell's logical cd, including metadata, PWD and OLDPWD.
-            Some(ctx.shell.set_working_dir(path).map(|()| 0))
-        });
+        builtin.set_fast(cd::cd);
+    }
+    if let Some(builtin) = shell.builtins_mut().get_mut("pwd") {
+        builtin.set_fast(cd::pwd);
     }
     for name in [":", "true", "false"] {
         if let Some(builtin) = shell.builtins_mut().get_mut(name) {

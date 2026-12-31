@@ -2196,6 +2196,38 @@ async fn a_written_dash_moves_a_file() -> io::Result<()> {
     Ok(())
 }
 
+/// `CDPATH` did nothing, and `cd -P ..` and `pwd -P` failed in a folder that is gone or renamed.
+#[tokio::test]
+async fn cd_finds_folders_as_bash_does() -> io::Result<()> {
+    let start = "top=$PWD; HOME=$PWD; exec 2>/dev/null; mkdir -p a/s/deep a/b b/t; echo A >a/f; ln -s ../b/t a/l
+        say() { sed \"s#$top#@#\"; }
+        to() { cd \"$@\" >$top/o; echo \"$? $(say <$top/o) ${PWD#$top} ${OLDPWD#$top}\"; }\n";
+    let codes = [
+        // The folders of `CDPATH` in their order, then this one. Only a name without a dot is looked for.
+        "CDPATH=a; to s; to -; to b/nosuch; to ./s; to f; to s/deep; to ..; to ../..",
+        "CDPATH=nosuch::$top/a:$top/b; to t; to ..; to b; to a; to s; to nosuch",
+        "CDPATH=a/; to -P l; to -; CDPATH='~/a'; to s",
+        "CDPATH=a; (to s); x=$(cd s); echo ${x#$top}; cd s | say; to .; CDPATH=b to t",
+        // A name can be that of a variable.
+        "CDPATH=a; shopt -s cdable_vars; b=b; v=b/t; to b; to $top; to v; to nov",
+        "HOME=; to; unset HOME; to; OLDPWD=; to -; unset OLDPWD; to -",
+        "PWD=x; to a; unset PWD; to ..",
+        // Without links.
+        "to -P a/l; to ..; to -PL ../a/l; to -LP .; to -P ../../a/l/..; to -; to -- -",
+        "set -P; to a/l; to ..; to -L ../a/l; pwd | say; pwd -L | say; to $top; pushd a/l | say; to
+            pushd a >o; popd | say",
+        "cd a/l; set -P; to .; to -",
+        // From a folder that is gone or has another name now.
+        "cd a/s; rm -r ../s; to -P ..; cat f",
+        "cd a/s; rm -r ../s; set -P; to ..; cat f",
+        "cd a/s; rm -r ../s; cd -P .; echo $?; cd -Pe .; echo $?; pwd -P; echo $?; cd ..; cat f",
+        "cd a; mv ../a ../z; pwd -P | say; to -P s; cat ../f",
+        "cd a; mv ../a ../z; set -P; to ..; cat z/f",
+    ];
+    let codes = codes.map(|code| format!("{start}{code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}
+
 /// With the limit of 256 that macOS gives apps, `300>f` ended a program with a panic, and a builtin ran.
 #[tokio::test]
 async fn a_file_gets_no_number_above_the_limit() -> io::Result<()> {

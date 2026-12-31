@@ -46,13 +46,23 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// * `target_dir` - The path to set as the working directory.
     pub fn set_working_dir(&mut self, target_dir: impl AsRef<Path>) -> Result<(), error::Error> {
-        let target = target_dir.as_ref();
+        let physical = self.options.do_not_resolve_symlinks_when_changing_dir;
+        self.change_dir(target_dir.as_ref(), physical).map(|_| ())
+    }
+
+    /// JBash: goes to another folder as `cd` does. Returns whether its path is known.
+    ///
+    /// # Arguments
+    ///
+    /// * `target` - The path of the folder.
+    /// * `physical` - Whether its path is to have no links.
+    pub fn change_dir(&mut self, target: &Path, physical: bool) -> Result<bool, error::Error> {
         let written = if target.as_os_str().is_empty() {
             PathBuf::new()
         } else {
             self.working_dir.join(target)
         };
-        let (entered, cleaned_path) = match self.enter(target, &written) {
+        let (entered, cleaned_path) = match self.enter(target, &written, physical) {
             Ok(entered) => entered,
             Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {
                 return Err(error::ErrorKind::NotADirectory(written).into());
@@ -63,8 +73,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         debug_assert_ne!(entered.is_at(&cleaned_path), Some(false));
 
         let pwd = cleaned_path.to_string_lossy().to_string();
-        let lost = self.working_dir() == Path::new(super::LOST);
-        let known = lost.then(|| self.env_str("PWD").unwrap_or_default().into_owned());
+        let oldpwd = self.env_str("PWD").unwrap_or_default().into_owned();
 
         // JBash: a variable that can't be set takes nobody back.
         let told = self.env.update_or_add(
@@ -75,27 +84,30 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             EnvironmentScope::Global,
         );
         self.program_location_cache.enter(&cleaned_path);
-        let oldpwd = std::mem::replace(self.working_dir_mut(), cleaned_path);
+        *self.working_dir_mut() = cleaned_path;
         #[cfg(target_os = "macos")]
         {
             self.folder = entered;
         }
-        let oldpwd = known.map_or(oldpwd, PathBuf::from);
 
         self.env.update_or_add(
             "OLDPWD",
-            variables::ShellValueLiteral::Scalar(
-                oldpwd
-                    .into_os_string()
-                    .into_string()
-                    .unwrap_or_else(|s| s.to_string_lossy().into_owned()),
-            ),
+            variables::ShellValueLiteral::Scalar(oldpwd),
             |_| Ok(()),
             EnvironmentLookup::Anywhere,
             EnvironmentScope::Global,
         )?;
 
-        told
+        told.map(|()| !self.is_lost())
+    }
+
+    /// JBash: returns the path of the working directory without links.
+    pub fn physical_dir(&self) -> std::io::Result<PathBuf> {
+        #[cfg(target_os = "macos")]
+        if self.is_here() {
+            return present_path();
+        }
+        self.working_dir.canonicalize()
     }
 
     /// JBash: goes to a folder and returns it with its path, which leads nowhere else.
@@ -104,14 +116,30 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     ///
     /// * `target` - The path that `cd` got.
     /// * `written` - The same path from the root.
+    /// * `physical` - Whether its path is to have no links.
     #[cfg(target_os = "macos")]
-    fn enter(&self, target: &Path, written: &Path) -> std::io::Result<(Folder, PathBuf)> {
+    fn enter(
+        &self,
+        target: &Path,
+        written: &Path,
+        physical: bool,
+    ) -> std::io::Result<(Folder, PathBuf)> {
         let go = |path: &Path| {
             if path.is_relative() && !self.is_here() {
                 return Err(std::io::ErrorKind::NotFound.into());
             }
             self.folder.enter(path, self.owns_process())
         };
+        let named = |entered: Folder| {
+            let path = present_path().unwrap_or_else(|_| {
+                entered.lose();
+                written.to_owned()
+            });
+            (entered, path)
+        };
+        if physical {
+            return go(if self.is_here() { target } else { written }).map(named);
+        }
         // As in Bash a `..` takes away the name before it, also that of a link.
         let short = shorten(written);
         let entered = go(short.as_deref().unwrap_or(written));
@@ -126,19 +154,23 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             let from_here = || target.is_relative() && self.loses_folder();
             let entered = go(written).or_else(|e| if from_here() { go(target) } else { Err(e) });
             entered.map_err(|_| err)
-        })?;
-        let path = present_path().unwrap_or_else(|_| {
-            entered.lose();
-            written.to_owned()
         });
-        Ok((entered, path))
+        entered.map(named)
     }
 
     /// JBash: as `chdir`, looking up the dot needs the right to search the folder.
     #[cfg(not(target_os = "macos"))]
-    fn enter(&self, _target: &Path, written: &Path) -> std::io::Result<((), PathBuf)> {
+    fn enter(
+        &self,
+        _target: &Path,
+        written: &Path,
+        physical: bool,
+    ) -> std::io::Result<((), PathBuf)> {
         let dot = if written.as_os_str().is_empty() { "" } else { "." };
         std::fs::metadata(written.join(dot))?;
+        if physical {
+            return written.canonicalize().map(|path| ((), path));
+        }
         Ok(((), written.normalize()))
     }
 
