@@ -1320,26 +1320,6 @@ pub(crate) async fn invoke_shell_function(
         .is_some()
         .then(|| Box::new(context.params.clone()));
 
-    // Apply any redirects specified at function definition-time.
-    if let Some(redirects) = redirects {
-        for redirect in &redirects.0 {
-            let (shell, params) = (&mut *context.shell, &mut context.params);
-            let Err(err) = interp::setup_redirect(shell, params, redirect).await else {
-                continue;
-            };
-            // As in Bash the call fails, and the script goes on.
-            if let Some(ended) = err.from_handler() {
-                return Ok(ended.into());
-            }
-            if err.is_fatal() || err.is_unset() || err.is_arithmetic() || err.is_bad_substitution()
-            {
-                return Err(err);
-            }
-            let _ = shell.display_error(&mut params.stderr(shell), &err);
-            return Ok(ExecutionResult::general_error().into());
-        }
-    }
-
     let positional_args = args.iter().map(ToString::to_string);
 
     // Enter the function; it's left however its body ends, even if it's cancelled.
@@ -1348,13 +1328,44 @@ pub(crate) async fn invoke_shell_function(
             .shell
             .enter_function(context.command_name.as_str(), &function, positional_args)?;
 
+    // Apply any redirects specified at function definition-time.
+    // JBash: inside, as their files can be named by the arguments of the function.
+    let mut failed = None;
+    for redirect in redirects.iter().flat_map(|redirects| &redirects.0) {
+        let params = &mut context.params;
+        let Err(err) = interp::setup_redirect(&mut shell, params, redirect).await else {
+            continue;
+        };
+        // As in Bash the call fails, and the script goes on.
+        failed = err.from_handler();
+        if failed.is_none() {
+            if err.is_fatal() || err.is_unset() || err.is_arithmetic() || err.is_bad_substitution()
+            {
+                return Err(err);
+            }
+            let _ = shell.display_error(&mut params.stderr(&shell), &err);
+            failed = Some(ExecutionResult::general_error());
+        }
+        break;
+    }
+
     // A function executes within the current shell process and shares its caller's open files,
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
     let mut replaced = context.params.give_files(&mut shell);
     shell.lend_files(&replaced);
-    let mut result = body.execute(&mut shell, &context.params).await;
+    let mut result = match failed {
+        Some(result) => Ok(result),
+        None => body.execute(&mut shell, &context.params).await,
+    };
+    // JBash: `set -e` ends `f() ( ... )` in here, where a handler of the caller doesn't see it.
+    if matches!(body, ast::CompoundCommand::Subshell(_))
+        && !context.params.suppress_errexit
+        && let Ok(ended) = &mut result
+    {
+        shell.apply_errexit_if_enabled(ended);
+    }
     if shell.traps().handles(traps::TrapSignal::Return) {
         // The handler sees the status of a body without braces, too.
         if let Ok(ended) = &result

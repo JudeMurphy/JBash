@@ -701,6 +701,24 @@ async fn a_function_without_its_files_fails_alone() -> io::Result<()> {
     .await
 }
 
+/// `f() { ...; } > "$1"` wrote into the file that the first argument of its caller names.
+#[tokio::test]
+async fn a_function_names_its_files_by_its_own_arguments() -> io::Result<()> {
+    like_bash(&[
+        "set -- outer; f() { echo hi $1; } >\"$1\"; f inner; echo *; cat inner",
+        "f() { read a; read b <&3; echo $a $b; } <\"$1\" 3<\"$2\"; echo 1 >a; echo 2 >b; f a b",
+        "f() { cat; } < <(echo \"$1 $#\"); f a b; f() { cat; } <<<\"$1\"; f a; f() { cat; } <<E\n$1 $#\nE\nf x y",
+        "f() { cat; } <\"$1\"; echo a >in; f in | cat; f in & wait; (f in); x=$(f in); echo $x",
+        "f() { [ $1 = 0 ] || f $(($1-1)); echo $1; } >>\"o$1\"; f 2; cat o2 - o1 - o0 </dev/null",
+        "f() { echo a; } >\"${FUNCNAME[0]} $(echo ${#FUNCNAME[@]} $#)\"; f 1 2 3; ls",
+        "f() { shift; echo $1; } >\"$2\" 2>\"$1\"; f a b; ls; cat b; f() { echo a; } >$1; f 'x y'; echo $?; ls",
+        // It has begun when one of them doesn't open.
+        "set -T; trap 'echo \"R $? $FUNCNAME $1\"' RETURN; f() { :; } >no/such; f a; echo $?",
+        "set -e; trap 'echo E' ERR; f() (:) >no/such; f; echo no",
+    ])
+    .await
+}
+
 /// `exec > log` in a redirected group, function, subshell or job wrote elsewhere.
 #[tokio::test]
 async fn exec_changes_the_files_of_what_it_is_in() -> io::Result<()> {
@@ -1487,6 +1505,9 @@ async fn only_the_command_that_failed_counts() -> io::Result<()> {
         "trap 'echo ERR $?' ERR; f() { for i in 1; do false && :; done; }; f; echo yes $?",
         "set -e; f() { for i in 1; do false && :; done; echo in; }; f; echo yes $?",
         "trap 'echo ERR $?' ERR; f() { for i in 1; do false && :; done; echo in; }; f; echo yes $?",
+        "set -e; trap 'echo ERR $?' ERR; f() (false); f; echo yes $?",
+        "trap 'echo ERR $?' ERR; f() (false); f; echo yes $?",
+        "set -e; f() (false); f || echo or; ! f; if f; then :; else echo else; fi; f; echo yes $?",
         "set -e; for i in 1; do false; done; echo yes $?",
         "trap 'echo ERR $?' ERR; for i in 1; do false; done; echo yes $?",
         "set -e; { false; }; echo yes $?",
