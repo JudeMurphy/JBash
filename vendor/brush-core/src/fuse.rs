@@ -1305,9 +1305,10 @@ fn git(
     });
     let read = || jutils_reads::git(shell.working_dir(), &program, variables, args, output);
     let answer = crate::sys::unix::folder::return_after(read);
-    // A search was not tried here.
+    // A search was not tried here, in the files or in the history.
+    let search = |arg: &&str| matches!(*arg, "grep" | "log");
     if answer.is_none()
-        && !args.contains(&"grep")
+        && !args.iter().any(search)
         && let Ok(mut left) = FOR_GIT.lock()
     {
         *left = args.iter().map(|&word| word.to_owned()).collect();
@@ -1319,11 +1320,13 @@ fn git(
 /// that out again.
 static FOR_GIT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Whether Git writes what it finds about one file after the other. Its code then shows whether its
-/// reader left before the last one.
+/// Whether Git writes what it finds about one file or commit after the other. Its code then shows
+/// whether its reader left before the last one.
 fn by_file(args: &[&str]) -> bool {
     let whole = ["--stat", "--name-only", "--name-status", "--check"];
+    let search = |arg: &&str| arg.starts_with("-S") || arg.starts_with("-G");
     args.contains(&"grep")
+        || args.contains(&"log") && args.iter().any(search)
         || args.contains(&"diff") && !args.iter().any(|arg| whole.contains(arg))
 }
 

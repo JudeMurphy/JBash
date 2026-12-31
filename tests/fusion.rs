@@ -2334,9 +2334,14 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
         "cd repo; git grep -n line; echo $?; git --no-optional-locks grep -c other -- '*xt'",
         "x=$(git -C repo grep -l line); echo \"$x\"; cd repo; git grep -n line",
         "cd repo; git grep -n e | head -1",
+        // In such a format Git starts only for an uncertain commit.
+        "cd repo; git log --oneline -Snowhere; echo $?; x=$(git log --format=%s -Gnowhere); echo \"$? $x\"",
+        "cd repo; git log --oneline -Snowhere | head -1; git log --format=%h -Gnowhere | cat",
     ];
     let left = [
         "cd repo; exec git diff --stat",
+        "cd repo; git log --oneline -Sline; git log --format=%s -Sline | head -1",
+        "cd repo; git log -Snowhere; echo $?; git log -Sline; git log --stat -Gline | cat",
         "cd repo; git grep -n line HEAD; git grep -w line; git grep '('; echo $?",
         "cd repo/below; git status --short",
         "cd repo; git status --short --branch; git diff --stat HEAD~1; git status --short x",
@@ -2347,6 +2352,7 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
     // The shell has tried it already, so the JUtils next to it is not asked again.
     let mut once = vec![
         "cd repo; git status --short nothere below; echo $?; git diff -- ':(top)text' | cat".into(),
+        "cd repo; git log --format=%s -S'line 2' | head -n 1; echo \"${PIPESTATUS[*]}\"".into(),
     ];
     // That one writes everything at once, and only the code of Git shows that its reader left.
     let readers = [
@@ -2439,6 +2445,8 @@ async fn a_search_of_git_ends_when_head_has_its_lines() -> io::Result<()> {
         fs::write(home.join(format!("repo/a{i}")), format!("foo {i}:x\nfoo\n"))?;
     }
     fs::write(home.join("repo/shut"), "foo\n")?;
+    // More than a pipe holds, so the code of Git does not depend on who is faster.
+    fs::write(home.join("repo/long"), "1\n".repeat(200_000))?;
     let mut cmd = shell(Path::new("/usr/bin/git"), home);
     let out = run(cmd.args(["-C", "repo", "add", "."]), "").await?;
     assert!(out.status.success(), "{out:?}");
@@ -2485,7 +2493,7 @@ async fn a_search_of_git_ends_when_head_has_its_lines() -> io::Result<()> {
         "git grep \"$(git grep -h foo | tail -4 | head -1)\" | head -3",
         "git grep -l foo | head -2 >/dev/null; git grep -l foo",
         "x=$(git grep -l foo | head -n 2); echo \"$x\"",
-        "git grep foo | head -3; echo \"${PIPESTATUS[*]}\"",
+        "git grep 1 long | head -3; echo \"${PIPESTATUS[*]}\"",
     ] {
         let mut cmd = shell(&program, home);
         let actual = run(cmd.args(["-c", &format!("cd repo; {code}")]), "").await?;
