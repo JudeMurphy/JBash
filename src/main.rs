@@ -104,6 +104,7 @@ fn run(args: cli::Args) -> Result<u8> {
             _ => (),
         }
     }
+    brush_core::traps::unblock_sigchld();
     brush_core::background::with_shell_stack(move || interpret(args, setup))?
 }
 

@@ -7,12 +7,13 @@ mod support;
 
 use like::like_bash;
 use nix::{
-    sys::signal::{Signal, kill},
+    sys::signal::{SigSet, Signal, kill},
     unistd::Pid,
 };
 use std::{
     fs, io,
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
+    path::Path,
     time::Duration,
 };
 use support::{TempDir, finish, jbash, shell};
@@ -709,6 +710,42 @@ async fn an_ignored_signal_stays_ignored() -> io::Result<()> {
         caller.args(["-c", ignore]).arg(&exe).arg(code);
         let out = finish(caller.spawn()?, 5).await?;
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{code}");
+    }
+    Ok(())
+}
+
+/// The shell waited without an end for its first program when its caller blocked SIGCHLD.
+#[tokio::test]
+async fn a_caller_can_block_sigchld() -> io::Result<()> {
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let mut blocked = SigSet::empty();
+    blocked.add(Signal::SIGCHLD);
+    blocked.add(Signal::SIGUSR1);
+    let mask = "/usr/bin/perl -MPOSIX -e '$s = POSIX::SigSet->new; \
+        sigprocmask(SIG_BLOCK, POSIX::SigSet->new, $s); print $s->ismember($_) for SIGCHLD, SIGUSR1'";
+    let checks = [
+        ("/usr/bin/true; echo k", "k\n"),
+        (
+            "x=$(/bin/echo a); echo $x; /bin/echo b | /bin/cat",
+            "a\nb\n",
+        ),
+        (
+            "/bin/echo a & wait $!; echo $?; (/bin/echo b; :) & wait; echo c",
+            "a\n0\nb\nc\n",
+        ),
+        // Its programs get the rest of what the caller blocks.
+        (&format!("{mask}; :"), "01"),
+        (&format!("({mask}; :) & wait; {mask}; :"), "0101"),
+    ];
+    for bash in [Path::new("/bin/bash"), &exe] {
+        for (code, expected) in checks {
+            let dir = TempDir::new()?;
+            let mut cmd = shell(bash, dir.path());
+            // SAFETY: pthread_sigmask only changes the child's signal mask.
+            unsafe { cmd.pre_exec(move || blocked.thread_block().map_err(io::Error::from)) };
+            let out = finish(cmd.args(["-c", code]).spawn()?, 5).await?;
+            assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{code}");
+        }
     }
     Ok(())
 }

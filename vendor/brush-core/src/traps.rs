@@ -229,6 +229,13 @@ pub fn handle_ignored_signals() {
     let _ = sys::unix::pending::IGNORED.set(0);
 }
 
+/// JBash: lets SIGCHLD through, also where the caller of the shell blocks it, as Bash does. Without
+/// it the shell would wait for its programs for ever. Call this before there are other threads.
+pub fn unblock_sigchld() {
+    #[cfg(unix)]
+    let _ = nix::sys::signal::SigSet::from(nix::sys::signal::Signal::SIGCHLD).thread_unblock();
+}
+
 /// JBash: waits for a signal that ends the shell although it has an `EXIT` handler to run, and
 /// returns its number. Let [`crate::Shell::end_by_signal`] follow.
 pub async fn ended_by_signal() -> i32 {
