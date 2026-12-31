@@ -2287,6 +2287,10 @@ async fn searches_run_without_the_program_of_ripgrep() -> io::Result<()> {
     };
     if let Some(bin) = ripgrep() {
         for (code, answer) in cases {
+            // Here the real one can read the file before `sort` empties it.
+            if code.contains("| sort > src/new") {
+                continue;
+            }
             let real = search(shell(Path::new("/bin/bash"), home), bin, code).await?;
             assert_eq!(sorted(&real), sorted(answer), "{code}");
         }
