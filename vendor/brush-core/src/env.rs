@@ -157,6 +157,12 @@ impl ShellEnvironment {
         self.iter_using_policy(EnvironmentLookup::Anywhere)
     }
 
+    /// JBash: whether any variable stands for another one. This does not look up the login shell.
+    pub(crate) fn has_namerefs(&self) -> bool {
+        let mut maps = self.scopes.iter().map(|(_, map)| &map.variables);
+        maps.any(|map| map.values().any(ShellVariable::is_treated_as_nameref))
+    }
+
     /// Returns an iterator over all the variables defined in the environment,
     /// using the given lookup policy.
     ///

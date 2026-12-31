@@ -117,6 +117,9 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// The status of each of the commands in the last pipeline.
     last_pipeline_statuses: Vec<u8>,
 
+    /// JBash: nothing in the script asks for the statuses before the last one.
+    unread_statuses: bool,
+
     /// Clone depth from the original ancestor shell.
     depth: usize,
 
@@ -202,6 +205,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             last_exit_status: self.last_exit_status,
             last_exit_status_change_count: self.last_exit_status_change_count,
             last_pipeline_statuses: self.last_pipeline_statuses.clone(),
+            unread_statuses: self.unread_statuses,
             name: self.name.clone(),
             args: self.args.clone(),
             version: self.version.clone(),

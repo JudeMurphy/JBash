@@ -20,6 +20,7 @@ use std::{
         },
     },
     path::Path,
+    sync::Mutex,
 };
 
 // An early head can change upstream PIPESTATUS through SIGPIPE. A Darwin pipe takes this
@@ -617,6 +618,8 @@ fn read_all<'a>(
             {
                 return None;
             }
+            let mut filters = stages[1..].iter().take_while(|stage| head(stage).is_none());
+            let at_once = shell.statuses_unread() && filters.all(|stage| hands_on(stage));
             let source = first.strip_prefix(&["jutils"]).unwrap_or(first);
             let (status, bytes, paired) = if let ["git", args @ ..] = first {
                 if input.is_some() {
@@ -636,13 +639,15 @@ fn read_all<'a>(
                     (file.st_mode & libc::S_IFMT == libc::S_IFREG)
                         .then_some((file.st_dev as u64, file.st_ino))
                 });
-                let run = search(shell, params, args, output)?;
+                let run = |enough: Option<&Enough<'_>>| search(shell, params, args, output, enough);
                 let c = |index: usize| shell_c || scoped[index];
                 // A long search must not turn out useless because a filter is not known here.
-                pass(stages, 1, true, c, b"\n".to_vec(), &mut [0; 8])?;
-                let mut found = run(enough(stages))?;
+                pass(stages, 1, true, at_once, c, b"\n".to_vec(), &mut [0; 8])?;
+                let enough = enough(stages, at_once, c);
+                let mut found = run(enough.as_deref())?;
                 if found.early {
-                    let (text, gone) = pass(stages, 1, true, c, found.bytes, &mut statuses)?;
+                    let (text, gone) =
+                        pass(stages, 1, true, at_once, c, found.bytes, &mut statuses)?;
                     if gone {
                         return Some(Results {
                             bytes: text,
@@ -723,7 +728,7 @@ fn read_all<'a>(
             } else {
                 let c = |index: usize| shell_c || scoped[index];
                 let from = if paired { 2 } else { 1 };
-                pass(stages, from, threads, c, bytes, &mut statuses)?.0
+                pass(stages, from, threads, at_once, c, bytes, &mut statuses)?.0
             }
         }
     };
@@ -742,7 +747,8 @@ fn search(
     params: &ExecutionParameters,
     args: &[&str],
     output: Option<(u64, u64)>,
-) -> Option<impl Fn(Option<(usize, usize)>) -> Option<jutils_reads::Search>> {
+    enough: Option<&Enough<'_>>,
+) -> Option<jutils_reads::Search> {
     // Git's list of ignored files is looked for where this process has its home.
     let same = |key: &&str| shell.env_str(key).as_deref() == std::env::var(key).ok().as_deref();
     if !["HOME", "XDG_CONFIG_HOME"].iter().all(same) {
@@ -750,19 +756,74 @@ fn search(
     }
     let stdin = params.try_stdin(shell)?;
     let ignored = jutils_reads::rg_ignores(stdin.try_borrow_as_fd().ok()?.as_raw_fd());
-    Some(move |enough| jutils_reads::rg(shell.working_dir(), args, output, ignored, enough))
+    jutils_reads::rg(shell.working_dir(), args, output, ignored, enough)
 }
 
-/// How many lines and bytes of the first command are likely to show that `head` leaves early.
-fn enough(stages: &[Vec<&str>]) -> Option<(usize, usize)> {
+/// Gets each piece of what the first command finds and tells when nobody reads any more.
+type Enough<'a> = dyn Fn(&[u8]) -> bool + Sync + 'a;
+
+/// What a search has given to its reader so far.
+#[derive(Default)]
+struct Given {
+    /// What the filters have not seen yet, and how many lines it has to have for them.
+    text: Vec<u8>,
+    due: usize,
+    rows: usize,
+    bytes: usize,
+    /// Lines that come to `head`.
+    left: usize,
+}
+
+/// Counts what comes to `head`. With `at_once` its last line ends the search. Without it there
+/// has to be so much more that the commands before it are likely to end early too.
+fn enough<'a>(
+    stages: &'a [Vec<&'a str>],
+    at_once: bool,
+    c: impl Fn(usize) -> bool + Sync + 'a,
+) -> Option<Box<Enough<'a>>> {
     let at = stages.iter().position(|stage| head(stage).is_some())?;
+    let wanted = head(&stages[at]).filter(|_| !stages[1..at].iter().any(|stage| waits(stage)))?;
     let bytes = match at {
         1 => 0,
         2 => 2 * BLOCK,
         _ => 2 * SHORT,
     };
-    let lines = head(&stages[at]).filter(|_| !stages[1..at].iter().any(|stage| waits(stage)));
-    Some((lines?, bytes))
+    let count = |text: &[u8]| memchr_iter(b'\n', text).count();
+    let given = Mutex::new(Given::default());
+    Some(Box::new(move |piece: &[u8]| {
+        let given = &mut *given.lock().unwrap();
+        given.rows += count(piece);
+        given.bytes += piece.len();
+        if !at_once {
+            return given.rows >= wanted && given.bytes >= bytes;
+        }
+        given.text.extend_from_slice(piece);
+        if given.rows < given.due.max(wanted) {
+            return false;
+        }
+        let mut text = std::mem::take(&mut given.text);
+        for (index, stage) in stages[..at].iter().enumerate().skip(1) {
+            if stage.as_slice() != ["cat"] {
+                let kept = jutils_reads::filter(stage, &text, c(index));
+                text = kept.map(|(_, text)| text).unwrap_or_default();
+            }
+        }
+        given.left += count(&text);
+        // If the filters go on to leave as little, the next look is the last one.
+        let missing = wanted.saturating_sub(given.left);
+        given.due = given.rows + (missing * given.rows / given.left.max(1)).clamp(1, given.rows);
+        missing == 0
+    }))
+}
+
+/// Whether this filter passes each line on before it knows the next one, and nothing in between.
+fn hands_on(stage: &[&str]) -> bool {
+    match stage {
+        ["cat" | "rev"] | ["cut" | "tr", ..] => true,
+        ["grep" | "rg", args @ ..] => (args.iter().filter_map(|arg| arg.strip_prefix('-')))
+            .all(|letters| letters.bytes().all(|letter| b"EFeinvwx".contains(&letter))),
+        _ => false,
+    }
 }
 
 /// Whether this filter reads everything before it writes.
@@ -773,10 +834,12 @@ fn waits(stage: &[&str]) -> bool {
 
 /// What the filters after the first command make of its text. `folders` says that it comes from
 /// ripgrep with several threads. Then it also tells whether `head` ends all commands before it.
+/// With `at_once` it is enough that `head` has its lines, and nobody asks for the codes.
 fn pass(
     stages: &[Vec<&str>],
     from: usize,
     mut folders: bool,
+    at_once: bool,
     c: impl Fn(usize) -> bool,
     mut bytes: Vec<u8>,
     statuses: &mut [u8; 8],
@@ -793,10 +856,14 @@ fn pass(
         live &= matches!(stage[0], "cat" | "head");
         sizes[index - 1] = bytes.len();
         if let Some(limit) = head(stage) {
-            let end = memchr_iter(b'\n', &bytes).nth(limit - 1);
-            let end = end.map_or(bytes.len(), |end| end + 1);
+            let last = memchr_iter(b'\n', &bytes).nth(limit - 1);
+            let end = last.map_or(bytes.len(), |end| end + 1);
             if folders {
-                gone = left(&stages[1..index], &sizes, end, &mut statuses[1..])?;
+                gone = if at_once {
+                    last.is_some()
+                } else {
+                    left(&stages[1..index], &sizes, end, &mut statuses[1..])?
+                };
                 folders = false;
             } else if bytes.len() >= SHORT {
                 return None;

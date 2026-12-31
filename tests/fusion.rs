@@ -2,6 +2,7 @@
 #[path = "../vendor/brush-core/src/harmless.rs"]
 mod harmless;
 mod support;
+use futures::{StreamExt, TryStreamExt, stream};
 use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
 use std::{
     fs, io,
@@ -2313,7 +2314,7 @@ async fn ripgrep_starts_when_its_answer_could_be_another() -> io::Result<()> {
         "rg --files src > new; cat new; rm new",
         "rg fn src > src/b/c.txt > out; cat out; rm out",
         "rg fn src | awk 1",
-        "rg fn src | cat | head -1",
+        "rg fn src | cat | head -1; : $PIPESTATUS",
         // Here it depends on the time whether ripgrep has written everything.
         "yes fn | head -n 22000 > long; rg fn long | head -n 1",
     ] {
@@ -2415,6 +2416,133 @@ async fn searches_end_with_the_codes_that_head_leaves() -> io::Result<()> {
         let own = search(jbash(home), &home.join("bin"), &code).await?;
         assert_eq!(own, format!("{codes}\n{printed:8}\n"), "{count} {filters}");
     }
+    Ok(())
+}
+
+/// The search went on until the filters had written so much that their codes were certain, also
+/// for scripts that never ask for them. What asks is listed in `unread.rs`.
+#[tokio::test]
+async fn searches_end_with_the_last_line_for_head_if_nobody_asks_for_codes() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    stand_in(home, "15.2.0")?;
+    let last = home.join("t/last");
+    fs::create_dir_all(&last)?;
+    // Enough for each thread of the search, which takes files before folders. When it comes to a
+    // folder that it cannot read, the stand-in for the program has to answer.
+    for name in 0..600 {
+        fs::write(home.join(format!("t/{name}")), "one\ntwo\n")?;
+    }
+    fs::set_permissions(&last, fs::Permissions::from_mode(0))?;
+    // Startup file, script and whether the search ends early.
+    let mut rows: Vec<(&str, String, bool)> = Vec::new();
+    for (filters, early) in [
+        ("head -5", true),
+        ("cat | head -5", true),
+        ("cut -c1-99 | head -5", true),
+        ("grep -v two | cut -c1-99 | head -n 5", true),
+        ("rg -v two | cat | cut -d: -f1 | head -5", true),
+        // Only the whole search shows these.
+        ("grep -v one | grep -v two | head -5", false),
+        ("sort | head -5", false),
+        ("cut -c1-99 | head -2000", false),
+        // Another filter could count its lines, and here only the size tells.
+        ("sed -n 1,9p | head -5", false),
+        ("uniq -c | head -5", false),
+    ] {
+        rows.push(("", format!("rg . t | {filters}"), early));
+    }
+    let search = "rg . t | cut -c1-99 | head -5";
+    for code in [
+        format!("cd . && LC_ALL=C {search}; echo ---; pwd"),
+        format!("x=1; export y=$x; for f in a \"$x\" *.rs; do {search}; done"),
+        format!("if {search}; then echo $?; elif true; then ({search}); else {{ :; }} fi 2>&1"),
+        format!("{search}; cat <<< $x; cat << E\n$x\nE"),
+        // Without filters the code of ripgrep is certain at once.
+        "rg . t | head -5; echo ${PIPESTATUS[0]}".into(),
+    ] {
+        rows.push(("", code, true));
+    }
+    for part in [
+        "echo ${PIPESTATUS[0]}",
+        "echo \"$PIPESTATUS\"",
+        "echo $PIPE\\\nSTATUS",
+        "echo $PIPE{STATUS,X}",
+        "echo $P{IPESTATUS,Q}",
+        "echo $PIPESTATU{S,T}",
+        "for y in $PIPE{STATUS,X}; do echo $y; done",
+        "cat $PIPE{STATUS,X}",
+        "/bin/echo $PIPE{STATUS,X}",
+        "echo ${!x}",
+        "echo ${x[1]}",
+        "echo ${x@P}",
+        "echo ${x:$y}",
+        "echo ${x:y}",
+        "echo $((x))",
+        "echo $(true)",
+        "echo `true`",
+        "cat <(true)",
+        "cat << E\n$((x))\nE",
+        "eval x",
+        "source x",
+        ". x",
+        "set -o pipefail",
+        "export",
+        "export -p",
+        "export x",
+        "printf -v 'x[y]' z",
+        "test -v 'x[y]'",
+        "$x y",
+        "\"eval\" x",
+        "ev''al x",
+        "\\eval x",
+        "((x))",
+        "[[ x -eq y ]]",
+        "f() { true; }",
+        "while false; do true; done",
+        "case x in *) true ;; esac",
+        "x=(1 2)",
+        "x[y]=1",
+        "RANDOM=$x",
+        "OPTIND=$x",
+        "BASHPID=$x",
+        "for RANDOM in $x; do true; done",
+        "trap 'echo $PIPESTATUS' EXIT",
+        "shopt -s expand_aliases",
+    ] {
+        rows.push(("", format!("if true; then {search}; {part}\nfi"), false));
+    }
+    for (startup, part) in [
+        ("f() { echo $PIPESTATUS; }", "f"),
+        ("shopt -s expand_aliases; alias e='echo $PIPESTATUS'", "e"),
+        ("trap 'echo $PIPESTATUS' EXIT", "true"),
+        ("trap 'echo $PIPESTATUS' DEBUG", "true"),
+        ("trap 'echo $PIPESTATUS' ERR", "false"),
+        ("declare -n x=PIPESTATUS", "echo $x"),
+        ("declare -i x", "x=PIPESTATUS"),
+        ("set -o pipefail", "echo $?"),
+        ("", "true"),
+    ] {
+        rows.push((startup, format!("{search}; {part}"), false));
+    }
+    let path = format!("{}:/usr/bin:/bin", home.join("bin").display());
+    let wrong = stream::iter(rows.iter().enumerate()).map(async |(at, (startup, code, early))| {
+        let file = home.join(format!("startup{at}"));
+        fs::write(&file, startup)?;
+        let mut shell = jbash(home);
+        shell.env("PATH", &path).env("BASH_ENV", file);
+        // Only the last script is traced.
+        if at + 1 == rows.len() {
+            shell.env("PS4", "${PIPESTATUS[0]} ").arg("-x");
+        }
+        let out = run(shell.args(["-c", code]), "").await?;
+        let started = String::from_utf8(out.stdout).unwrap().contains("started");
+        io::Result::Ok((started == *early).then_some((startup, code)))
+    });
+    let wrong: Vec<_> = wrong.buffer_unordered(8).try_collect().await?;
+    let wrong: Vec<_> = wrong.into_iter().flatten().collect();
+    fs::set_permissions(&last, fs::Permissions::from_mode(0o755))?;
+    assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
 }
 

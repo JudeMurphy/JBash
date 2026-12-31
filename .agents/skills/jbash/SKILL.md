@@ -96,7 +96,7 @@ With the paired JUtils reader, ordinary single commands and compatible `jutils b
 
 Write Git reads as plain Git commands: `git log --oneline -5`, `git show REV:FILE`, `git rev-parse HEAD`, `git cat-file -p REV` and `git branch --show-current` run inside JBash, also in `$(...)` and in front of filters. `git status --short` and `git diff --stat` start the `jutils` next to `jbash`. Other options, errors and unusual repositories go to Git.
 
-Write searches as plain `rg`: with Homebrew's ripgrep 15.2 or 16.0 on `PATH`, `rg -n TEXT src`, `rg --files`, `rg -l TEXT | sort` and `| rg TEXT` run inside JBash, also in `$(...)` and in front of filters such as `cut -c1-200` and `head`. Rows come sorted by path, and `| head -40` ends a search of folders early. `-o`, `-q`, `--json`, errors, private files and files over 8 MiB go to ripgrep.
+Write searches as plain `rg`: with Homebrew's ripgrep 15.2 or 16.0 on `PATH`, `rg -n TEXT src`, `rg --files`, `rg -l TEXT | sort` and `| rg TEXT` run inside JBash, also in `$(...)` and in front of filters such as `cut -c1-200` and `head`. Rows come sorted by path, and `| head -40` ends a search of folders early, soonest in a `-c` script without `PIPESTATUS`, `pipefail`, `eval`, `source`, functions, `while` or `$(...)`. `-o`, `-q`, `--json`, errors, private files and files over 8 MiB go to ripgrep.
 
 Builds advertising `--no-fuse` automatically fuse eligible noninteractive pipelines with captured output. Pass `--no-fuse` when separate launches are required for approvals, sandboxing or auditing. On older builds use `--fuse` only when the runner permits in-process reads. Preserve locale-sensitive behavior. Use `LC_ALL=C` only for byte semantics.
 

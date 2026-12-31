@@ -294,6 +294,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         // A top-level -c program runs once. Avoid cloning its AST into the parser cache.
         let command = command.into();
         let parsed = self.parse_command_string(&command, &mut params.stderr(self));
+        self.unread_statuses = parsed.as_ref().is_ok_and(|program| self.asks_no_statuses(program));
         let before = parsed
             .is_err()
             .then(|| self.parse_before_error(command.as_bytes()));
@@ -306,6 +307,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         };
 
         self.end_command_string_mode()?;
+        self.unread_statuses = false;
 
         // Give the shell a chance to run on-exit tasks. An `exit` there sets the shell's
         // status; a failure there doesn't change the command's outcome.
@@ -314,6 +316,26 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         Ok(result)
+    }
+
+    /// JBash: whether it makes no difference how the commands before the last one of a pipeline end.
+    pub(crate) const fn statuses_unread(&self) -> bool {
+        self.unread_statuses && !self.options.return_last_failure_from_pipeline
+    }
+
+    /// JBash: whether neither the script nor what a startup file left behind asks for the statuses
+    /// of a pipeline.
+    fn asks_no_statuses(&self, program: &brush_parser::ast::Program) -> bool {
+        let names = crate::unread::Names {
+            builtin: &|name| self.builtins().get(name).is_some(),
+            integer: &|name| {
+                let known = self.env().get(name);
+                known.is_some_and(|(_, variable)| variable.is_treated_as_integer())
+            },
+        };
+        self.funcs().iter().next().is_none()
+            && !self.env().has_namerefs()
+            && names.unread(program)
     }
 
     /// Executes the given script file, returning the resulting exit status.
