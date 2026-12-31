@@ -690,6 +690,26 @@ async fn bounded_fusion_avoids_children() -> io::Result<()> {
     Ok(())
 }
 
+/// Files over 8 MiB went to the programs, although these reads need only a part or blocks.
+#[tokio::test]
+async fn large_logs_are_read_in_the_shell() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let rows = "2026-12-30 10:00:00 one row of a large log with some more words\n".repeat(140_000);
+    assert!(rows.len() > 8 << 20);
+    fs::write(home.join("log"), rows + "last")?;
+    for code in [
+        "head -n 2 log; head -c 30 log",
+        "tail -n 2 log; tail -c 30 log",
+        "sed -n 2,3p log; sed -n 139999,140001p log",
+        "wc -l log; wc -c log; cat log | wc -l",
+    ] {
+        compare(home, code, true).await?;
+        assert!(!forked(home, code, true).await?, "{code}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn cat_before_head_does_not_buffer_the_rejected_file() -> io::Result<()> {
     let tmp = TempDir::new()?;
