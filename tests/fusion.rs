@@ -2135,13 +2135,24 @@ async fn a_message_does_not_go_to_another_connection() -> io::Result<()> {
     };
     let ((out, lines), (err, messages)) = (connect()?, connect()?);
     let mut cmd = jbash(home);
-    cmd.args(["-c", "grep -rh one a none"]).stdout(out).stderr(err);
+    cmd.args(["-c", "grep -rh one a none"])
+        .stdout(out)
+        .stderr(err);
     let status = cmd.status().await?;
     // The command keeps its ends of the connections.
     drop(cmd);
     assert_eq!(status.code(), Some(2));
-    assert_eq!(messages.join().unwrap()?, "grep: none: No such file or directory\n");
-    assert!(lines.join().unwrap()?.lines().all(|line| line == "one more line than before"));
+    assert_eq!(
+        messages.join().unwrap()?,
+        "grep: none: No such file or directory\n"
+    );
+    assert!(
+        lines
+            .join()
+            .unwrap()?
+            .lines()
+            .all(|line| line == "one more line than before")
+    );
     Ok(())
 }
 
