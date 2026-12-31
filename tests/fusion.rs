@@ -2087,7 +2087,12 @@ async fn folder_searches_with_grep_name_a_path_where_grep_does() -> io::Result<(
         fs::write(home.join(format!("open/{name}")), "one\n")?;
     }
     fs::set_permissions(home.join("t/a/77"), fs::Permissions::from_mode(0))?;
+    // Exactly one block for a pipe, and four for a file.
+    fs::write(home.join("block"), format!("{:63}\n", "one").repeat(256))?;
     for code in [
+        "grep -rh one block none 2>&1 | cat",
+        "{ grep -rh one block none; } >out 2>&1; cat out",
+        "grep -rh one block none open 2>&1 | head -4",
         // About 20 KB for each t.
         "grep -rn one t none t t none 2>&1",
         "{ grep -rn one none t t none t; echo $?; } >out 2>&1; cat out",
@@ -2108,6 +2113,35 @@ async fn folder_searches_with_grep_name_a_path_where_grep_does() -> io::Result<(
         let (forks, _) = watch_command(home, code, true).await?;
         assert_eq!(forks, code.contains("head"), "{code}");
     }
+    Ok(())
+}
+
+/// Two TCP connections look like the same file, so the message went to the reader of the lines.
+#[tokio::test]
+async fn a_message_does_not_go_to_another_connection() -> io::Result<()> {
+    use std::{io::Read, net, os::fd::OwnedFd, thread};
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    fs::write(home.join("a"), "one more line than before\n".repeat(40_000))?;
+    let connect = || {
+        let listener = net::TcpListener::bind("127.0.0.1:0")?;
+        let here = net::TcpStream::connect(listener.local_addr()?)?;
+        let mut there = listener.accept()?.0;
+        let text = thread::spawn(move || {
+            let mut text = String::new();
+            there.read_to_string(&mut text).map(|_| text)
+        });
+        io::Result::Ok((OwnedFd::from(here), text))
+    };
+    let ((out, lines), (err, messages)) = (connect()?, connect()?);
+    let mut cmd = jbash(home);
+    cmd.args(["-c", "grep -rh one a none"]).stdout(out).stderr(err);
+    let status = cmd.status().await?;
+    // The command keeps its ends of the connections.
+    drop(cmd);
+    assert_eq!(status.code(), Some(2));
+    assert_eq!(messages.join().unwrap()?, "grep: none: No such file or directory\n");
+    assert!(lines.join().unwrap()?.lines().all(|line| line == "one more line than before"));
     Ok(())
 }
 

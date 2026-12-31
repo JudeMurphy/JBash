@@ -236,13 +236,14 @@ pub(crate) async fn run(
         let mut stderr = own.try_stderr(shell)?;
         let place = |file: &OpenFile| {
             let meta = nix::sys::stat::fstat(file.try_borrow_as_fd().ok()?).ok()?;
-            Some((meta.st_dev, meta.st_ino, meta.st_blksize))
+            // All TCP connections have the number 0.
+            (meta.st_ino != 0).then_some((meta.st_dev, meta.st_ino, meta.st_blksize))
         };
         let answer = own.try_stdout(shell).filter(|_| last == 0);
         let same = answer.and_then(|out| place(&out)).filter(|out| place(&stderr) == Some(*out));
         match same.map(|(.., block)| usize::try_from(block).unwrap_or(0).max(1 << 10)) {
             // Lines that would be out before the last message.
-            Some(block) if results.errors.last().is_some_and(|(at, _)| *at >= block) => {
+            Some(block) if results.errors.last().is_some_and(|(at, _)| *at > block) => {
                 results.bytes = among(results.bytes, &results.errors, block);
             }
             _ => {
@@ -858,8 +859,9 @@ fn search(
     jutils_reads::rg(shell.working_dir(), args, output, ignored, enough)
 }
 
-/// Puts messages between lines that a program writes in blocks of this size. ripgrep looks at all
-/// paths before it has the first answer, so its messages stand at the start.
+/// Puts messages between lines that a program writes in blocks of this size, a full one only when
+/// the next byte comes. ripgrep looks at all paths before it has the first answer, so its messages
+/// stand at the start.
 fn among(lines: Vec<u8>, errors: &[(usize, Vec<u8>)], block: usize) -> Vec<u8> {
     if errors.is_empty() {
         return lines;
@@ -867,7 +869,7 @@ fn among(lines: Vec<u8>, errors: &[(usize, Vec<u8>)], block: usize) -> Vec<u8> {
     let mut all = Vec::with_capacity(lines.len());
     let mut from = 0;
     for (at, row) in errors {
-        let at = at / block * block;
+        let at = at.saturating_sub(1) / block * block;
         all.extend_from_slice(&lines[from..at]);
         all.extend_from_slice(row);
         from = at;
