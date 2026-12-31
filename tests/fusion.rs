@@ -2296,6 +2296,10 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
     let known = repository(home).await?;
     fs::write(home.join("repo/text"), "line 1\nother\n")?;
     fs::write(home.join("repo/below/a b"), "")?;
+    let wide = "git init -q wide && cd wide || exit
+        for i in {10..59}; do mkdir $i; echo $i | tee $i/{1..9} >/dev/null; done; git add .
+        git -c user.name=A -c user.email=a@example.com commit -qm 1; echo x >> 30/5";
+    run(shell(Path::new("/bin/bash"), home).args(["-c", wide]), "").await?;
     let bin = home.join("bin");
     fs::create_dir(&bin)?;
     let program = bin.join("jbash");
@@ -2314,7 +2318,10 @@ async fn git_status_comes_from_the_jutils_next_to_the_shell() -> io::Result<()> 
         "cd repo; git diff --name-only HEAD~1 HEAD; git diff --cached --check; echo $?",
         "cd repo; git status --short text; git status --porcelain -- text",
         "cd repo/below; git diff --stat; git diff -- ../text | grep -c '^+'; cat ../text",
-        "cd repo; export COLUMNS=30; git diff --stat HEAD~1; unset COLUMNS; git diff --stat HEAD~1",
+        "cd repo; cp text ../keep; seq 200 > text; export COLUMNS=30; git diff --stat HEAD~1
+        unset COLUMNS; git diff --stat HEAD~1; cp ../keep text",
+        // In so many folders other threads help.
+        "cd wide; git status -s; git diff --stat; pwd",
         "cd repo; { git status -s; git diff; } > new; cat new; rm new",
         // Longer than a pipe takes at once.
         "cd repo; cp text ../keep; seq 20000 > text; git diff | head -n 5; cp ../keep text",
