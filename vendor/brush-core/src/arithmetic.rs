@@ -206,7 +206,7 @@ pub(crate) async fn integer_value(
 ) -> Result<String, crate::Error> {
     if shell
         .env()
-        .get_using_policy(name, lookup)
+        .find(name, lookup)
         .is_some_and(|var| var.is_treated_as_integer() && !var.is_readonly())
     {
         eval_integer(shell, params, value).await
@@ -269,7 +269,7 @@ pub(crate) async fn eval_appended(
 ) -> Result<String, crate::Error> {
     let old = match shell
         .env()
-        .get_using_policy(name, lookup)
+        .find(name, lookup)
         .map(|var| var.value())
     {
         Some(variables::ShellValue::String(old)) => old.clone(),
@@ -617,6 +617,11 @@ fn apply_unary_assignment_op(
     }
 }
 
+/// JBash: splits `name[1]`.
+pub(crate) fn split_element(text: &str) -> Option<(&str, &str)> {
+    text.strip_suffix(']')?.split_once('[')
+}
+
 fn assign(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     lvalue: &ast::ArithmeticTarget,
@@ -625,6 +630,11 @@ fn assign(
 ) -> Result<i64, EvalError> {
     match lvalue {
         ast::ArithmeticTarget::Variable(name) => {
+            if let Some((array, index)) = shell.env().nameref_element(name).and_then(split_element) {
+                let (array, index) = (array.to_owned(), index.to_owned());
+                let element = ast::ArithmeticTarget::ArrayElement(array, index);
+                return assign(shell, &element, value, depth);
+            }
             shell
                 .env_mut()
                 .update_or_add(

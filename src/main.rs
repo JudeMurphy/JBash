@@ -13,6 +13,7 @@ mod printf;
 mod read;
 mod script;
 mod session;
+mod unset;
 mod wait;
 
 use brush_builtins::{BuiltinSet, ShellBuilderExt};
@@ -248,6 +249,9 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     }
     if let Some(builtin) = shell.builtins_mut().get_mut("pwd") {
         builtin.set_fast(cd::pwd);
+    }
+    if let Some(builtin) = shell.builtins_mut().get_mut("unset") {
+        builtin.set_fast(unset::unset);
     }
     numbers::Numbers::wrap(&mut shell);
     if let Some(builtin) = shell.builtins_mut().get_mut("shift") {

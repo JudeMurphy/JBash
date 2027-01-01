@@ -2213,6 +2213,10 @@ impl State {
         params: &ExecutionParameters,
         program: &Program,
     ) -> Option<Self> {
+        // Two names can be one variable.
+        if crate::variables::are_namerefs_used() && shell.env().has_namerefs() {
+            return None;
+        }
         let mut output = None;
         if program.prints {
             let file = params.try_stdout(shell)?;

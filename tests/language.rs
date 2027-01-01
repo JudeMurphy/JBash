@@ -242,3 +242,22 @@ async fn disown_forgets_jobs() -> io::Result<()> {
     ])
     .await
 }
+
+/// A name reference was a variable with a name in it.
+#[tokio::test]
+async fn name_references_lead_to_their_variable() -> io::Result<()> {
+    gives(&[
+        ("v=1; declare -n r=v; echo $r; r=2; r+=3; echo $v ${!r} ${#r}; declare -p r; w=\"$r!\"; r=\"$r!\"; echo $v $w", "1\n23 v 2\ndeclare -n r=\"v\"\n23! 23!\n|0"),
+        ("f() { local -n r=$1; r+=(c); echo \"${r[@]} ${#r[@]} ${r[1]} ${!r[@]} ${r[@]:1}\"; r[5]=z; }; a=(a b); f a; declare -p a; f n; echo ${n[@]}", "a b c 3 b 0 1 2 b c\ndeclare -a a=([0]=\"a\" [1]=\"b\" [2]=\"c\" [5]=\"z\")\nc 1  0 \nc z\n|0"),
+        ("f() { local -n m=$1; m[a]=1; m['b c']=2; }; declare -A z; f z; echo ${#z[@]} \"${z[b c]}\"", "2 2\n|0"),
+        ("swap() { local -n a=$1 b=$2; local t=$a; a=$b; b=$t; }; x=1 y=2; swap x y; echo $x $y; f() { local -n x=x; x=5; }; f; echo $x", "2 1\n5\n|0"),
+        ("v=1; declare -n r=v; unset -n r; echo \"${r-none} $v\"; declare -n r=v; unset r; echo \"${v-none}\"; unset -n r; unset -n r; echo $?", "none 1\nnone\n0\n|0"),
+        ("a=1 b=2; declare -n r; for r in a b; do echo $r ${!r}; r+=x; done; echo $a $b", "1 a\n2 b\n1x 2x\n|0"),
+        ("v=5; declare -n r=v; ((r++)); let r+=2; echo $v $((r+1)); for i in {1..50}; do r=$i; s=$v; done; echo $v $s", "8 9\n50 50\n|0"),
+        ("declare -n r=v; read r <<< hi; echo $v; printf -v r %s yo; echo $v; mapfile -t r <<< a; echo ${v[0]}; [[ -v r ]]; echo $?; [[ -R r ]]; echo $?", "hi\nyo\na\n0\n0\n|0"),
+        ("a=(1 2 3); declare -n r=a[1]; echo $r; r=x; ((a[0]++)); echo ${a[@]} ${r:-d}; declare -n p=q q=s; p=4; echo $s", "2\n2 x 3 x\n4\n|0"),
+        ("declare -n r=1x; echo $?; declare -n r=r; echo $?; declare -n r=v; export r=5; declare -p v; readonly r; declare -p v; (v=2); echo $?", "1\n1\ndeclare -x v=\"5\"\ndeclare -rx v=\"5\"\n1\n|0"),
+        ("declare -n r=v; echo \"${r:-d}\"; : ${r:=e}; echo $v; (r=2; echo $v); f() { local v=in; r=set; echo $v; }; f; echo $v", "d\ne\n2\nset\ne\n|0"),
+    ])
+    .await
+}

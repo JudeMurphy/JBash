@@ -1011,7 +1011,11 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
                 env::EnvironmentLookup::Anywhere,
             ))
         });
+    let count = args.len();
+    let args = follow_namerefs(&context, args)?;
+    let wrong = args.len() < count;
     let (mut args, refused) = refuse_readonly(&context, args)?;
+    let refused = refused || wrong;
     if refused && args.len() == 1 + options(&args).count() {
         return Ok(ExecutionResult::general_error());
     }
@@ -1168,6 +1172,74 @@ fn refuse_readonly<SE: ShellExtensions>(
     }
     let refused = args.len() < count;
     Ok((args, refused))
+}
+
+/// JBash: refuses a name reference to what can't be a variable, and lets `export r` mean what `r`
+/// stands for. Returns the arguments without the refused ones.
+fn follow_namerefs<SE: ShellExtensions>(
+    context: &ExecutionContext<'_, SE>,
+    mut args: Vec<CommandArg>,
+) -> Result<Vec<CommandArg>, error::Error> {
+    use std::io::Write as _;
+    let shell = &*context.shell;
+    let name = context.command_name.as_str();
+    let declares = matches!(name, "declare" | "typeset" | "local");
+    let follows = matches!(name, "export" | "readonly") && variables::are_namerefs_used();
+    if !declares && !follows {
+        return Ok(args);
+    }
+    let of_references = declares && options(&args).any(|s| s.contains('n'));
+    let first = 1 + options(&args).count();
+    if of_references {
+        let mut index = 0;
+        let mut wrong = vec![];
+        args.retain(|arg| {
+            index += 1;
+            let CommandArg::Assignment(ast::Assignment {
+                name: ast::AssignmentName::VariableName(name),
+                value: ast::AssignmentValue::Scalar(target),
+                append: false,
+                ..
+            }) = arg
+            else {
+                return true;
+            };
+            let target = &target.value;
+            let element = arithmetic::split_element(target);
+            let variable = element.map_or(target.as_str(), |(name, _)| name);
+            let text = if index <= first {
+                return true;
+            } else if !env::valid_variable_name(variable) {
+                format!("`{target}': invalid variable name for name reference")
+            } else if target == name && !shell.in_function() {
+                format!("{name}: nameref variable self references not allowed")
+            } else {
+                return true;
+            };
+            wrong.push(text);
+            false
+        });
+        for text in wrong {
+            writeln!(context.stderr(), "{name}: {text}")?;
+        }
+    } else if variables::are_namerefs_used()
+        && !options(&args).any(|s| s.contains(['p', 'f', 'F']))
+        && let lookup @ env::EnvironmentLookup::Anywhere = declaration_lookup(shell, name, &args)
+    {
+        for arg in args.iter_mut().skip(first) {
+            let name = match arg {
+                CommandArg::String(name) => name,
+                CommandArg::Assignment(ast::Assignment {
+                    name:
+                        ast::AssignmentName::VariableName(name)
+                        | ast::AssignmentName::ArrayElementName(name, _),
+                    ..
+                }) => name,
+            };
+            *name = shell.env().name_to_add(std::mem::take(name), lookup);
+        }
+    }
+    Ok(args)
 }
 
 /// The option words of a declaration builtin.

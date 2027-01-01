@@ -191,16 +191,112 @@ impl ShellEnvironment {
         visible_vars.into_iter()
     }
 
+    /// JBash: returns the name of the variable that a name stands for, and in how many scopes to
+    /// look for it. A `local -n x=x` means the `x` around the function.
+    fn follow<'a>(&'a self, name: &'a str) -> (usize, &'a str) {
+        let all = self.scopes.len();
+        if !variables::are_namerefs_used() {
+            return (all, name);
+        }
+        let (mut depth, mut at) = (all, name);
+        // As deep as in Bash.
+        for _ in 0..8 {
+            let mut scopes = self.scopes[..depth].iter().enumerate().rev();
+            let found = scopes.find_map(|(index, (_, map))| Some((index, map.get(at)?)));
+            let target = found.and_then(|(index, var)| Some((index, Self::target(var)?)));
+            let Some((index, target)) = target.filter(|(_, target)| valid_variable_name(target))
+            else {
+                return (depth, at);
+            };
+            depth = if target == at { index } else { all };
+            at = target;
+        }
+        (all, name)
+    }
+
+    fn target(var: &ShellVariable) -> Option<&str> {
+        match var.value() {
+            ShellValue::String(target) if var.is_treated_as_nameref() => Some(target),
+            _ => None,
+        }
+    }
+
+    /// JBash: returns what a name reference holds, such as `name` or `name[1]`.
+    pub(crate) fn nameref(&self, name: &str) -> Option<&str> {
+        if !variables::are_namerefs_used() {
+            return None;
+        }
+        Self::target(self.get_using_policy(name, EnvironmentLookup::Anywhere)?)
+    }
+
+    /// JBash: returns the element of an array that a name stands for, such as `name[1]`.
+    pub(crate) fn nameref_element(&self, name: &str) -> Option<&str> {
+        if !variables::are_namerefs_used() {
+            return None;
+        }
+        self.nameref(self.follow(name).1)
+            .filter(|target| target.ends_with(']'))
+    }
+
+    /// JBash: removes a name reference itself. Does nothing for other variables.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The name of the reference.
+    pub fn unset_nameref(&mut self, name: &str) -> Result<(), error::Error> {
+        for (_, map) in self.scopes.iter_mut().rev() {
+            if let Some(var) = map.get(name) {
+                if var.is_treated_as_nameref() {
+                    Self::try_unset_in_map(map, name)?;
+                    self.entry_count = self.entry_count.saturating_sub(1);
+                }
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// JBash: like [`Self::get_using_policy`], but finds what a name reference stands for.
+    pub(crate) fn find(&self, name: &str, lookup: EnvironmentLookup) -> Option<&ShellVariable> {
+        match lookup {
+            EnvironmentLookup::Anywhere => self.get(name).map(|(_, var)| var),
+            _ => self.get_using_policy(name, lookup),
+        }
+    }
+
+    /// JBash: the same for a variable to change.
+    pub(crate) fn find_mut(
+        &mut self,
+        name: &str,
+        lookup: EnvironmentLookup,
+    ) -> Option<&mut ShellVariable> {
+        match lookup {
+            EnvironmentLookup::Anywhere => self.get_mut(name).map(|(_, var)| var),
+            _ => self.get_mut_using_policy(name, lookup),
+        }
+    }
+
+    /// JBash: returns the name to create a variable with.
+    pub(crate) fn name_to_add(&self, name: String, lookup: EnvironmentLookup) -> String {
+        match lookup {
+            EnvironmentLookup::Anywhere if variables::are_namerefs_used() => {
+                self.follow(&name).1.to_owned()
+            }
+            _ => name,
+        }
+    }
+
     /// Tries to retrieve an immutable reference to the variable with the given name
-    /// in the environment.
+    /// in the environment. JBash: a name reference leads to its variable.
     ///
     /// # Arguments
     ///
     /// * `name` - The name of the variable to retrieve.
     pub fn get<S: AsRef<str>>(&self, name: S) -> Option<(EnvironmentScope, &ShellVariable)> {
+        let (depth, name) = self.follow(name.as_ref());
         // Look through scopes, from the top of the stack on down.
-        for (scope_type, map) in self.scopes.iter().rev() {
-            if let Some(var) = map.get(name.as_ref()) {
+        for (scope_type, map) in self.scopes[..depth].iter().rev() {
+            if let Some(var) = map.get(name) {
                 return Some((*scope_type, var));
             }
         }
@@ -231,9 +327,16 @@ impl ShellEnvironment {
         &mut self,
         name: S,
     ) -> Option<(EnvironmentScope, &mut ShellVariable)> {
+        let target;
+        let (mut depth, mut name) = (self.scopes.len(), name.as_ref());
+        if variables::are_namerefs_used() {
+            (depth, name) = self.follow(name);
+            target = name.to_owned();
+            name = &target;
+        }
         // Look through scopes, from the top of the stack on down.
-        for (scope_type, map) in self.scopes.iter_mut().rev() {
-            if let Some(var) = map.get_mut(name.as_ref()) {
+        for (scope_type, map) in self.scopes[..depth].iter_mut().rev() {
+            if let Some(var) = map.get_mut(name) {
                 return Some((*scope_type, var));
             }
         }
@@ -281,8 +384,10 @@ impl ShellEnvironment {
     ///
     /// * `name` - The name of the variable to unset.
     pub fn unset(&mut self, name: &str) -> Result<Option<ShellVariable>, error::Error> {
+        let (depth, name) = self.follow(name);
+        let name = &*name.to_owned();
         let mut local_count = 0;
-        for (scope_type, map) in self.scopes.iter_mut().rev() {
+        for (scope_type, map) in self.scopes[..depth].iter_mut().rev() {
             if matches!(scope_type, EnvironmentScope::Local) {
                 local_count += 1;
             }
@@ -393,7 +498,7 @@ impl ShellEnvironment {
         scope_if_creating: EnvironmentScope,
     ) -> Result<(), error::Error> {
         let auto_export = self.export_variables_on_modification;
-        if let Some(var) = self.get_mut_using_policy(name.as_ref(), lookup_policy) {
+        if let Some(var) = self.find_mut(name.as_ref(), lookup_policy) {
             var.assign(value, false)?;
             if auto_export {
                 var.export();
@@ -407,6 +512,7 @@ impl ShellEnvironment {
             }
             updater(&mut var)?;
 
+            let name = self.name_to_add(name.into(), lookup_policy);
             self.add(name, var, scope_if_creating)
         }
     }
@@ -432,7 +538,7 @@ impl ShellEnvironment {
     ) -> Result<(), error::Error> {
         let name = name.into();
 
-        if let Some(var) = self.get_mut_using_policy(&name, lookup_policy) {
+        if let Some(var) = self.find_mut(&name, lookup_policy) {
             var.assign_at_index(index, value, false)?;
             updater(var)
         } else {
@@ -446,6 +552,7 @@ impl ShellEnvironment {
             )?;
             updater(&mut var)?;
 
+            let name = self.name_to_add(name, lookup_policy);
             self.add(name, var, scope_if_creating)
         }
     }

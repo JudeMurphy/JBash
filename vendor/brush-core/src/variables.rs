@@ -10,6 +10,14 @@ use std::sync::OnceLock;
 use crate::shell::{Shell, ShellState};
 use crate::{error, escape, extensions};
 
+/// JBash: whether this process has made a name reference. As long as it has not, looking up a
+/// variable needs no second look.
+static NAMEREFS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn are_namerefs_used() -> bool {
+    NAMEREFS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A shell variable.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -222,7 +230,8 @@ impl ShellVariable {
     }
 
     /// Marks the variable as being treated as a name reference.
-    pub const fn treat_as_nameref(&mut self) -> &mut Self {
+    pub fn treat_as_nameref(&mut self) -> &mut Self {
+        NAMEREFS.store(true, std::sync::atomic::Ordering::Relaxed);
         self.treat_as_nameref = true;
         self
     }

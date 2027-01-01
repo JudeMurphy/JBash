@@ -2536,6 +2536,8 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         value: T,
         context: WordContext,
     ) -> Result<(), error::Error> {
+        let element = self.element(parameter);
+        let parameter = element.as_ref().unwrap_or(parameter);
         let (variable_name, index) = match parameter {
             brush_parser::word::Parameter::Named(name) => (name, None),
             brush_parser::word::Parameter::NamedWithIndex { name, index } => {
@@ -2634,6 +2636,18 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         (name, index, var)
     }
 
+    /// JBash: returns the element that a name reference stands for.
+    fn element(
+        &self,
+        parameter: &brush_parser::word::Parameter,
+    ) -> Option<brush_parser::word::Parameter> {
+        let brush_parser::word::Parameter::Named(name) = parameter else {
+            return None;
+        };
+        let element = self.shell.env().nameref_element(name)?;
+        brush_parser::word::parse_parameter(element, &self.parser_options).ok()
+    }
+
     fn undefined_expansion(
         &self,
         parameter: &brush_parser::word::Parameter,
@@ -2675,6 +2689,15 @@ impl<'a, SE: extensions::ShellExtensions> WordExpander<'a, SE> {
         allow_unset_vars: bool,
         context: WordContext,
     ) -> Result<Expansion, error::Error> {
+        // JBash: `${!r}` is the name that a name reference stands for.
+        if indirect
+            && let brush_parser::word::Parameter::Named(name) = parameter
+            && let Some(target) = self.shell.env().nameref(name)
+        {
+            return Ok(Expansion::from(target.to_owned()));
+        }
+        let element = self.element(parameter);
+        let parameter = element.as_ref().unwrap_or(parameter);
         let expansion = self
             .expand_parameter_without_indirect(parameter, allow_unset_vars, context)
             .await?;

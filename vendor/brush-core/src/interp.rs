@@ -2345,27 +2345,17 @@ impl Execute for ast::ForClauseCommand {
             }
 
             // Update the variable.
-            let value = arithmetic::integer_value(
-                shell,
-                params,
-                &self.variable_name,
-                EnvironmentLookup::Anywhere,
-                value,
-            )
-            .await?;
-            let updated = shell.env_mut().update_or_add(
-                &self.variable_name,
-                ShellValueLiteral::Scalar(value),
-                |_| Ok(()),
-                EnvironmentLookup::Anywhere,
-                EnvironmentScope::Global,
-            );
-            if let Err(err) = updated {
-                if !err.is_readonly() {
-                    return Err(err);
+            if shell.env().nameref(&self.variable_name).is_some() {
+                // As in Bash the reference itself gets the name of one variable after the other.
+                let lookup = EnvironmentLookup::Anywhere;
+                let name = self.variable_name.as_str();
+                if let Some(var) = shell.env_mut().get_mut_using_policy(name, lookup) {
+                    var.assign(ShellValueLiteral::Scalar(value), false)?;
                 }
-                let _ = shell.display_error(&mut params.stderr(shell), &err);
-                result = err.into_result(shell);
+            } else if let Some(failed) =
+                set_loop_variable(&self.variable_name, value, shell, params).await?
+            {
+                result = failed;
                 break;
             }
 
@@ -3245,7 +3235,7 @@ pub(crate) fn is_indexed(
 ) -> bool {
     shell
         .env()
-        .get_using_policy(name, lookup)
+        .find(name, lookup)
         .is_none_or(|variable| {
             !matches!(
                 variable.value(),
@@ -3279,6 +3269,27 @@ async fn apply_assignment(
     required_scope: Option<EnvironmentScope>,
     creation_scope: EnvironmentScope,
 ) -> Result<(), error::Error> {
+    // JBash: `declare -n r=a[1]` makes `r` an element.
+    if required_scope.is_none()
+        && let ast::AssignmentName::VariableName(name) = &assignment.name
+        && let Some(element) = shell.env().nameref_element(name)
+        && let Some((name, index)) = arithmetic::split_element(element)
+    {
+        let assignment = ast::Assignment {
+            name: ast::AssignmentName::ArrayElementName(name.to_owned(), index.to_owned()),
+            ..assignment.clone()
+        };
+        let assigned = apply_assignment(
+            &assignment,
+            shell,
+            params,
+            export,
+            required_scope,
+            creation_scope,
+        );
+        return Box::pin(assigned).await;
+    }
+
     // Figure out if we are trying to assign to a variable or assign to an element of an existing
     // array.
     let mut array_index;
@@ -3406,7 +3417,7 @@ async fn apply_assignment(
     );
     let is_integer = shell
         .env()
-        .get_using_policy(variable_name.as_str(), lookup)
+        .find(variable_name.as_str(), lookup)
         .is_some_and(|var| var.is_treated_as_integer() && !var.is_readonly());
     if is_integer {
         match &mut new_value {
@@ -3424,9 +3435,7 @@ async fn apply_assignment(
             }
         }
     }
-    let existing_value = shell
-        .env_mut()
-        .get_mut_using_policy(variable_name.as_str(), lookup);
+    let existing_value = shell.env_mut().find_mut(variable_name.as_str(), lookup);
     if let Some(existing_value) = existing_value {
         if let Some(array_index) = array_index {
             match new_value {
@@ -3494,7 +3503,8 @@ async fn apply_assignment(
         new_var.export();
     }
 
-    shell.env_mut().add(variable_name, new_var, creation_scope)
+    let name = shell.env().name_to_add(variable_name.clone(), lookup);
+    shell.env_mut().add(name, new_var, creation_scope)
 }
 
 #[expect(clippy::too_many_lines)]
