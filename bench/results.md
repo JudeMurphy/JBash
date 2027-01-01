@@ -101,6 +101,17 @@ JBash finished first in all 31 rounds of each of these three scripts. The next f
 
 Apple M3 Ultra, macOS 27.0.1, JBash `22fe479`. [Reproduce the comparison](README.md#loops-function-calls-and-lines). Each shell used a fresh process and warm files. Fish and Nushell used their own syntax. The [older measurements](shell-language.json) used a different build and system load. These results do not measure a change between releases.
 
+### Loops that read from a pipe
+
+`cat small | while read -r line; do ((n++)); done` with 20,000 lines (0.9 MB) on an Apple silicon Mac, 21 rounds in random order, whole process, with other work on the Mac. Since December 31, 2026 JBash reads such a pipe in blocks.
+
+|Shell|Median ms|p95 ms|
+|---|---:|---:|
+|JBash|8.1|8.7|
+|zsh|318.3|344.1|
+|macOS Bash 3.2|327.4|362.6|
+|GNU Bash 5.3|343.8|387.7|
+
 ### Previewing search results
 
 Run `LC_ALL=C jutils batch rg -n 'entry|warning' log :: head -5` for the first five numbered hits. A matching JUtils build lets JBash handle this inside the shell. It still checks for binary data after the fifth hit.
