@@ -2,6 +2,7 @@ use brush_parser::ast::{self, CommandPrefixOrSuffixItem};
 use itertools::Itertools;
 use std::borrow::Cow;
 use std::io::Write;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use crate::arithmetic;
@@ -372,6 +373,12 @@ pub(crate) async fn finish_list(
         } = stop;
         if let Some(call) = call {
             result = Box::pin(quick::resume(shell, params, call)).await?;
+        } else if matches!(separator, ast::SeparatorOperator::Async)
+            && traces(shell)
+            && let Some(ended) = Box::pin(before_background(and_or, shell, params)).await
+        {
+            result = ended;
+            stage = and_or.additional.len();
         } else if matches!(separator, ast::SeparatorOperator::Async) {
             let job = start_background(and_or, shell, params).await?;
             let job_formatted = job.to_pid_style_string();
@@ -401,6 +408,30 @@ pub(crate) async fn finish_list(
         }
     }
     Ok(stop.result)
+}
+
+/// JBash: whether a `DEBUG` handler has to run.
+pub(crate) fn traces(shell: &Shell<impl extensions::ShellExtensions>) -> bool {
+    shell.traps().handles(crate::traps::TrapSignal::Debug)
+}
+
+/// JBash: runs the `DEBUG` handler for the programs of a background job. As in Bash the shell that
+/// starts them does it. Returns the result if the handler ends the script or skips the job.
+async fn before_background(
+    list: &ast::AndOrList,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Option<ExecutionResult> {
+    for part in list.first.seq.iter().filter(|_| list.additional.is_empty()) {
+        if let ast::Command::Simple(command) = part {
+            shell.set_current_cmd(command);
+            let ended = commands::on_preexecute(shell, command, params).await;
+            if ended.is_some() {
+                return ended;
+            }
+        }
+    }
+    None
 }
 
 /// JBash: whether the status of a compound command is one of its own. That of the others is the
@@ -772,13 +803,14 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
     let mut sub = shell.clone();
     sub.options_mut().interactive = false;
     sub.alone = is_simple(&list) && !shell.is_subshell();
+    sub.traps_mut().seen = is_simple(&list);
     let Some(pipeline) = background_pipeline(&list, &mut sub, params).await else {
         // Redirect stdin to null, per spec.
         let mut params = params.clone();
         if !keeps_input && let Ok(null) = openfiles::null() {
             params.set_fd(OpenFiles::STDIN_FD, null);
         }
-        return Ok(spawn_async_ao_list_in_task(list, title, shell, params));
+        return Ok(spawn_async_ao_list_in_task(list, title, shell, params, true));
     };
     let mut child_params = params.clone();
     if !keeps_input {
@@ -1253,10 +1285,12 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     title: String,
     shell: &'a mut Shell<SE>,
     params: ExecutionParameters,
+    seen: bool,
 ) -> &'a jobs::Job {
     let mut cloned_shell = shell.clone();
     let alone = is_simple(&ao_list);
     cloned_shell.alone = alone && !shell.is_subshell();
+    cloned_shell.traps_mut().seen = alone && seen;
     if !alone {
         *cloned_shell.loops_mut() = 0;
     }
@@ -1648,9 +1682,26 @@ async fn spawn_pipeline_processes(
                 cmd_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
             }
 
+            let simple = matches!(command, ast::Command::Simple(_));
+            if let ast::Command::Simple(command) = command
+                && !background
+                && traces(shell)
+                && let Some(ended) = {
+                    shell.set_current_cmd(command);
+                    Box::pin(commands::on_preexecute(shell, command, params)).await
+                }
+            {
+                // What the handler skips leaves no status.
+                if ended.is_normal_flow() {
+                    continue;
+                }
+                spawn_results.push(ended.into());
+                break;
+            }
             let mut target = Box::new(shell.clone());
             // A job has a copy of the shell already.
-            target.alone = alone && matches!(command, ast::Command::Simple(_));
+            target.alone = alone && simple;
+            target.traps_mut().seen = simple;
             // JBash: as in Bash, `break` alone ends such a stage silently.
             if !matches!(command, ast::Command::Simple(_)) {
                 *target.loops_mut() = 0;
@@ -2058,6 +2109,12 @@ impl Execute for ast::CompoundCommand {
             Self::Arithmetic(a) => a.execute(shell, params).await,
             Self::Coprocess(c) => c.execute(shell, params).await,
             Self::ExtendedTest(e) => {
+                if traces(shell)
+                    && let Some(ended) =
+                        Box::pin(commands::before_part(shell, params, self.to_string())).await
+                {
+                    return Ok(ended);
+                }
                 let holds = extendedtests::eval_extended_test_expr(&e.expr, shell, params).await?;
                 Ok(ExecutionResult::new(u8::from(!holds)))
             }
@@ -2159,7 +2216,7 @@ impl Execute for ast::CoprocessCommand {
         let direct: Option<&jobs::Job> = None;
         let job = match direct {
             Some(job) => job,
-            None => spawn_async_ao_list_in_task(list, title, shell, child_params),
+            None => spawn_async_ao_list_in_task(list, title, shell, child_params, false),
         };
         let pid = job.last_pid();
         shell.jobs_mut().last_background_pid = pid;
@@ -2266,23 +2323,25 @@ impl Execute for ast::ForClauseCommand {
         while let Some(value) = expanded_values.get(round) {
             let value = value.clone();
             round += 1;
-            if shell.options().print_commands_and_arguments {
-                if let Some(unexpanded_values) = &self.values {
-                    shell
-                        .trace_command(
-                            params,
-                            std::format!(
-                                "for {} in {}",
-                                self.variable_name,
-                                unexpanded_values.iter().join(" ")
-                            ),
-                        )
-                        .await;
-                } else {
-                    shell
-                        .trace_command(params, std::format!("for {}", self.variable_name))
-                        .await;
+            if traces(shell) {
+                shell.set_current_cmd(self);
+                let mut head = String::new();
+                let _ = self.write_head("for", &mut head);
+                match Box::pin(commands::before_part(shell, params, head)).await {
+                    Some(ended) => match after_handler(ended) {
+                        ControlFlow::Break(ended) => {
+                            result = ended;
+                            break;
+                        }
+                        ControlFlow::Continue(()) => continue,
+                    },
+                    None => {}
                 }
+            }
+            if shell.options().print_commands_and_arguments {
+                let mut head = String::new();
+                let _ = self.write_head("for", &mut head);
+                shell.trace_command(params, head).await;
             }
 
             // Update the variable.
@@ -2375,6 +2434,13 @@ impl Execute for ast::CaseClauseCommand {
             shell
                 .trace_command(params, std::format!("case {} in", self.value))
                 .await;
+        }
+
+        if traces(shell) {
+            let head = std::format!("case {} in ", self.value);
+            if let Some(ended) = Box::pin(commands::before_part(shell, params, head)).await {
+                return Ok(ended);
+            }
         }
 
         if let Some(index) = simple_case(self, shell) {
@@ -2569,6 +2635,12 @@ impl Execute for ast::ArithmeticCommand {
         shell: &mut Shell<impl extensions::ShellExtensions>,
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
+        if traces(shell)
+            && let Some(ended) =
+                Box::pin(commands::before_part(shell, params, self.to_string())).await
+        {
+            return Ok(ended);
+        }
         let value = arithmetic::eval_command(shell, params, &self.expr).await?;
         let result = if value.is_some_and(|value| value != 0) {
             ExecutionResult::success()
@@ -2582,6 +2654,50 @@ impl Execute for ast::ArithmeticCommand {
     }
 }
 
+/// JBash: what a `DEBUG` handler for a part of a loop does to it. As in Bash its `break` and
+/// `continue` mean this loop.
+fn after_handler(mut ended: ExecutionResult) -> ControlFlow<ExecutionResult> {
+    let is_break = ended.is_break();
+    if !ended.is_return_or_exit() {
+        ended.next_control_flow = ended.next_control_flow.try_decrement_loop_levels();
+    }
+    if is_break || !ended.is_normal_flow() {
+        ControlFlow::Break(ended)
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
+/// JBash: runs the `DEBUG` handler for a part of `for ((…))`. As in Bash a part that isn't there
+/// is 1.
+trait TracePart {
+    async fn trace(
+        &self,
+        part: Option<&ast::UnexpandedArithmeticExpr>,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+        params: &ExecutionParameters,
+    ) -> Option<ExecutionResult>;
+}
+
+impl TracePart for ast::ArithmeticForClauseCommand {
+    async fn trace(
+        &self,
+        part: Option<&ast::UnexpandedArithmeticExpr>,
+        shell: &mut Shell<impl extensions::ShellExtensions>,
+        params: &ExecutionParameters,
+    ) -> Option<ExecutionResult> {
+        if !traces(shell) {
+            return None;
+        }
+        shell.set_current_cmd(self);
+        let text = part.map_or("", |part| part.value.as_str());
+        let text = std::format!("(({}))", if text.is_empty() { "1" } else { text });
+        let ended = Box::pin(commands::before_part(shell, params, text)).await;
+        // As in Bash 5.3 a `continue` does nothing there.
+        ended.filter(|ended| !ended.is_continue())
+    }
+}
+
 #[async_trait::async_trait]
 impl Execute for ast::ArithmeticForClauseCommand {
     async fn execute(
@@ -2590,6 +2706,12 @@ impl Execute for ast::ArithmeticForClauseCommand {
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let mut result = ExecutionResult::success();
+        if let Some(ended) = self.trace(self.initializer.as_ref(), shell, params).await
+            && let ControlFlow::Break(ended) = after_handler(ended)
+        {
+            shell.set_last_exit_status(ended.exit_code.into());
+            return Ok(ended);
+        }
         if let Some(initializer) = &self.initializer
             && arithmetic::eval_command(shell, params, initializer)
                 .await?
@@ -2608,6 +2730,13 @@ impl Execute for ast::ArithmeticForClauseCommand {
         };
         let mut attempt = hot::Attempt::default();
         loop {
+            if let Some(ended) = self.trace(self.condition.as_ref(), shell, params).await {
+                // Without its condition the loop ends, as in Bash.
+                if let ControlFlow::Break(ended) = after_handler(ended) {
+                    result = ended;
+                }
+                break;
+            }
             if let Some(condition) = &self.condition {
                 // An empty condition (e.g., `for (( ; ; ))`) means "always true".
                 if !condition.value.is_empty() {
@@ -2640,6 +2769,15 @@ impl Execute for ast::ArithmeticForClauseCommand {
                 break;
             }
             crate::sys::tasks::let_others_run().await;
+            if let Some(ended) = self.trace(self.updater.as_ref(), shell, params).await {
+                match after_handler(ended) {
+                    ControlFlow::Continue(()) => continue,
+                    ControlFlow::Break(ended) => {
+                        result = ended;
+                        break;
+                    }
+                }
+            }
             if let Some(updater) = &self.updater
                 && arithmetic::eval_command(shell, params, updater)
                     .await?

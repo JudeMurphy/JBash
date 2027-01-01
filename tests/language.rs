@@ -128,3 +128,51 @@ async fn nested_subshells_with_files_fail_once() -> io::Result<()> {
     ])
     .await
 }
+
+/// A DEBUG handler ran for simple commands only, and not for those in pipelines and jobs.
+#[tokio::test]
+async fn a_debug_handler_runs_for_every_part() -> io::Result<()> {
+    let start = "trap 'echo \"D:$BASH_COMMAND\"' DEBUG;";
+    let codes = [
+        "echo a | cat | tr a b",
+        "echo a | { cat; }; (echo a) | cat",
+        "[[ -n a ]]; if [[ a && ! -e /x ]]; then :; fi; case \"a b\" in *) :;; esac",
+        "for i in a \"b c\"; do :; done; for i in; do :; done; for i in $(echo x); do break; done",
+        "for ((;;)); do break; done; for ((i=0;i<2;i+=1)); do :; done; while ((x++<1)); do :; done",
+        "f() { [[ a ]]; for i in 1; do :; done; }; f; set -T; f",
+        "true | cat & wait; sleep 0 & wait; true && false & wait; { true; } & wait",
+        "select x in a; do break; done 2>/dev/null <<< 1",
+    ]
+    .map(|code| format!("{start} {code}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await?;
+    like_bash(&[
+        "trap 'D=$((D+1))' DEBUG; echo a | cat; true & wait; echo $D",
+        "trap 'exit 3' DEBUG; [[ a ]]; echo no",
+        "trap 'exit 3' DEBUG; echo a | cat; echo no",
+        "trap 'D=$((D+1)); ((D != 2))' DEBUG; shopt -s extdebug; [[ a ]]; echo one; echo $D",
+        "trap 'D=$((D+1)); ((D != 2))' DEBUG; shopt -s extdebug; echo a | cat; echo ${PIPESTATUS[@]} $D",
+        "trap false DEBUG; shopt -s extdebug; for i in 1 2; do echo $i; done; for ((i=0;i<2;i++)); do echo $i; done; case a in a) echo a;; esac",
+        "trap 'echo D' DEBUG; x=$(echo a | cat); echo $x",
+        "trap 'echo D; break' DEBUG; for i in 1 2; do echo $i; done; echo end",
+        "trap 'echo D; continue' DEBUG; for i in 1 2; do echo $i; done; echo end",
+        "trap 'echo D; break' DEBUG; for ((i=0;i<2;i++)); do echo $i; done; echo end",
+        "trap 'echo D; break 2' DEBUG; for j in 1 2; do for i in 1; do echo x; done; done; echo end",
+        "N=0; trap 'N=$((N+1)); [ $N != 1 ] || break' DEBUG; select i in 1 2; do echo $i; done <<< 1 2>/dev/null; echo end",
+    ])
+    .await?;
+    // In Bash 3.2 `continue` ends the script, and the lines start at 2.
+    gives(&[
+        (
+            "N=0; trap 'N=$((N+1)); [ $N != 2 ] || continue' DEBUG; for ((i=0;i<2;i++)); do echo $i; done; echo end",
+            "0\n1\nend\n|0",
+        ),
+        (
+            "f() { trap 'return 4' DEBUG; for i in 1 2; do echo $i; done; echo no; }; f; echo $?",
+            "4\n|0",
+        ),
+        (
+        "trap 'echo $LINENO' DEBUG\nfor ((i=0;\ni<1;i++)); do\n:\ndone\necho a |\ncat\n[[ a ]]\n\nfor i in 1\ndo :\ndone",
+        "2\n2\n4\n2\n2\n6\n7\na\n8\n10\n11\n|0",
+    )])
+    .await
+}

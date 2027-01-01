@@ -321,11 +321,34 @@ pub(crate) async fn on_preexecute(
     command: &ast::SimpleCommand,
     params: &ExecutionParameters,
 ) -> Option<ExecutionResult> {
-    if !set_command_variable(shell, |text| write_command(text, command))
+    let named = set_command_variable(shell, |text| write_command(text, command));
+    // The shell that started this one has run the handler already.
+    if std::mem::take(&mut shell.traps_mut().seen)
+        || !named
         || !shell.traps().handles(traps::TrapSignal::Debug)
     {
         return None;
     }
+    run_debug_handler(shell, params).await
+}
+
+/// JBash: the same for what is no simple command, such as `[[ … ]]`. Ask first whether there is a
+/// handler.
+pub(crate) async fn before_part(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+    text: String,
+) -> Option<ExecutionResult> {
+    if !set_command_variable(shell, |name| name.push_str(&text)) {
+        return None;
+    }
+    run_debug_handler(shell, params).await
+}
+
+async fn run_debug_handler(
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Option<ExecutionResult> {
     let handler = Box::pin(shell.invoke_trap_handler(traps::TrapSignal::Debug, params)).await;
     let result = handler.ok()?;
     let skips = shell.options().enable_debugger && !result.is_success();

@@ -196,6 +196,9 @@ pub struct TrapHandlerConfig {
     /// JBash: signals that came while their own handler ran, as bits.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) again: u32,
+    /// JBash: the `DEBUG` handler has run for the next command, in the shell that started this one.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) seen: bool,
     /// JBash: handlers of the shell this one is a subshell of. They are listed, but don't run.
     #[cfg_attr(feature = "serde", serde(skip))]
     inherited: std::collections::HashSet<TrapSignal>,
@@ -275,6 +278,7 @@ impl TrapHandlerConfig {
         config.own_process = false;
         config.exited = false;
         config.again = 0;
+        config.seen = false;
         config.outer.clear();
         config.inherited = self
             .handlers
@@ -347,6 +351,7 @@ impl TrapHandlerConfig {
 
     fn update(&mut self, signal: TrapSignal) {
         self.changed = true;
+        self.seen = false;
         self.inherited.remove(&signal);
         if let Some(background) = &self.background {
             background.set_handled(self);

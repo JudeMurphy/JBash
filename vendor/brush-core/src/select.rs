@@ -32,6 +32,15 @@ pub(crate) async fn execute(
     }
     let mut show = true;
     let result = loop {
+        if interp::traces(shell) {
+            shell.set_current_cmd(each);
+            let head = head.clone();
+            if let Some(ended) = Box::pin(commands::before_part(shell, params, head)).await
+                && !(ended.is_break() || ended.is_continue())
+            {
+                break ended;
+            }
+        }
         let choice = match ask(&values, show, shell, params).await? {
             Ok(choice) => choice.to_owned(),
             Err(ended) => break ended,
