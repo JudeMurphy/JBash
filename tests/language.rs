@@ -243,6 +243,16 @@ async fn disown_forgets_jobs() -> io::Result<()> {
     .await
 }
 
+/// After `ulimit -n 13` or 14 the shell found no descriptors to start `program &`.
+#[tokio::test]
+async fn a_background_program_needs_few_descriptors() -> io::Result<()> {
+    like_bash(&[
+        "ulimit -n 13; /bin/echo hi & wait $!; echo $?; /bin/echo on",
+        "ulimit -n 14; /bin/echo hi & wait $!; echo $?; /bin/echo on & wait",
+    ])
+    .await
+}
+
 /// A name reference was a variable with a name in it.
 #[tokio::test]
 async fn name_references_lead_to_their_variable() -> io::Result<()> {

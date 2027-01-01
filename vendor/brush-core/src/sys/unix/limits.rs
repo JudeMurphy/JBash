@@ -107,6 +107,11 @@ impl Limits {
             if resource == libc::RLIMIT_STACK as c_int {
                 return super::fork::on_initial_stack(move || setrlimit(resource, limit));
             }
+            // The shell starts background programs with a descriptor above 31.
+            #[cfg(target_os = "macos")]
+            if resource == libc::RLIMIT_NOFILE as c_int && limit.rlim_cur <= 32 {
+                super::pending::count_interrupts();
+            }
             return setrlimit(resource, limit);
         }
         let mut resources = self.resources.clone();

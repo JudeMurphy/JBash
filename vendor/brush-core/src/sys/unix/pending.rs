@@ -293,6 +293,14 @@ fn came() -> nix::Result<[u32; 2]> {
     super::signal_counts::came(&COUNTS, INTERRUPTS)
 }
 
+/// Opens what [`no_interrupts`] needs, before the process may have only a few files.
+pub(crate) fn count_interrupts() {
+    if COUNTS.load(Ordering::Relaxed) < 0 {
+        // Without it background programs start with a `fork`, which needs two descriptors more.
+        let _ = came();
+    }
+}
+
 /// Returns what [`while_ignoring_interrupts`] needs, or nothing if one of them may still be on its
 /// way to this process, which would then miss it.
 pub(crate) fn no_interrupts() -> Option<[u32; 2]> {
