@@ -2022,6 +2022,59 @@ async fn folder_searches_use_the_jutils_next_to_the_shell() -> io::Result<()> {
     Ok(())
 }
 
+/// macOS grep took 200 ms for a log of 17 MB that the JUtils next to the shell searches in 4.
+#[tokio::test]
+async fn searches_of_large_files_use_the_jutils_next_to_the_shell() -> io::Result<()> {
+    let Some(jutils) = std::env::var_os("JBASH_TEST_JUTILS") else {
+        return Ok(());
+    };
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let rows = "2026-12-30 10:00:00 one row of a large log with some more words\n".repeat(140_000);
+    assert!(rows.len() > 8 << 20);
+    fs::write(home.join("log"), rows + "RARE caf\u{e9}\nlast")?;
+    fs::copy(home.join("log"), home.join(".env"))?;
+    let bin = home.join("bin");
+    fs::create_dir(&bin)?;
+    let program = bin.join("jbash");
+    fs::copy(support::jbash(env!("CARGO_BIN_EXE_jbash")), &program)?;
+    fs::copy(&jutils, bin.join("jutils"))?;
+    let ask = async |program: &Path, flag: Option<&str>, code: &str| {
+        let mut cmd = shell(program, home);
+        cmd.env("LC_ALL", "en_US.UTF-8")
+            .args(flag)
+            .args(["-c", code]);
+        run(&mut cmd, "").await
+    };
+    for code in [
+        "grep RARE log | head -3; echo ${PIPESTATUS[*]}",
+        "grep row log | head -1; echo ${PIPESTATUS[*]}",
+        "grep -c row log; grep -vn row log; grep -xn last log; grep -i rare log",
+        "grep none log; echo $?; x=$(grep -n RARE log missing); echo $? $x",
+        "grep RARE log .env; grep -n RARE log log; grep -o RARE log; grep RARE - log <log",
+        "grep RARE log >&-; echo $?; cp log new; grep RARE log >>new; echo $?; tail -n 2 new",
+    ] {
+        let native = ask(Path::new("/bin/bash"), None, code).await?;
+        for flag in [None, Some("--no-fuse")] {
+            let own = ask(&program, flag, code).await?;
+            assert_eq!(own, native, "{flag:?} {code}");
+        }
+    }
+    // It waits with more rows than a pipe takes, so its name can be seen.
+    for (flag, file, name) in [
+        (None, "log", "jutils"),
+        (None, ".env", "grep"),
+        (Some("--no-fuse"), "log", "grep"),
+    ] {
+        let code = format!(
+            "grep row {file} | {{ read x; /usr/bin/pgrep -P $$ -x {name} >/dev/null; echo $?; }}"
+        );
+        let answer = ask(&program, flag, &code).await?;
+        assert_eq!(answer.stdout, b"0\n", "{flag:?} {file}");
+    }
+    Ok(())
+}
+
 /// Each folder search started one program for itself and one for each filter behind it.
 #[tokio::test]
 async fn folder_searches_with_grep_skip_children() -> io::Result<()> {

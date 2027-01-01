@@ -12,7 +12,7 @@ description: Fast Bash-style shell for macOS. Use it for shell commands with loo
 | Run a shell line with loops, pipes or variables | `jbash -c '...'` with the data as arguments: `jbash -c 'for f in "$@"; do ...; done' x "$file"` | `zsh`, `bash` |
 | Read and search inside a script | Plain `grep -rn`, `head`, `sed -n`, `wc`, `git status --short`, `git diff`, `git log --oneline`, `git grep`. They run inside JBash or through JUtils | A wrapper of your own |
 | Search a folder in a script | `~/.local/bin/jutils rg -n TEXT DIR`. Plain `rg` only when ripgrep is installed | `grep -r` with build output |
-| Read a file over 8 MiB | Name JUtils: `~/.local/bin/jutils grep -nE 'a\|b' LOG` | Plain `grep`, which starts the macOS program |
+| Search a file over 8 MiB | Plain `grep` with `-n`, `-c`, `-i`, `-v`, `-x`, `-h`, `-E` or `-F`. JUtils next to `jbash` runs it | `grep -w`, `-o` or `-A` and `sed -n '/x/p'`, which start the slow macOS program |
 | Several reads, no loop | `jutils batch`, see the skill `jutils` | A shell line for each |
 | Several slow commands at once | `jterm-jobs`, see the skill `jterm` | `a & b & wait` |
 | A test or a build | `jutils run COMMAND` or the runner of the project | `COMMAND \| tail` |

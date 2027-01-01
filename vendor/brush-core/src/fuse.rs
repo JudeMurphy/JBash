@@ -1452,7 +1452,24 @@ fn count(n: usize) -> Vec<u8> {
     format!("{n:8}\n").into_bytes()
 }
 
-/// The JUtils next to this shell searches folders with several readers, and with `-o` it finds the
+/// Whether this is a search with plain options that reads a file which is too large to search in
+/// the shell. macOS grep takes long there. With other options JUtils would only start it.
+fn large_file(shell: &Shell<impl ShellExtensions>, args: &[String]) -> bool {
+    let (options, mut words): (Vec<&String>, Vec<&String>) =
+        args.iter().partition(|arg| arg.starts_with('-') && arg.len() > 1);
+    let known = |arg: &&String| arg[1..].bytes().all(|b| b"nFEGcvxih".contains(&b));
+    let large = |file: &&String| {
+        fs::metadata(shell.absolute_path(Path::new(file.as_str())))
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 8 << 20)
+    };
+    // The first one is what it looks for.
+    words.drain(..words.len().min(1));
+    options.iter().all(known)
+        && words.iter().any(large)
+        && !words.iter().any(|file| jutils_reads::private_path(file.as_bytes()))
+}
+
+/// The JUtils next to this shell searches folders with several readers, and large files. With `-o` it finds the
 /// text around a word in milliseconds where macOS grep takes minutes for a file with long lines.
 /// What it does not know, it hands to `/usr/bin/grep` in the same process.
 pub(crate) fn folder_search(
@@ -1475,7 +1492,7 @@ pub(crate) fn folder_search(
         arg == "--recursive"
             || short && (arg.contains(['r', 'R']) || arg.contains('o') && parts())
     });
-    if !known
+    if !(known || large_file(shell, args))
         || !shell.options().fuse_pipelines
         || !files_of_any_size(shell)
     {

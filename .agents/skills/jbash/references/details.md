@@ -104,7 +104,7 @@ jbash -o pipefail -c '
 
 Supported candidates include `find -name` into `sort` with optional `head`, `find` or `cat` into `wc -l`, and literal `grep` into `head` or `wc -l`. Use simple words and double-quoted scalar operands. Physical walks include hidden and ignored paths. Use `-print0` with a NUL-aware consumer for arbitrary names. A newline count can overcount paths containing newlines.
 
-JBash checks that the commands resolve to supported macOS tools at runtime, including inside loops. Unsupported pipelines run normally, including their side effects. File reads above 8 MiB, custom commands, traps and tracing can prevent fusion. See [exact limits](https://github.com/JudeMurphy/JBash/blob/main/docs/guide.md#fuse-read-only-pipelines).
+JBash checks that the commands resolve to supported macOS tools at runtime, including inside loops. Unsupported pipelines run normally, including their side effects. A plain `grep` with `-n`, `-c`, `-i`, `-v`, `-x`, `-h`, `-E` or `-F` on a file above 8 MiB starts the `jutils` next to `jbash`. Other file reads above 8 MiB, custom commands, traps and tracing can prevent fusion. See [exact limits](https://github.com/JudeMurphy/JBash/blob/main/docs/guide.md#fuse-read-only-pipelines).
 
 For a new preview, use `head -n 5 file` or a JUtils `head` read. In existing `cat file | head -5` pipelines, JBash checks at most 64 KiB before deciding whether to run the programs. For a direct `grep ... | head ...`, the same threshold applies to the match output. A sparse search can still read the entire file. Keep the pipeline intact when its individual exit codes matter.
 
