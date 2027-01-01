@@ -2585,12 +2585,18 @@ async fn a_search_of_git_ends_when_head_has_its_lines() -> io::Result<()> {
     }
     // Another program that is called `git`, which JUtils starts.
     let other = home.join("other/git");
-    fs::write(&other, "#!/bin/bash\necho \"$0 $*\"\n/usr/bin/env\n/bin/ps -o args= -p $$\n")?;
+    fs::write(
+        &other,
+        "#!/bin/bash\necho \"$0 $*\"\n/usr/bin/env\n/bin/ps -o args= -p $$\n",
+    )?;
     fs::set_permissions(&other, fs::Permissions::from_mode(0o755))?;
     let code = "PATH=$HOME/other:$PATH; git grep foo | head -4711";
     let mut cmd = shell(&program, home);
     let out = String::from_utf8(run(cmd.args(["-c", code]), "").await?.stdout).unwrap();
-    assert!(out.contains("other/git grep foo\n") && out.contains("PATH="), "{out}");
+    assert!(
+        out.contains("other/git grep foo\n") && out.contains("PATH="),
+        "{out}"
+    );
     assert!(!out.contains("4711"), "{out}");
     Ok(())
 }
