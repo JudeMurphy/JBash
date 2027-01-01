@@ -345,7 +345,7 @@ impl Execute for ast::CompoundList {
 }
 
 /// Executes a list. Only what the shortcut refuses needs a future of its own.
-async fn run_list(
+pub(crate) async fn run_list(
     list: &ast::CompoundList,
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
@@ -2035,12 +2035,14 @@ impl Execute for ast::CompoundCommand {
                 Ok(ExecutionResult::new(u8::from(!holds)))
             }
             Self::ForClause(_)
+            | Self::SelectClause(_)
             | Self::WhileClause(_)
             | Self::UntilClause(_)
             | Self::ArithmeticForClause(_) => {
                 *shell.loops_mut() += 1;
                 let result = match self {
                     Self::ForClause(f) => f.execute(shell, params).await,
+                    Self::SelectClause(s) => crate::select::execute(s, shell, params).await,
                     Self::WhileClause(w) => (WhileOrUntil::While, w).execute(shell, params).await,
                     Self::UntilClause(u) => (WhileOrUntil::Until, u).execute(shell, params).await,
                     Self::ArithmeticForClause(a) => a.execute(shell, params).await,
@@ -2158,6 +2160,61 @@ impl Execute for ast::CoprocessCommand {
     }
 }
 
+/// JBash: as in Bash a loop whose variable has no valid name fails, and the script goes on.
+pub(crate) fn check_loop_name(
+    name: &str,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Option<ExecutionResult> {
+    if valid_variable_name(name) {
+        return None;
+    }
+    let _ = writeln!(
+        params.stderr(shell),
+        "error: `{name}': not a valid identifier"
+    );
+    shell.set_last_exit_status(1);
+    Some(ExecutionResult::general_error())
+}
+
+/// Returns the words of a `for` or `select`, which are the positional parameters without `in`.
+pub(crate) async fn loop_values(
+    each: &ast::ForClauseCommand,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Result<Vec<String>, error::Error> {
+    match &each.values {
+        Some(values) => expand_words(shell, params, values).await,
+        None => Ok(shell.current_shell_args().to_vec()),
+    }
+}
+
+/// Sets the variable of a `for` or `select`. Returns the result of the loop if that ends it.
+pub(crate) async fn set_loop_variable(
+    name: &str,
+    value: String,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> Result<Option<ExecutionResult>, error::Error> {
+    let lookup = EnvironmentLookup::Anywhere;
+    let value = arithmetic::integer_value(shell, params, name, lookup, value).await?;
+    let updated = shell.env_mut().update_or_add(
+        name,
+        ShellValueLiteral::Scalar(value),
+        |_| Ok(()),
+        lookup,
+        EnvironmentScope::Global,
+    );
+    let Err(err) = updated else {
+        return Ok(None);
+    };
+    if !err.is_readonly() {
+        return Err(err);
+    }
+    let _ = shell.display_error(&mut params.stderr(shell), &err);
+    Ok(Some(err.into_result(shell)))
+}
+
 #[async_trait::async_trait]
 impl Execute for ast::ForClauseCommand {
     async fn execute(
@@ -2167,14 +2224,10 @@ impl Execute for ast::ForClauseCommand {
     ) -> Result<ExecutionResult, error::Error> {
         let mut result = ExecutionResult::success();
 
-        // If we were given explicit words to iterate over, then expand them all, with splitting
-        // enabled.
-        let expanded_values = if let Some(unexpanded_values) = &self.values {
-            expand_words(shell, params, unexpanded_values).await?
-        } else {
-            // Otherwise, we use the current positional parameters.
-            shell.current_shell_args().to_vec()
-        };
+        if let Some(failed) = check_loop_name(&self.variable_name, shell, params) {
+            return Ok(failed);
+        }
+        let expanded_values = loop_values(self, shell, params).await?;
 
         let code = hot::Loop {
             until: false,

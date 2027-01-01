@@ -48,6 +48,7 @@ mod prompt;
 mod quick;
 mod regex;
 pub mod results;
+mod select;
 mod shell;
 pub mod sourceinfo;
 pub mod sys;

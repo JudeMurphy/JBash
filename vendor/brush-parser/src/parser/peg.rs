@@ -106,6 +106,7 @@ peg::parser! {
             b:brace_group() { ast::CompoundCommand::BraceGroup(b) } /
             s:subshell() { ast::CompoundCommand::Subshell(s) } /
             f:for_clause() { ast::CompoundCommand::ForClause(f) } /
+            non_posix_extensions_enabled() s:select_clause() { ast::CompoundCommand::SelectClause(s) } /
             c:case_clause() { ast::CompoundCommand::CaseClause(c) } /
             i:if_clause() { ast::CompoundCommand::IfClause(i) } /
             w:while_clause() { ast::CompoundCommand::WhileClause(w) } /
@@ -179,19 +180,20 @@ peg::parser! {
                 ast::CompoundList(items)
             }
 
-        rule for_clause() -> ast::ForClauseCommand =
-            s:specific_word("for") n:name() linebreak() _in() w:wordlist()? sequential_sep() d:do_group() {
-                let start = s.location();
-                let end = &d.loc;
-                let loc = SourceSpan::within(start, end);
+        rule for_clause() -> ast::ForClauseCommand = each_clause("for")
+
+        // N.B. The select command is a non-sh extension.
+        rule select_clause() -> ast::ForClauseCommand = each_clause("select")
+
+        rule each_clause(keyword: &str) -> ast::ForClauseCommand =
+            s:specific_word(keyword) n:name() w:each_values()? d:arithmetic_for_body() {
+                let loc = SourceSpan::within(s.location(), &d.loc);
                 ast::ForClauseCommand { variable_name: n.to_owned(), values: w, body: d, loc }
-            } /
-            s:specific_word("for") n:name() sequential_sep()? d:do_group() {
-                let start = s.location();
-                let end = &d.loc;
-                let loc = SourceSpan::within(start, end);
-                ast::ForClauseCommand { variable_name: n.to_owned(), values: None, body: d, loc }
             }
+
+        // JBash: `in` without a word gives nothing, not the positional parameters.
+        rule each_values() -> Vec<ast::Word> =
+            linebreak() _in() w:wordlist()? &sequential_sep() { w.unwrap_or_default() }
 
         // N.B. The arithmetic for loop is a non-sh extension.
         rule arithmetic_for_clause() -> ast::ArithmeticForClauseCommand =
@@ -217,7 +219,7 @@ peg::parser! {
 
         rule arithmetic_for_body() -> ast::DoGroupCommand =
             sequential_sep()? body:do_group() { body } /
-            body:brace_group() { ast::DoGroupCommand { list: body.list, loc: body.loc } }
+            sequential_sep()? body:brace_group() { ast::DoGroupCommand { list: body.list, loc: body.loc } }
 
         rule extended_test_command() -> ast::ExtendedTestExprCommand =
             s:specific_word("[[") linebreak() expr:extended_test_expression() e:specific_word("]]") {

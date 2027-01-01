@@ -246,6 +246,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-width",
  "uuid",
  "uzers",
  "whoami",

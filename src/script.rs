@@ -142,7 +142,7 @@ impl Open {
         let first = text.trim_start().split([' ', '\t', '\n', ';']).next();
         let end = match first.unwrap_or_default() {
             "if" => "fi",
-            "for" | "while" | "until" => "done",
+            "for" | "select" | "while" | "until" => "done",
             "case" => "esac",
             _ => "}",
         };

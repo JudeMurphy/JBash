@@ -222,6 +222,7 @@ async fn ctrl_c_ends_the_line_and_not_the_shell() -> io::Result<()> {
         "echo 'g'o; while :; do :; done; echo no",
         "echo 'g'o; while :; do echo x; done >/dev/null; echo no",
         "echo 'g'o; read x; echo no",
+        "echo 'g'o; select x in a b; do echo $x; done; echo no",
         "sleep 30 & echo 'g'o; wait; echo no",
         "echo 'g'o; cat < p; echo no",
         "echo 'g'o; cat < <(sleep 30); echo no",

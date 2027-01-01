@@ -427,6 +427,8 @@ pub enum CompoundCommand {
     Subshell(SubshellCommand),
     /// A for clause, which loops over a set of values.
     ForClause(ForClauseCommand),
+    /// JBash: a select clause, which asks for one of a set of values until its input ends.
+    SelectClause(ForClauseCommand),
     /// A case clause, which selects a command based on a value and a set of
     /// pattern-based filters.
     CaseClause(CaseClauseCommand),
@@ -451,7 +453,7 @@ impl SourceLocation for CompoundCommand {
             Self::ArithmeticForClause(a) => a.location(),
             Self::BraceGroup(b) => b.location(),
             Self::Subshell(s) => s.location(),
-            Self::ForClause(f) => f.location(),
+            Self::ForClause(f) | Self::SelectClause(f) => f.location(),
             Self::CaseClause(c) => c.location(),
             Self::IfClause(i) => i.location(),
             Self::WhileClause(w) => w.location(),
@@ -473,7 +475,8 @@ impl Display for CompoundCommand {
                 write!(f, "{brace_group_command}")
             }
             Self::Subshell(subshell_command) => write!(f, "{subshell_command}"),
-            Self::ForClause(for_clause_command) => write!(f, "{for_clause_command}"),
+            Self::ForClause(each) => each.write("for", f),
+            Self::SelectClause(each) => each.write("select", f),
             Self::CaseClause(case_clause_command) => {
                 write!(f, "{case_clause_command}")
             }
@@ -578,23 +581,37 @@ impl SourceLocation for ForClauseCommand {
     }
 }
 
+impl ForClauseCommand {
+    /// JBash: writes the part before the body, as Bash prints it.
+    ///
+    /// # Arguments
+    ///
+    /// * `keyword` - `for` or `select`.
+    /// * `f` - Where to write to.
+    pub fn write_head(&self, keyword: &str, f: &mut impl std::fmt::Write) -> std::fmt::Result {
+        write!(f, "{keyword} {} in ", self.variable_name)?;
+        let Some(values) = &self.values else {
+            return f.write_str("\"$@\"");
+        };
+        for (i, value) in values.iter().enumerate() {
+            if i > 0 {
+                f.write_char(' ')?;
+            }
+            write!(f, "{value}")?;
+        }
+        Ok(())
+    }
+
+    fn write(&self, keyword: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.write_head(keyword, f)?;
+        writeln!(f, ";")?;
+        write!(f, "{}", self.body)
+    }
+}
+
 impl Display for ForClauseCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "for {} in ", self.variable_name)?;
-
-        if let Some(values) = &self.values {
-            for (i, value) in values.iter().enumerate() {
-                if i > 0 {
-                    write!(f, " ")?;
-                }
-
-                write!(f, "{value}")?;
-            }
-        }
-
-        writeln!(f, ";")?;
-
-        write!(f, "{}", self.body)
+        self.write("for", f)
     }
 }
 

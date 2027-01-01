@@ -37,7 +37,7 @@ Run a script you already have by putting `jbash` in front of it.
 ~/.local/bin/jbash my-script.sh
 ```
 
-JBash doesn't replace Bash everywhere. `select` doesn't work, for example, and a few other features behave differently. Check the [differences](docs/compatibility.md) and keep Bash for scripts that need them.
+JBash doesn't replace Bash everywhere. A few features behave differently. Check the [differences](docs/compatibility.md) and keep Bash for scripts that need them.
 
 ## Install
 
