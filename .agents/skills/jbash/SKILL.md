@@ -20,6 +20,7 @@ description: Fast Bash-style shell for macOS. Use it for shell commands with loo
 
 ## Know this
 
+- `grep -r` leaves out private names such as `.env` and `.git`. `jbash --no-fuse -c '...'` searches them.
 - A few rare things differ from Bash. [All differences](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md).
 - Save `$?` and `PIPESTATUS` in one assignment right after the pipeline.
 - A job started with `&` goes on after the script. Give one that is to stay `>FILE 2>&1`, and check the others with `wait "$pid"`.
