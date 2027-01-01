@@ -255,8 +255,6 @@ dependencies = [
 [[package]]
 name = "brush-interactive"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2beba625526bcfc9298aa37e08286191045da4adfdc9604ff8ae9b2d4cc3d40"
 dependencies = [
  "bon",
  "brush-core",

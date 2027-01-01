@@ -38,6 +38,7 @@ codegen-units = 1
 [patch.crates-io]
 brush-core = { path = "vendor/brush-core" }
 brush-parser = { path = "vendor/brush-parser" }
+brush-interactive = { path = "vendor/brush-interactive" }
 
 [dev-dependencies]
 nix = { version = "0.31", features = ["event", "feature", "fs", "poll", "process", "resource", "signal", "term"] }
