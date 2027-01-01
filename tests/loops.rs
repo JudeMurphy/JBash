@@ -457,3 +457,35 @@ async fn patterns_on_a_long_text_take_little_memory() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Each subshell with a file copied the whole shell, also for a single `echo`.
+#[tokio::test]
+async fn a_file_does_not_make_a_plain_subshell_slow() -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    like_bash(&[
+        "(echo a) >f; (echo b) >>f; (printf c) >>f 2>&1; (echo d) >|f.d; cat f f.d; (echo e) >&-; echo $?",
+        "(echo a) >no/such 2>/dev/null; echo $?; (echo a) >f 2>no/such; echo $?; cat f; (echo a) &>g; cat g",
+        "set -C; (echo a) >f; (echo b) >f; echo $?; cat f; set -e; (echo b) >f; echo no",
+        "f() (echo a) >f; f; cat f; (echo b) 3>g >&3; cat g; for i in 1 2; do (echo c) >&2; done 2>&1",
+    ])
+    .await?;
+    let home = TempDir::new()?;
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let mut best = [Duration::MAX; 2];
+    for _ in 0..5 {
+        for (time, file) in best.iter_mut().zip(["", ">&2"]) {
+            let code = format!("for i in {{1..20000}}; do (echo a) {file}; done >/dev/null 2>&1");
+            let mut cmd = shell(&own, home.path());
+            let start = Instant::now();
+            let output = finish(cmd.args(["-c", &code]).spawn()?, 20).await?;
+            *time = start.elapsed().min(*time);
+            assert!(output.status.success());
+        }
+    }
+    println!("{best:?}");
+    assert!(
+        best[1] * 2 < best[0] * 3,
+        "without and with a file: {best:?}"
+    );
+    Ok(())
+}

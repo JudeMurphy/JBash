@@ -1392,7 +1392,7 @@ pub(crate) async fn invoke_shell_function(
         (Some(result), _) => Ok(result),
         (None, Some((list, redirects))) => {
             let params = context.params.clone();
-            Box::pin(interp::run_redirected_subshell(list, redirects, &shell, params)).await
+            Box::pin(interp::run_redirected_subshell(list, redirects, &mut shell, params)).await
         }
         (None, None) => body.execute(&mut shell, &context.params).await,
     };

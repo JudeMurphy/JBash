@@ -1104,14 +1104,69 @@ async fn open_own_files(
     None
 }
 
+/// A single literal writer has no shell state to isolate. Returns its builtin, name and word.
+fn literal_subshell<'a, SE: extensions::ShellExtensions>(
+    list: &'a ast::CompoundList,
+    shell: &Shell<SE>,
+) -> Option<(crate::builtins::Registration<SE>, &'a str, &'a str)> {
+    if let [item] = list.0.as_slice()
+        && let Some(cmd) = simple_sync_command(item)
+        && cmd.prefix.is_none()
+        && let Some(name) = &cmd.word_or_name
+        && let Some([CommandPrefixOrSuffixItem::Word(word)]) =
+            cmd.suffix.as_ref().map(|suffix| suffix.0.as_slice())
+    {
+        let builtin = commands::literal_writer(shell, &name.value, &word.value)?;
+        return Some((builtin, &name.value, &word.value));
+    }
+    None
+}
+
+/// Runs what [`literal_subshell`] has returned, with the output and errors of the subshell.
+async fn run_literal_subshell<SE: extensions::ShellExtensions>(
+    (builtin, name, word): (crate::builtins::Registration<SE>, &str, &str),
+    shell: &mut Shell<SE>,
+    params: &ExecutionParameters,
+) -> Result<ExecutionResult, error::Error> {
+    let args = vec![
+        CommandArg::String(name.to_owned()),
+        CommandArg::String(word.to_owned()),
+    ];
+    let context = commands::ExecutionContext::new(shell, name.to_owned(), params.clone());
+    let result = commands::execute_builtin_command(&builtin, context, args).await;
+    Ok(shell.end_subshell(result, || Some(params.stderr(shell))))
+}
+
+/// JBash: whether the redirection has a plain name or number, so that the shell can open it for a
+/// subshell: nothing is worked out that could change it or go wrong in it.
+fn has_literal_target(redirect: &ast::IoRedirect) -> bool {
+    use ast::IoFileRedirectTarget::{Duplicate, Fd, Filename};
+    match redirect {
+        ast::IoRedirect::File(_, _, Fd(_)) => true,
+        ast::IoRedirect::File(_, _, Filename(word) | Duplicate(word))
+        | ast::IoRedirect::OutputAndError(word, _) => {
+            crate::literal::literal(word.value.as_bytes())
+        }
+        _ => false,
+    }
+}
+
 /// JBash: runs a subshell with redirections. As in Bash it opens its files itself, so that what
 /// their names change or get wrong stays in there.
 pub(crate) async fn run_redirected_subshell(
     list: &ast::CompoundList,
     redirects: &ast::RedirectList,
-    shell: &Shell<impl extensions::ShellExtensions>,
+    shell: &mut Shell<impl extensions::ShellExtensions>,
     mut params: ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
+    if redirects.0.iter().all(has_literal_target)
+        && let Some(writer) = literal_subshell(list, shell)
+    {
+        return match open_own_files(&redirects.0, shell, &mut params).await {
+            Some(failed) => Ok(failed),
+            None => run_literal_subshell(writer, shell, &params).await,
+        };
+    }
     let mut subshell = shell.clone();
     *subshell.loops_mut() = 0;
     if let Some(failed) = open_own_files(&redirects.0, &mut subshell, &mut params).await {
@@ -1834,7 +1889,8 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                 // JBash: in a pipeline the subshell is there already.
                 if let (ast::CompoundCommand::Subshell(sub), Some(redirects)) =
                     (compound, redirects)
-                    && let commands::ShellForCommand::ParentShell(shell) = &pipeline_context.shell
+                    && let commands::ShellForCommand::ParentShell(shell) =
+                        &mut pipeline_context.shell
                 {
                     let result = run_redirected_subshell(&sub.list, redirects, shell, params);
                     return Ok(Box::pin(result).await?.into());
@@ -1928,24 +1984,8 @@ impl Execute for ast::CompoundCommand {
                 run_list(list, shell, params).await
             }
             Self::Subshell(ast::SubshellCommand { list, .. }) => {
-                // A single literal writer has no shell state to isolate. Invoke
-                // the registered builtin for the same output and error handling.
-                if let [item] = list.0.as_slice()
-                    && let Some(cmd) = simple_sync_command(item)
-                    && cmd.prefix.is_none()
-                    && let Some(name) = &cmd.word_or_name
-                    && let Some([CommandPrefixOrSuffixItem::Word(word)]) =
-                        cmd.suffix.as_ref().map(|suffix| suffix.0.as_slice())
-                    && let Some(builtin) = commands::literal_writer(shell, &name.value, &word.value)
-                {
-                    let args = vec![
-                        CommandArg::String(name.value.clone()),
-                        CommandArg::String(word.value.clone()),
-                    ];
-                    let context =
-                        commands::ExecutionContext::new(shell, name.value.clone(), params.clone());
-                    let result = commands::execute_builtin_command(&builtin, context, args).await;
-                    return Ok(shell.end_subshell(result, || Some(params.stderr(shell))));
+                if let Some(writer) = literal_subshell(list, shell) {
+                    return run_literal_subshell(writer, shell, params).await;
                 }
                 // Clone off a new subshell, and run the body of the subshell there.
                 // TODO(source-info): Do we need to reset the line number?
