@@ -2793,3 +2793,15 @@ async fn a_builtin_writes_to_the_input() -> io::Result<()> {
     )])
     .await
 }
+
+/// `[]` and `a[]b` stayed with `nullglob` and were no error with `failglob`.
+#[tokio::test]
+async fn brackets_are_a_pattern() -> io::Result<()> {
+    like_bash(&[
+        "shopt -s nullglob; echo [] a[]b [!]z [^] []] [; echo \"[\"a\"]\" [\"\"] \\[] [\\] '['] a[ b] ]a[",
+        "shopt -s nullglob; >a; x=; y=a; echo [$x] [$y] [\"$x\"] [\"$y\"]; a=([] x[1]); echo ${#a[@]}; for i in [] b; do echo $i; done",
+        ">'[]'; >'a[]b'; echo [] a[]b x[]; shopt -s nullglob; echo [] a[]b x[]; set -f; echo x[]",
+        "echo x[] [] [!]; case [] in []) echo m;; esac; shopt -s failglob; echo x[]; echo no",
+    ])
+    .await
+}

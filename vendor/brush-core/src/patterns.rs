@@ -313,9 +313,8 @@ impl Pattern {
             PatternPiece::Literal(_) => None,
         });
         unquoted.clone().any(|s| is_glob(s))
-            || pieces.len() > 1
-                && unquoted.any(|s| s.contains(['[', '(']))
-                && is_glob(&join_pieces(pieces))
+            || unquoted.any(|s| s.contains(['[', '(']))
+                && (has_brackets(pieces) || pieces.len() > 1 && is_glob(&join_pieces(pieces)))
     }
 
     /// Expands the pattern into a list of matching file paths.
@@ -627,6 +626,27 @@ fn join_pieces(pieces: &[PatternPiece]) -> String {
         }
     }
     pattern
+}
+
+/// JBash: returns whether a `[` has a `]` somewhere behind it. That is enough for Bash to look for
+/// files, also in `[]`, which matches only itself.
+fn has_brackets(pieces: &[PatternPiece]) -> bool {
+    let mut open = false;
+    for piece in pieces {
+        let PatternPiece::Pattern(text) = piece else {
+            continue;
+        };
+        let mut bytes = text.bytes();
+        while let Some(byte) = bytes.next() {
+            match byte {
+                b'\\' => drop(bytes.next()),
+                b'[' => open = true,
+                b']' if open => return true,
+                _ => (),
+            }
+        }
+    }
+    false
 }
 
 /// Checks whether a string contains glob metacharacters that would trigger
