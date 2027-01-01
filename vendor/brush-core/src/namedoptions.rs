@@ -155,7 +155,7 @@ static SET_OPTIONS: LazyLock<HashMap<&'static str, ShellOptionDef>> = LazyLock::
         (
             "i",
             ShellOptionDef::new(
-                |options| options.interactive,
+                |options| options.interactive || options.part_of_interactive,
                 |options, value| options.interactive = value,
             ),
         ),
@@ -169,8 +169,12 @@ static SET_OPTIONS: LazyLock<HashMap<&'static str, ShellOptionDef>> = LazyLock::
         (
             "m",
             ShellOptionDef::new(
-                |options| options.enable_job_control,
-                |options, value| options.enable_job_control = value,
+                |options| options.enable_job_control || options.part_of_job,
+                |options, value| {
+                    options.enable_job_control = value;
+                    options.inherited_job_control = false;
+                    options.part_of_job &= value;
+                },
             ),
         ),
         (
@@ -358,8 +362,12 @@ static SET_O_OPTIONS: LazyLock<HashMap<&'static str, ShellOptionDef>> = LazyLock
         (
             "monitor",
             ShellOptionDef::new(
-                |options| options.enable_job_control,
-                |options, value| options.enable_job_control = value,
+                |options| options.enable_job_control || options.part_of_job,
+                |options, value| {
+                    options.enable_job_control = value;
+                    options.inherited_job_control = false;
+                    options.part_of_job &= value;
+                },
             ),
         ),
         (

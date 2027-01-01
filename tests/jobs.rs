@@ -1383,3 +1383,36 @@ async fn jobs_and_their_substitutions_end_in_any_order() -> io::Result<()> {
     futures::future::try_join_all(runs).await?;
     Ok(())
 }
+
+/// After `set -m` a job had no process group of its own: `kill -- -$!` found none, and `kill %1` left
+/// the `sleep` of `{ sleep 5; } &` behind.
+#[tokio::test]
+async fn jobs_have_their_own_process_group_after_set_m() -> io::Result<()> {
+    // The program says itself that it runs, as a kill before that misses it in Bash, too. It holds the
+    // FIFO open, so the last `read` sees its end only when it is gone.
+    const SLEEP: &str = "/bin/sh -c 'exec 4>p; exec /bin/sleep 30'";
+    let ends = |job: String, kill: &str| {
+        format!(
+            "exec 2>/dev/null; mkfifo p; set -m; {job} & exec 3<p; {kill}; wait $!; echo $?; read -t 5 x <&3; echo $?"
+        )
+    };
+    let group = |job: String| {
+        format!(
+            "{job} & exec 3<p; [ $(/bin/ps -o pgid= -p $!) = $! ] && echo own || echo shared; kill $!"
+        )
+    };
+    let program = || SLEEP.to_string();
+    let codes = [
+        ends(program(), "kill -- -$!"),
+        ends(format!("{{ {SLEEP}; }}"), "kill %1"),
+        ends(format!("{{ {SLEEP}; echo no; }}"), "kill -- -$!"),
+        ends(format!("({SLEEP}; echo no)"), "kill -INT %1"),
+        ends(format!("{{ {SLEEP}; }} | {{ cat; }}"), "kill %1"),
+        format!("mkfifo p; set -m; {}", group(program())),
+        format!("mkfifo p; (set -m; {})", group(program())),
+        format!("mkfifo p; set -m; ({})", group(program())),
+        format!("mkfifo p; set -m; set +m; {}", group(program())),
+        "set -m; { exit 3; } & fg %1 >/dev/null; echo $?".into(),
+    ];
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}

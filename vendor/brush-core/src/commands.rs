@@ -929,6 +929,15 @@ pub(crate) fn execute_external_command(
 
     match context.shell.process_launcher().spawn(request) {
         Ok(child) => {
+            // JBash: also a job that doesn't read from the terminal gets its keys.
+            if new_pg
+                && !child_stdin_is_terminal
+                && context.params.line.is_some()
+                && context.shell.options().interactive
+                && let Some(group) = child.pgid()
+            {
+                let _ = sys::terminal::move_to_foreground(group);
+            }
             // Pipelines report this themselves, but not what `exec` and `command` start.
             context.shell.programs_started();
             Ok(ExecutionSpawnResult::StartedProcess(child))

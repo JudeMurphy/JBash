@@ -238,7 +238,10 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             folder: self.folder.clone(),
             env: self.env.clone(),
             funcs: self.funcs.clone(),
-            options: self.options.clone(),
+            options: RuntimeOptions {
+                inherited_job_control: self.options.enable_job_control,
+                ..self.options.clone()
+            },
             jobs: self.jobs.for_subshell(),
             aliases: self.aliases.clone(),
             last_exit_status: self.last_exit_status,

@@ -192,6 +192,14 @@ pub struct RuntimeOptions {
     // Options set by the shell.
     /// Whether or not the shell is interactive.
     pub interactive: bool,
+    /// JBash: whether this is a part of a job of an interactive shell. `$-` shows it as in Bash.
+    pub part_of_interactive: bool,
+    /// JBash: the same for a shell that controls jobs.
+    pub part_of_job: bool,
+    /// JBash: whether `set -m` came in the shell that this is a subshell of. Its jobs get no process
+    /// group of their own then.
+    /// shortcut: `set -m` again in such a subshell changes nothing, `set -o monitor` does.
+    pub inherited_job_control: bool,
     /// Whether commands are being read from stdin.
     pub read_commands_from_stdin: bool,
     /// Whether the shell is in command string mode (-c).
@@ -210,6 +218,16 @@ impl RuntimeOptions {
     /// JBash: returns whether the shell runs the last command of a pipeline itself.
     pub(crate) const fn runs_last_stage(&self) -> bool {
         self.run_last_pipeline_cmd_in_current_shell && !self.enable_job_control
+    }
+
+    /// JBash: makes this the options of a process that is a part of a job. Only the shell that
+    /// has started it controls jobs and the terminal.
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn leave_jobs_to_parent(&mut self) {
+        self.part_of_interactive |= self.interactive;
+        self.part_of_job |= self.enable_job_control;
+        self.interactive = false;
+        self.enable_job_control = false;
     }
 
     /// Creates a default set of runtime options based on the given creation options.

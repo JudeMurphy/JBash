@@ -150,7 +150,7 @@ fn interpret(args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
             .thread_stack_size(256 << 20)
             .build()
     };
-    let runtime = if args.interactive || args.session {
+    let runtime = if args.session {
         build()?
     } else {
         brush_core::background::with_processes(build)?

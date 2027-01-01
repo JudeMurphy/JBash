@@ -177,6 +177,16 @@ pub(crate) fn mask_sigttou() -> Result<(), error::Error> {
     Ok(())
 }
 
+/// JBash: whether this is a part of a job, which stops and goes on as a whole.
+static PART_OF_JOB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// JBash: says that another shell controls the job of this process. It then doesn't look whether
+/// its programs have stopped.
+#[cfg(target_os = "macos")]
+pub(crate) fn leave_stops_to_parent() {
+    PART_OF_JOB.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Returns whether the given child process has stopped, consuming its stop status, and leaving
 /// other children's stops to whoever waits on them. On NetBSD and OpenBSD, where one child
 /// can't be looked at (see `waitid_one`), any child's stop counts, as before.
@@ -187,6 +197,9 @@ pub(crate) fn mask_sigttou() -> Result<(), error::Error> {
 pub(crate) fn poll_for_stopped_children(
     pid: sys::process::ProcessId,
 ) -> Result<bool, error::Error> {
+    if PART_OF_JOB.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(false);
+    }
     let mut found_stopped = false;
 
     loop {
@@ -214,6 +227,9 @@ pub(crate) fn poll_for_stopped_children(
 ///
 /// * `pid` - The child's process ID.
 pub(crate) fn poll_for_stopped_child(pid: sys::process::ProcessId) -> Result<bool, error::Error> {
+    if PART_OF_JOB.load(std::sync::atomic::Ordering::Relaxed) {
+        return Ok(false);
+    }
     let flags = nix::sys::wait::WaitPidFlag::WUNTRACED | nix::sys::wait::WaitPidFlag::WNOHANG;
     match waitid_one(pid, flags) {
         Ok(nix::sys::wait::WaitStatus::Stopped(..)) => Ok(true),

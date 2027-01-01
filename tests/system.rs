@@ -213,6 +213,37 @@ async fn a_background_pipeline_comes_to_the_foreground() -> io::Result<()> {
     t.command(b"kill -0 $p 2>/dev/null; echo gone=$?", "gone=1")
 }
 
+/// Ctrl-Z did nothing to a pipeline with a part that the shell runs itself, such as
+/// `ls | while read x; do sleep 2; done`, `printf 'a\n' | less` or `{ sleep 2; } | cat`.
+#[tokio::test]
+async fn ctrl_z_stops_pipelines_with_shell_code() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    fs::write(tmp.path().join(".bashrc"), "PS1='READY> '\n")?;
+    let mut t = Terminal::open(tmp.path())?;
+    t.until(b"READY> ")?;
+    for line in [
+        "/bin/echo a | while read x; do echo 'g'o; /bin/sleep 30; done",
+        "echo a | /bin/sh -c 'echo \"g\"o; exec /bin/sleep 30'",
+        "{ echo 'g'o >&2; /bin/sleep 30; } | /bin/cat",
+        "(echo 'g'o; /bin/sleep 30)",
+        "/bin/sh -c 'echo \"g\"o; exec /bin/sleep 30' </dev/null",
+    ] {
+        t.master.write_all(line.as_bytes())?;
+        t.master.write_all(b"\r")?;
+        t.until(b"\ngo\r\n")?;
+        t.master.write_all(b"\x1a")?;
+        t.until(b"READY> ")?;
+        t.command(b"echo $?; jobs | /usr/bin/grep -c Stopped", "146\r\n1")?;
+        t.master.write_all(b"fg\r")?;
+        t.until(b"30")?;
+        t.job_runs().await?;
+        t.master.write_all(b"\x03")?;
+        t.until(b"READY> ")?;
+        t.command(b"echo $? $(jobs -p)", "130")?;
+    }
+    Ok(())
+}
+
 /// `if sleep 5; then …; else echo no; fi` ended with Ctrl-C, where Bash runs the other part.
 #[tokio::test]
 async fn ctrl_c_makes_the_condition_of_an_if_false() -> io::Result<()> {

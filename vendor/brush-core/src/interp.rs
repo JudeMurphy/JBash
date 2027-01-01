@@ -11,6 +11,8 @@ use crate::env::{EnvironmentLookup, EnvironmentScope, valid_variable_name};
 use crate::extensions::TaskSpawner as _;
 use crate::hot;
 use crate::openfiles::{OpenFile, OpenFiles};
+#[cfg(target_os = "macos")]
+use crate::processes::ProcessGroup;
 use crate::quick;
 use crate::results::{
     ExecutionExitCode, ExecutionResult, ExecutionSpawnResult, ExecutionWaitResult,
@@ -511,7 +513,12 @@ async fn run_pipeline(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
+    #[cfg(target_os = "macos")]
+    let is_job = |command: &ast::Command| needs_own_shell(command, shell, params);
+    #[cfg(not(target_os = "macos"))]
+    let is_job = |_: &ast::Command| false;
     if let [command @ ast::Command::Compound(compound, None)] = pipeline.seq.as_slice()
+        && !is_job(command)
         && !pipeline.bang
         && pipeline.timed.is_none()
         && !shell.options().do_not_execute_commands
@@ -613,8 +620,7 @@ async fn background_pipeline<'a, SE: extensions::ShellExtensions>(
         return None;
     }
     #[cfg(target_os = "macos")]
-    let any =
-        parts.len() > 1 && !shell.options().enable_job_control && sys::unix::fork::is_possible();
+    let any = parts.len() > 1 && sys::unix::fork::is_possible();
     #[cfg(not(target_os = "macos"))]
     let any = false;
     for part in parts {
@@ -723,10 +729,7 @@ async fn opens_fifo<SE: extensions::ShellExtensions>(
     }
     // A process of its own opens them itself.
     #[cfg(target_os = "macos")]
-    if stage_needs_process(command, shell)
-        && !shell.options().interactive
-        && sys::unix::fork::is_possible()
-    {
+    if stage_needs_process(command, shell) && sys::unix::fork::is_possible() {
         return false;
     }
     true
@@ -821,6 +824,12 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
     let mut list = list.clone();
     list.first.bang &= !list.additional.is_empty();
     let keeps_input = keeps_input(&list, shell, params);
+    // `set -m` may have come after the parameters. In a subshell Bash doesn't control jobs.
+    let mut params = Cow::Borrowed(params);
+    if shell.options().enable_job_control && !shell.options().inherited_job_control {
+        params.to_mut().process_group_policy = ProcessGroupPolicy::NewProcessGroup;
+    }
+    let params = &*params;
     let mut sub = shell.clone();
     sub.options_mut().interactive = false;
     sub.alone = is_simple(&list) && !shell.is_subshell();
@@ -834,6 +843,7 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
         return Ok(spawn_async_ao_list_in_task(list, title, shell, params, true));
     };
     let mut child_params = params.clone();
+    child_params.line = None;
     if !keeps_input {
         child_params.set_fd(OpenFiles::STDIN_FD, openfiles::null()?);
     }
@@ -974,10 +984,19 @@ fn take_redirects(list: &mut ast::AndOrList) -> Vec<ast::IoRedirect> {
 fn start_process<SE: extensions::ShellExtensions>(
     job: &mut Option<(ast::AndOrList, Shell<SE>, ExecutionParameters)>,
     background: bool,
+    group: ProcessGroup,
 ) -> Option<crate::processes::ChildProcess> {
     let folder = job.as_ref()?.1.folder.clone();
-    let started = sys::unix::fork::start(job, folder, move |(mut list, mut shell, mut params)| {
+    let prepare = move |(mut list, mut shell, mut params): (_, Shell<SE>, ExecutionParameters)| {
         // Only the new process gets here.
+        let options = shell.options_mut();
+        // A job with a group of its own gets no interrupts that are meant for others.
+        let background = background && !options.enable_job_control;
+        if options.enable_job_control || options.interactive {
+            options.leave_jobs_to_parent();
+            sys::signal::leave_stops_to_parent();
+        }
+        params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
         shell.folder.settle();
         shell.traps_mut().own_process = true;
         let mut files = openfiles::Unshared::default();
@@ -1024,8 +1043,8 @@ fn start_process<SE: extensions::ShellExtensions>(
             background::finish().await;
             result.exit_code.into()
         })
-    });
-    started.ok()
+    };
+    sys::unix::fork::start(job, folder, group, prepare).ok()
 }
 
 /// JBash: whether a subshell has to be a process of its own. Others can tell when it asks for
@@ -1101,6 +1120,69 @@ fn stage_needs_process(
     }
 }
 
+/// JBash: whether a part of a job is to be a process, as the job belongs to a line that somebody
+/// typed. Only then Ctrl-Z stops all of it.
+#[cfg(target_os = "macos")]
+fn is_typed_job(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> bool {
+    params.line.is_some()
+        && shell.options().interactive
+        && shell.options().enable_job_control
+        && sys::unix::fork::is_possible()
+}
+
+/// JBash: whether a command that somebody typed is a job with a shell of its own: `( … )`, or a
+/// program with a redirection such as `< <( … )`, which then ends together with it.
+#[cfg(target_os = "macos")]
+fn needs_own_shell(
+    command: &ast::Command,
+    shell: &Shell<impl extensions::ShellExtensions>,
+    params: &ExecutionParameters,
+) -> bool {
+    use ast::IoFileRedirectTarget::ProcessSubstitution;
+    let fits = match command {
+        ast::Command::Compound(compound, _) => {
+            matches!(compound, ast::CompoundCommand::Subshell(_))
+        }
+        ast::Command::Simple(simple) => {
+            let items = simple.suffix.iter().flat_map(|suffix| &suffix.0);
+            let mut items = items.filter_map(|item| match item {
+                CommandPrefixOrSuffixItem::IoRedirect(redirect) => Some(redirect),
+                _ => None,
+            });
+            items.any(|redirect| {
+                matches!(
+                    redirect,
+                    ast::IoRedirect::File(_, _, ProcessSubstitution(..))
+                )
+            }) && !runs_in_shell(command, shell)
+        }
+        ast::Command::Function(_) => false,
+    };
+    fits && is_typed_job(shell, params)
+}
+
+/// JBash: returns the process group of a new process of the shell.
+///
+/// # Arguments
+///
+/// * `params` - What the process starts with.
+/// * `joins` - The group of the other parts of its pipeline.
+/// * `foreground` - Whether the group gets the terminal.
+#[cfg(target_os = "macos")]
+fn group_for(params: &ExecutionParameters, joins: Option<i32>, foreground: bool) -> ProcessGroup {
+    match params.process_group_policy {
+        ProcessGroupPolicy::NewProcessGroup => ProcessGroup::New {
+            take_foreground: foreground,
+        },
+        ProcessGroupPolicy::SameProcessGroup => {
+            joins.map_or(ProcessGroup::Inherit, ProcessGroup::Join)
+        }
+    }
+}
+
 /// JBash: starts a process for a command in a subshell. Returns the subshell if there can't be one.
 #[cfg(target_os = "macos")]
 fn start_subshell<SE: extensions::ShellExtensions>(
@@ -1108,8 +1190,9 @@ fn start_subshell<SE: extensions::ShellExtensions>(
     mut subshell: Shell<SE>,
     params: ExecutionParameters,
     background: bool,
+    group: ProcessGroup,
 ) -> Result<crate::processes::ChildProcess, Box<(Shell<SE>, ExecutionParameters)>> {
-    if subshell.options().interactive || !sys::unix::fork::is_possible() {
+    if !sys::unix::fork::is_possible() {
         return Err(Box::new((subshell, params)));
     }
     let list = ast::AndOrList {
@@ -1122,7 +1205,7 @@ fn start_subshell<SE: extensions::ShellExtensions>(
     };
     let fuses = std::mem::replace(&mut subshell.options_mut().fuse_pipelines, false);
     let mut job = Some((list, subshell, params));
-    if let Some(child) = start_process(&mut job, background) {
+    if let Some(child) = start_process(&mut job, background, group) {
         return Ok(child);
     }
     let Some((_, mut subshell, params)) = job else {
@@ -1267,7 +1350,7 @@ pub(crate) async fn run_subshell<SE: extensions::ShellExtensions>(
             loc: brush_parser::SourceSpan::default(),
         });
         let command = ast::Command::Compound(command, None);
-        match start_subshell(command, subshell, params, false) {
+        match start_subshell(command, subshell, params, false, ProcessGroup::Inherit) {
             Ok(mut child) => loop {
                 if let crate::processes::ProcessWaitResult::Completed(result) = child.wait().await?
                 {
@@ -1323,10 +1406,12 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
         cloned_shell.options_mut().fuse_pipelines = false;
     }
 
+    #[cfg(target_os = "macos")]
+    let group = group_for(&params, None, false);
     let mut job = Some((ao_list, cloned_shell, params));
     #[cfg(target_os = "macos")]
     if sys::unix::fork::is_possible()
-        && let Some(child) = start_process(&mut job, true)
+        && let Some(child) = start_process(&mut job, true, group)
     {
         let task = jobs::JobTask::External(child.reaped_by(shell.task_spawner()));
         let job = jobs::Job::new([task], title, jobs::JobState::Running);
@@ -1636,9 +1721,14 @@ async fn spawn_pipeline_processes(
     let mut pipe_writers = vec![];
     let mut spawn_results = Vec::with_capacity(pipeline_len);
     let mut process_group_id: Option<i32> = None;
+    #[cfg(target_os = "macos")]
+    let typed = !background && is_typed_job(shell, params);
+    #[cfg(not(target_os = "macos"))]
+    let typed = false;
     // JBash: what somebody types has to reach all parts, and some run in this process.
     let one_group = params.line.is_some()
         && !background
+        && !typed
         && pipeline_len > 1
         && pipeline.seq.iter().any(|part| runs_in_shell(part, shell));
 
@@ -1729,15 +1819,19 @@ async fn spawn_pipeline_processes(
             }
             // JBash: what is no program needs a shell, which is a process of its own in a job.
             #[cfg(target_os = "macos")]
-            if background {
-                // `shell` is a copy for the job already. Both are one subshell.
-                target.replace_depth(shell.depth());
+            if background || typed {
+                if background {
+                    // `shell` is a copy for the job already. Both are one subshell.
+                    target.replace_depth(shell.depth());
+                }
                 if starts_at_once(command, &mut target, &cmd_params).await {
                     // Programs ignore interrupts as such a shell does.
-                    cmd_params.coprocess = !shell.options().enable_job_control;
+                    cmd_params.coprocess = background && !shell.options().enable_job_control;
                 } else {
-                    match start_subshell(command.clone(), *target, cmd_params, true) {
+                    let group = group_for(&cmd_params, process_group_id, typed);
+                    match start_subshell(command.clone(), *target, cmd_params, background, group) {
                         Ok(child) => {
+                            process_group_id = process_group_id.or(child.pgid());
                             spawn_results.push(ExecutionSpawnResult::StartedProcess(child));
                             continue;
                         }
@@ -1967,10 +2061,23 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
         #[cfg(target_os = "macos")]
         {
             pipeline_context.shell = match pipeline_context.shell {
+                commands::ShellForCommand::ParentShell(shell)
+                    if needs_own_shell(self, shell, &params) =>
+                {
+                    let group = group_for(&params, None, true);
+                    let mut subshell = shell.clone();
+                    *subshell.loops_mut() = 0;
+                    match start_subshell(self.clone(), subshell, params, false, group) {
+                        Ok(child) => return Ok(ExecutionSpawnResult::StartedProcess(child)),
+                        Err(back) => (_, params) = *back,
+                    }
+                    commands::ShellForCommand::ParentShell(shell)
+                }
                 commands::ShellForCommand::OwnedShell { target, parent }
                     if stage_needs_process(self, &target) =>
                 {
-                    match start_subshell(self.clone(), *target, params, false) {
+                    let group = group_for(&params, pipeline_context.process_group_id, false);
+                    match start_subshell(self.clone(), *target, params, false, group) {
                         Ok(child) => return Ok(ExecutionSpawnResult::StartedProcess(child)),
                         Err(back) => {
                             let target;
@@ -3890,8 +3997,14 @@ fn setup_process_substitution(
     // shell with a signal handler has one too, as `exit` would wait for a thread.
     #[cfg(target_os = "macos")]
     if (shell.prepares_job() || shell.watch_traps().is_some())
+        && !shell.options().interactive
         && sys::unix::fork::is_possible()
-        && let Some(child) = start_process(&mut job, true)
+        && let Some(child) = start_process(
+            &mut job,
+            // Ctrl-C ends what somebody typed with all its parts.
+            !shell.options().part_of_job,
+            ProcessGroup::Inherit,
+        )
     {
         drop(child.reaped_by(shell.task_spawner()));
         job = None;

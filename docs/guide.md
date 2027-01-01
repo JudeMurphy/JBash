@@ -224,7 +224,7 @@ Skip the link if you already have a `jbash` skill there.
 
 | Use | Tested features |
 | --- | --- |
-| Interactive terminal | Line editing, history, Tab completion, aliases, Ctrl-C, Ctrl-Z and `fg` |
+| Interactive terminal | Line editing, history, Tab completion, aliases, Ctrl-C, Ctrl-Z for whole pipelines and `fg` |
 | Bash scripts | Functions, indexed and associative arrays, loops, arithmetic, `[[ … ]]`, globbing and parameter expansion |
 | Automation | Pipelines, `pipefail`, redirection, heredocs, command and process substitution, traps and PID waits |
 

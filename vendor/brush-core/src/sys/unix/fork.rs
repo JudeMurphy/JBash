@@ -21,7 +21,11 @@ use nix::{
     sys::signal::{SigSet, SigmaskHow, pthread_sigmask},
 };
 
-use crate::{ExecutionResult, error, processes::ChildProcess, sys};
+use crate::{
+    ExecutionResult, error,
+    processes::{ChildProcess, ProcessGroup},
+    sys,
+};
 
 /// Deep functions need about 50 KiB per call. Only touched pages use memory.
 const STACK: usize = 256 << 20;
@@ -94,16 +98,22 @@ pub(crate) fn is_possible() -> bool {
 ///
 /// * `job` - Only the child takes this. The caller needs it back if fork fails.
 /// * `folder` - Where the process begins.
+/// * `group` - The process group it runs in.
 /// * `prepare` - Called first in the new process.
 pub(crate) fn start<J: Send + 'static, F>(
     job: &mut Option<J>,
     folder: super::folder::Folder,
+    group: ProcessGroup,
     prepare: impl FnOnce(J) -> Result<F, error::Error> + Send + 'static,
 ) -> Result<ChildProcess, error::Error>
 where
     F: Future<Output = u8> + Send + 'static,
 {
     let ended = sys::signal::chld_signal_listener()?;
+    if !matches!(group, ProcessGroup::Inherit) {
+        // The first listener replaces the default, which the child takes back.
+        drop(sys::signal::tstp_signal_listener()?);
+    }
     let _ = std::io::stdout().flush();
     let held = sys::tasks::hold_runtime().ok_or(error::ErrorKind::ChildCreationFailure)?;
     crate::background::shell_id();
@@ -113,14 +123,50 @@ where
         // This may be another thread than that of the shell.
         let _stay = folder.stay();
         folder.is_here(true);
-        let pid =
-            fork_here(|| prepare(state.take().ok_or(error::ErrorKind::ChildCreationFailure)?));
+        let pid = fork_here(|| {
+            join(0, group);
+            prepare(state.take().ok_or(error::ErrorKind::ChildCreationFailure)?)
+        });
         (pid, state)
     });
     *job = state;
     drop(held);
     let pid = result?;
-    wait_for_child(pid, ended)
+    // Both do this, as nobody knows who comes first.
+    join(pid, group);
+    let own = match group {
+        ProcessGroup::Join(group) => Some(group),
+        ProcessGroup::New { .. } => Some(pid),
+        _ => None,
+    };
+    wait_for_child(pid, own, ended)
+}
+
+/// Puts a new process into its process group.
+///
+/// # Arguments
+///
+/// * `pid` - The process, or 0 for this one, which Ctrl-Z then stops.
+/// * `group` - The process group.
+fn join(pid: i32, group: ProcessGroup) {
+    let (leader, foreground) = match group {
+        ProcessGroup::Join(leader) => (leader, false),
+        ProcessGroup::New { take_foreground } => (pid, take_foreground),
+        _ => return,
+    };
+    // SAFETY: these only tell the system. It refuses when the process has ended or is there already.
+    unsafe {
+        libc::setpgid(pid, leader);
+        if foreground {
+            let leader = if leader == 0 { libc::getpid() } else { leader };
+            libc::tcsetpgrp(0, leader);
+        }
+        if pid == 0 {
+            for signal in [libc::SIGTSTP, libc::SIGTTIN, libc::SIGTTOU] {
+                libc::signal(signal, libc::SIG_DFL);
+            }
+        }
+    }
 }
 
 fn fork_here<F: Future<Output = u8> + Send + 'static>(
@@ -153,6 +199,7 @@ fn fork_here<F: Future<Output = u8> + Send + 'static>(
 
 fn wait_for_child(
     pid: i32,
+    group: Option<i32>,
     mut ended: tokio::signal::unix::Signal,
 ) -> Result<ChildProcess, error::Error> {
     let exited = async move {
@@ -174,7 +221,7 @@ fn wait_for_child(
             ended.recv().await;
         }
     };
-    Ok(ChildProcess::from_future(exited).native_child(Some(pid), None))
+    Ok(ChildProcess::from_future(exited).native_child(Some(pid), group))
 }
 
 fn run<F>(prepare: impl FnOnce() -> Result<F, error::Error>, mask: &SigSet) -> u8
