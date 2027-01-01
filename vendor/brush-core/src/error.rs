@@ -513,6 +513,21 @@ impl Error {
         }
     }
 
+    /// JBash: returns whether a word of a command can't be expanded. As in Bash that ends the
+    /// script, unless a program or a subshell has the word. Those end alone.
+    pub(crate) fn ends_script(&self) -> bool {
+        self.is_fatal() || self.is_unset() || self.is_arithmetic() || self.is_bad_substitution()
+    }
+
+    /// JBash: returns the status of a program or a subshell whose files this error keeps closed.
+    pub(crate) fn status_of_files(
+        &self,
+        shell: &Shell<impl extensions::ShellExtensions>,
+    ) -> results::ExecutionResult {
+        let unset = self.is_unset() && !shell.options().exit_on_nonzero_command_exit;
+        results::ExecutionResult::new(if unset { 127 } else { 1 })
+    }
+
     /// Returns a reference to the error kind.
     pub fn kind(&self) -> &ErrorKind {
         &self.kind

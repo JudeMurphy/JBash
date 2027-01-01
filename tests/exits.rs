@@ -2651,3 +2651,43 @@ async fn a_handler_leaves_the_codes_of_a_pipeline() -> io::Result<()> {
     }
     Ok(())
 }
+
+/// After `echo x >"$1"` with `set -u` a script went on, with 1. After one with a program it ended.
+#[tokio::test]
+async fn a_file_without_a_name_ends_what_opens_it() -> io::Result<()> {
+    like_bash(&[
+        "set -u; trap 'echo \"X $?\"' EXIT; echo a >\"$1\"; echo no",
+        "set -u; f() { echo a; }; f >\"$1\" || echo no; echo no",
+        "set -u; x=1 >\"$1\"; echo no",
+        "set -u; if exec 3>\"$1\"; then echo no; fi; echo no",
+        "set -u; read x <<<\"$1\"; echo no",
+        "echo a >\"$((1/0))\"; echo no",
+        "echo 'set -u; : >\"$1\"; echo no' >s; . ./s; echo no",
+        "set -u; f() { echo a; } >\"$1\"; trap 'echo \"X $?\"' EXIT; f; echo no",
+    ])
+    .await?;
+    // Only the program or the part of a pipeline.
+    like_bash(&[
+        "set -u; /bin/echo a >\"$1\"; echo $?; no-such-program >\"$1\"; echo $?",
+        "/bin/echo a >\"$((1/0))\"; echo $?",
+        "set -u; /bin/echo a >\"$1\" | echo b >\"$1\" | cat; echo ${PIPESTATUS[*]}",
+        "set -u; /bin/echo a >\"$1\" & wait $!; echo $?; (echo a) >\"$1\" & wait $!; echo $?",
+        "set -u; trap 'echo E' ERR; /bin/echo a >\"$1\"; echo $?; set -e; /bin/echo a >\"$1\"; echo no",
+    ])
+    .await
+}
+
+/// The names of files behind `( )` were worked out in the shell around it, which ended with them.
+#[tokio::test]
+async fn a_subshell_opens_its_files_itself() -> io::Result<()> {
+    like_bash(&[
+        "set -u; (echo a) >\"$1\"; echo $?; f() (echo a) >\"$1\"; f; echo $?",
+        "(echo a) >\"$((1/0))\"; echo $?; (trap 'echo no' EXIT) >no/such; echo $?",
+        "i=0; (echo a) >o$((++i)); echo $i; cat o1; f() (echo b) >o$((++i)); f; echo $i; cat o1",
+        "(echo $BASH_SUBSHELL) >o$BASH_SUBSHELL; cat o1; f() (echo $1) >$1$BASH_SUBSHELL; f x; cat x1",
+        "for i in 1 2; do (break; echo no) >o$i; done; ls; set -e; (false; echo no) >o; echo no",
+        // A handler waits until it has ended.
+        "mkfifo p; trap 'echo H' USR1; (cat) <p & (kill -USR1 $$; echo x) >p; wait $!; echo end",
+    ])
+    .await
+}

@@ -847,8 +847,10 @@ async fn run_background(
         && let [ast::Command::Compound(ast::CompoundCommand::Subshell(sub), redirects)] =
             list.first.seq.as_slice()
     {
-        for redirect in redirects.iter().flat_map(|redirects| &redirects.0) {
-            setup_redirect(shell, params, redirect).await?;
+        if let Some(redirects) = redirects
+            && let Some(failed) = open_own_files(&redirects.0, shell, params).await
+        {
+            return Ok(failed);
         }
         params.give_files(shell);
         return sub.list.execute(shell, params).await;
@@ -920,8 +922,11 @@ fn start_process<SE: extensions::ShellExtensions>(
                 result = async {
                     // The job's own redirections are those of the process, so that it doesn't
                     // keep open what it doesn't use.
-                    for redirect in take_redirects(&mut list) {
-                        setup_redirect(&mut shell, &mut params, &redirect).await?;
+                    let redirects = take_redirects(&mut list);
+                    if let Some(failed) =
+                        open_own_files(&redirects, &mut shell, &mut params).await
+                    {
+                        return Ok(failed);
                     }
                     params.give_files(&mut shell);
                     shell.open_files_mut().settle()?;
@@ -1048,6 +1053,41 @@ fn start_subshell<SE: extensions::ShellExtensions>(
     };
     subshell.options_mut().fuse_pipelines = fuses;
     Err(Box::new((subshell, params)))
+}
+
+/// JBash: opens the files of a subshell in there. Returns its result if one can't be opened.
+async fn open_own_files(
+    redirects: &[ast::IoRedirect],
+    subshell: &mut Shell<impl extensions::ShellExtensions>,
+    params: &mut ExecutionParameters,
+) -> Option<ExecutionResult> {
+    for redirect in redirects {
+        if let Err(err) = setup_redirect(subshell, params, redirect).await {
+            if let Some(ended) = err.from_handler() {
+                return Some(ended);
+            }
+            let _ = subshell.display_error(&mut params.stderr(subshell), &err);
+            return Some(err.status_of_files(subshell));
+        }
+    }
+    None
+}
+
+/// JBash: runs a subshell with redirections. As in Bash it opens its files itself, so that what
+/// their names change or get wrong stays in there.
+pub(crate) async fn run_redirected_subshell(
+    list: &ast::CompoundList,
+    redirects: &ast::RedirectList,
+    shell: &Shell<impl extensions::ShellExtensions>,
+    mut params: ExecutionParameters,
+) -> Result<ExecutionResult, error::Error> {
+    let mut subshell = shell.clone();
+    *subshell.loops_mut() = 0;
+    if let Some(failed) = open_own_files(&redirects.0, &mut subshell, &mut params).await {
+        return Ok(failed);
+    }
+    params.give_files(&mut subshell);
+    run_subshell(list, subshell, params).await
 }
 
 /// JBash: runs the commands of a subshell and ends it. It gets a process of its own if it needs
@@ -1704,6 +1744,14 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
         match self {
             Self::Simple(simple) => simple.execute_in_pipeline(pipeline_context, params).await,
             Self::Compound(compound, redirects) => {
+                // JBash: in a pipeline the subshell is there already.
+                if let (ast::CompoundCommand::Subshell(sub), Some(redirects)) =
+                    (compound, redirects)
+                    && let commands::ShellForCommand::ParentShell(shell) = &pipeline_context.shell
+                {
+                    let result = run_redirected_subshell(&sub.list, redirects, shell, params);
+                    return Ok(Box::pin(result).await?.into());
+                }
                 // Set up any additional redirects.
                 if let Some(redirects) = redirects {
                     for redirect in &redirects.0 {
@@ -1718,11 +1766,7 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                         let commands::ShellForCommand::ParentShell(shell) = shell else {
                             return Err(err);
                         };
-                        if err.is_fatal()
-                            || err.is_unset()
-                            || err.is_arithmetic()
-                            || err.is_bad_substitution()
-                        {
+                        if err.ends_script() {
                             return Err(err);
                         }
                         let _ = shell.display_error(&mut params.stderr(shell), &err);
@@ -2464,11 +2508,22 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::SimpleComma
                         if let Some(ended) = e.from_handler() {
                             return Ok(ended.into());
                         }
-                        if e.is_arithmetic() {
+                        // JBash: as in Bash a program opens its files itself, and only it fails.
+                        let shell = &context.shell;
+                        let name = match args.first() {
+                            Some(CommandArg::String(name)) => Some(name),
+                            _ => self.word_or_name.as_ref().map(|name| &name.value),
+                        };
+                        let in_script = matches!(shell, commands::ShellForCommand::ParentShell(_))
+                            && name.is_none_or(|name| {
+                                shell.builtins().get(name).is_some()
+                                    || shell.funcs().get(name).is_some()
+                            });
+                        if in_script && e.ends_script() {
                             return Err(e);
                         }
-                        writeln!(params.stderr(&context.shell), "error: {e}")?;
-                        return Ok(ExecutionResult::general_error().into());
+                        writeln!(params.stderr(shell), "error: {e}")?;
+                        return Ok(e.status_of_files(shell).into());
                     }
                 }
                 CommandPrefixOrSuffixItem::ProcessSubstitution(kind, subshell_command) => {

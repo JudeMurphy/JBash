@@ -1319,6 +1319,11 @@ pub(crate) async fn invoke_shell_function(
     args: &[impl ToString + Sync],
 ) -> Result<ExecutionSpawnResult, error::Error> {
     let ast::FunctionBody(body, redirects) = &function.definition().body;
+    // JBash: `f() ( … ) >file` opens its files inside of the subshell.
+    let subshell = match (body, redirects) {
+        (ast::CompoundCommand::Subshell(sub), Some(redirects)) => Some((&sub.list, redirects)),
+        _ => None,
+    };
     // JBash: a `RETURN` handler runs without the redirects of the definition.
     let without = redirects
         .is_some()
@@ -1335,7 +1340,8 @@ pub(crate) async fn invoke_shell_function(
     // Apply any redirects specified at function definition-time.
     // JBash: inside, as their files can be named by the arguments of the function.
     let mut failed = None;
-    for redirect in redirects.iter().flat_map(|redirects| &redirects.0) {
+    let own = redirects.iter().filter(|_| subshell.is_none());
+    for redirect in own.flat_map(|redirects| &redirects.0) {
         let params = &mut context.params;
         let Err(err) = interp::setup_redirect(&mut shell, params, redirect).await else {
             continue;
@@ -1343,9 +1349,8 @@ pub(crate) async fn invoke_shell_function(
         // As in Bash the call fails, and the script goes on.
         failed = err.from_handler();
         if failed.is_none() {
-            if err.is_fatal() || err.is_unset() || err.is_arithmetic() || err.is_bad_substitution()
-            {
-                return Err(err);
+            if err.ends_script() {
+                return Err(leave_function(&shell, params, err));
             }
             let _ = shell.display_error(&mut params.stderr(&shell), &err);
             failed = Some(ExecutionResult::general_error());
@@ -1359,9 +1364,13 @@ pub(crate) async fn invoke_shell_function(
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
     let mut replaced = context.params.give_files(&mut shell);
     shell.lend_files(&replaced);
-    let mut result = match failed {
-        Some(result) => Ok(result),
-        None => body.execute(&mut shell, &context.params).await,
+    let mut result = match (failed, subshell) {
+        (Some(result), _) => Ok(result),
+        (None, Some((list, redirects))) => {
+            let params = context.params.clone();
+            Box::pin(interp::run_redirected_subshell(list, redirects, &shell, params)).await
+        }
+        (None, None) => body.execute(&mut shell, &context.params).await,
     };
     // JBash: `set -e` ends `f() ( ... )` in here, where a handler of the caller doesn't see it.
     if matches!(body, ast::CompoundCommand::Subshell(_))
