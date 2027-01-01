@@ -689,7 +689,7 @@ async fn a_program_is_its_job_with_any_handler() -> io::Result<()> {
         format!("{err}; f() {{ {program} & {kill}; }}; f; {program} & read x <p; kill %1; wait $!; echo $?"),
         "set -Eeuo pipefail; trap 'echo E $?' ERR; mkfifo p; sh -c 'echo $$ >p; exec sleep 20' & read x <p; kill $!; wait $! || echo $?; kill $x 2>/dev/null || echo gone".into(),
         // A shell stays for what is more than a program, and has the handler.
-        format!("{err}; {{ sh -c 'echo $$ >p; exit 4'; }} & read x <p; [ $x = $! ] || echo other; wait; echo $?"),
+        format!("{err}; {{ sh -c 'echo $$ >p; exit 4'; }} & read x <p; wait; [ $x = $! ] || echo other; echo $?"),
     ];
     for handler in [err, debug] {
         for job in [
@@ -709,7 +709,9 @@ async fn a_program_is_its_job_with_any_handler() -> io::Result<()> {
         codes.push(format!("{handler}; ( {program} ) 3>o & {kill}"));
     }
     codes.push(format!("{err}; ( ( {program} ) ) & {kill}"));
-    codes.push(format!("{err}; : | {program} & {kill}"));
+    // Bash 3.2 gives up to open a FIFO when `:` ends meanwhile. This opens at once.
+    let kill_open = kill.replace("<p", "<>p");
+    codes.push(format!("{err}; : | {program} & {kill_open}"));
     codes.extend(
         [
             "sh -c 'exit 4'",
