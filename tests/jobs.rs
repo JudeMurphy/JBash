@@ -646,6 +646,29 @@ async fn a_handler_runs_while_the_shell_waits() -> io::Result<()> {
     Ok(())
 }
 
+/// A signal that came while its own handler ran was lost.
+#[tokio::test]
+async fn a_handler_runs_again_for_a_signal_that_comes_meanwhile() -> io::Result<()> {
+    let count = |kill: &str| {
+        format!("n=0; trap 'n=$((n+1)); [ $n -gt 2 ] || {kill}' USR1; {kill}; :; :; :; echo $n")
+    };
+    let of_a_child = count(r#"sh -c "kill -USR1 \$PPID""#);
+    let codes = [
+        count("kill -USR1 $$"),
+        format!("({of_a_child}); ({of_a_child}) & wait; {{ {of_a_child}; }} | cat; x=$({of_a_child}); echo $x"),
+        // It doesn't end what the handler waits for afterwards.
+        "n=0; trap 'n=$((n+1)); [ $n = 2 ] || kill -USR1 $$; sleep .1 & wait $!; echo $?' USR1; kill -USR1 $$; :; :; echo $n".into(),
+    ];
+    like_bash(&codes.each_ref().map(String::as_str)).await?;
+
+    // Some send it to themselves each time, which ends Bash 5.3.
+    let tmp = TempDir::new()?;
+    let code = "trap 'kill -USR1 $$' USR1; kill -USR1 $$; read x < <(echo a); echo $x";
+    let ours = run(jbash(tmp.path()).args(["-c", code]), "").await?;
+    assert_eq!(ours.stdout, b"a\n");
+    Ok(())
+}
+
 /// With a handler for any signal, a read from an output waited for ever.
 #[tokio::test]
 async fn an_output_has_no_input() -> io::Result<()> {

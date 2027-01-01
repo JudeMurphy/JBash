@@ -2614,3 +2614,35 @@ async fn files_of_the_caller_are_like_others() -> io::Result<()> {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "a\n1\n");
     Ok(())
 }
+
+/// The commands of a handler left their own `PIPESTATUS` behind.
+#[tokio::test]
+async fn a_handler_leaves_the_codes_of_a_pipeline() -> io::Result<()> {
+    // As in Bash 5.3. Bash 3.2 runs no ERR handler behind a subshell, and leaves the codes of others.
+    for (code, codes) in [
+        ("trap : ERR; true | (exit 3)", "0 3"),
+        (
+            "trap 'false | true | true' ERR; { true | (exit 3); }",
+            "0 3",
+        ),
+        ("trap 'x=$(exit 5)' ERR; (exit 4) | (exit 3)", "4 3"),
+        ("trap : ERR; (exit 2) | false", "2 1"),
+        ("trap ':|:' ERR; false", "1"),
+        ("trap : ERR; set -o pipefail; (exit 3) | true", "3 0"),
+        ("trap ':|:' DEBUG; true | (exit 3) | true", "0 3 0"),
+        ("trap ':|:|:' USR1; true | (kill -USR1 $$; exit 3)", "0 3"),
+    ] {
+        let dir = TempDir::new()?;
+        let code = format!("{code}; echo ${{PIPESTATUS[*]}}");
+        let ours = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path())
+            .args(["-c", &code])
+            .spawn()?;
+        let ours = finish(ours, 20).await?;
+        assert_eq!(
+            String::from_utf8_lossy(&ours.stdout),
+            format!("{codes}\n"),
+            "{code}"
+        );
+    }
+    Ok(())
+}

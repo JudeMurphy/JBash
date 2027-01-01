@@ -193,6 +193,9 @@ pub struct TrapHandlerConfig {
     /// JBash: `$?` before the last `return`, which a `RETURN` handler sees.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) before_return: u8,
+    /// JBash: signals that came while their own handler ran, as bits.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) again: u32,
     /// JBash: handlers of the shell this one is a subshell of. They are listed, but don't run.
     #[cfg_attr(feature = "serde", serde(skip))]
     inherited: std::collections::HashSet<TrapSignal>,
@@ -271,6 +274,7 @@ impl TrapHandlerConfig {
         config.background = None;
         config.own_process = false;
         config.exited = false;
+        config.again = 0;
         config.outer.clear();
         config.inherited = self
             .handlers

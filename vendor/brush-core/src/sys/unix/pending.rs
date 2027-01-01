@@ -258,14 +258,7 @@ pub(crate) fn first() -> Option<i32> {
     crate::background::first(PENDING.load(Ordering::Relaxed))
 }
 
-pub(crate) fn take() -> impl Iterator<Item = TrapSignal> {
-    let mut bits = PENDING.swap(0, Ordering::Relaxed);
-    std::iter::from_fn(move || {
-        if bits == 0 {
-            return None;
-        }
-        let signum = bits.trailing_zeros() as i32;
-        bits &= bits - 1;
-        Signal::try_from(signum).ok().map(TrapSignal::Signal)
-    })
+/// Returns the signals whose handlers are to run now, as bits.
+pub(crate) fn take() -> u32 {
+    PENDING.swap(0, Ordering::Relaxed)
 }

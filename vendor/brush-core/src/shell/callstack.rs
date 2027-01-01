@@ -60,12 +60,14 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
 
     /// Enters a trap handler for `signal` on the shell, until the returned guard is dropped.
     /// Leaving it restores `$?`, so the handler doesn't change the status that triggered it.
+    /// JBash: and `PIPESTATUS`, as Bash 5.3 does after every handler.
     pub(crate) fn enter_trap_handler(
         &mut self,
         signal: crate::traps::TrapSignal,
         handler: Option<&crate::traps::TrapHandler>,
     ) -> ShellGuard<'_, SE> {
         let last_exit_status = self.last_exit_status;
+        let pipeline_statuses = self.last_pipeline_statuses.clone();
         self.call_stack.push_trap_handler(signal, handler);
         let frames = self.call_stack.depth();
         ShellGuard::new(
@@ -73,6 +75,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             Leave::TrapHandler {
                 frames,
                 last_exit_status,
+                pipeline_statuses,
             },
         )
     }
@@ -206,7 +209,7 @@ pub(crate) struct ShellGuard<'a, SE: crate::extensions::ShellExtensions> {
 
 /// What a [`ShellGuard`] leaves when it's dropped, with how deep the call stack (`frames`)
 /// and variable scopes (`scopes`) were once it was entered.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Leave {
     Function {
         frames: usize,
@@ -219,6 +222,7 @@ pub(crate) enum Leave {
     TrapHandler {
         frames: usize,
         last_exit_status: u8,
+        pipeline_statuses: Vec<u8>,
     },
     Scope {
         scopes: usize,
@@ -234,7 +238,7 @@ impl<'a, SE: crate::extensions::ShellExtensions> ShellGuard<'a, SE> {
 
     /// Lets go of the shell without leaving. [`crate::Shell::resume`] picks it up again.
     pub(crate) fn suspend(self) -> Leave {
-        let leave = self.leave;
+        let leave = self.leave.clone();
         std::mem::forget(self);
         leave
     }
@@ -296,7 +300,7 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
         // borrowed this one; so unless something left the shell out of balance, what this
         // entered is on top. If it isn't, report that and pop nothing, rather than risk
         // popping something else.
-        let left = match self.leave {
+        let left = match self.leave.clone() {
             Leave::Function {
                 frames,
                 scopes,
@@ -323,8 +327,10 @@ impl<SE: crate::extensions::ShellExtensions> Drop for ShellGuard<'_, SE> {
             Leave::TrapHandler {
                 frames,
                 last_exit_status,
+                pipeline_statuses,
             } => {
                 self.shell.last_exit_status = last_exit_status;
+                self.shell.last_pipeline_statuses = pipeline_statuses;
                 self.pop_frame(frames, callstack::FrameType::is_trap_handler)
             }
             Leave::Scope { scopes, scope } => self.pop_scope(scopes, scope),

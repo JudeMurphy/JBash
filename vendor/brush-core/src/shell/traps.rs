@@ -27,21 +27,40 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         &mut self,
         params: &ExecutionParameters,
     ) -> Result<Option<ExecutionResult>, error::Error> {
-        let signals = if let Some(background) = &self.traps.background {
-            background.take()
-        } else if self.owns_process() {
+        if self.traps.background.is_none() {
+            if !self.owns_process() {
+                return Ok(None);
+            }
             if self.traps.changed {
                 crate::sys::unix::pending::update(&mut self.traps)?;
             }
-            crate::sys::unix::pending::take().collect()
-        } else {
-            return Ok(None);
-        };
-        for signal in signals {
-            let ended = self.invoke_trap_handler(signal, params).await?;
-            if !ended.is_normal_flow() {
-                self.set_last_exit_status(ended.exit_code.into());
-                return Ok(Some(ended));
+        }
+        // As in Bash 3.2 a signal that comes while its own handler runs starts it again afterwards.
+        // The third one has to wait for the next command: a handler may always send itself another.
+        for _ in 0..2 {
+            let new = match &self.traps.background {
+                Some(background) => background.take(),
+                None => crate::sys::unix::pending::take(),
+            };
+            let mut signals = new | std::mem::take(&mut self.traps.again);
+            if signals == 0 {
+                break;
+            }
+            while let Some(number) = crate::background::first(signals) {
+                signals &= signals - 1;
+                let signal = TrapSignal::try_from(number)?;
+                if self.call_stack().is_trap_signal_active(signal) {
+                    // That of PIPE itself writes where nobody reads.
+                    if number != nix::libc::SIGPIPE {
+                        self.traps.again |= 1 << number;
+                    }
+                    continue;
+                }
+                let ended = self.invoke_trap_handler(signal, params).await?;
+                if !ended.is_normal_flow() {
+                    self.set_last_exit_status(ended.exit_code.into());
+                    return Ok(Some(ended));
+                }
             }
         }
         Ok(None)

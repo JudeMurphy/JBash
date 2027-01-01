@@ -386,15 +386,9 @@ impl Background {
         first(self.pending.load(Relaxed))
     }
 
-    /// Returns the signals whose handlers are to run now.
-    pub(crate) fn take(&self) -> Vec<TrapSignal> {
-        let mut bits = self.pending.swap(0, Relaxed);
-        let mut signals = vec![];
-        while let Some(number) = first(bits) {
-            bits &= bits - 1;
-            signals.extend(TrapSignal::try_from(number).ok());
-        }
-        signals
+    /// Returns the signals whose handlers are to run now, as bits.
+    pub(crate) fn take(&self) -> u32 {
+        self.pending.swap(0, Relaxed)
     }
 }
 
