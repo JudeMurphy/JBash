@@ -112,3 +112,19 @@ async fn an_unset_variable_ends_a_job_with_127() -> io::Result<()> {
     )])
     .await
 }
+
+/// An ERR handler ran once more for `( ( false ) >file )` than for `( ( false ) )`.
+#[tokio::test]
+async fn nested_subshells_with_files_fail_once() -> io::Result<()> {
+    gives(&[
+        ("set -E; trap 'echo E$BASH_SUBSHELL >&2' ERR; ( ( false ) >f ) 2>&1; echo $?", "E2\n1\n|0"),
+        ("set -E; trap 'echo E$BASH_SUBSHELL >&2' ERR; { ( ( ( false ) ) 2>&1 ) >f; } 2>&1; cat f", "E0\nE3\n|0"),
+        ("set -E; trap 'echo E >&2' ERR; { ( ( false ) >f ) & wait $!; } 2>&1", "E\nE\n|1"),
+        ("set -E; trap 'echo E >&2' ERR; exec 2>&1; ( ( false ) </none ) 2>/dev/null; echo $?", "E\n1\n|0"),
+    ])
+    .await?;
+    like_bash(&[
+        "( ( ( echo $BASH_SUBSHELL; echo e >&2 ) 2>&1 ) >f ); cat f; ( ( trap 'echo x' EXIT; exit 3 ) 2>&1 ); echo $?",
+    ])
+    .await
+}

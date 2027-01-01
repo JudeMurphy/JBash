@@ -874,7 +874,10 @@ async fn run_background(
             return Ok(failed);
         }
         params.give_files(shell);
-        return enter_nested(&sub.list, shell).execute(shell, params).await;
+        return match enter_nested(&sub.list, shell, params).await {
+            Ok(list) => list.execute(shell, params).await,
+            Err(failed) => Ok(failed),
+        };
     }
     params.give_files(shell);
     list.execute(shell, params).await
@@ -1076,24 +1079,31 @@ fn start_subshell<SE: extensions::ShellExtensions>(
     Err(Box::new((subshell, params)))
 }
 
-/// JBash: goes into the subshells of `( ( … ) )`. As in Bash they are one, which fails once, but
-/// `BASH_SUBSHELL` counts them.
-fn enter_nested<'a>(
+/// JBash: goes into the subshells of `( ( … ) )` and opens their files. As in Bash they are one,
+/// which fails once, but `BASH_SUBSHELL` counts them. Returns the result if a file can't be opened.
+async fn enter_nested<'a>(
     mut list: &'a ast::CompoundList,
     subshell: &mut Shell<impl extensions::ShellExtensions>,
-) -> &'a ast::CompoundList {
+    params: &mut ExecutionParameters,
+) -> Result<&'a ast::CompoundList, ExecutionResult> {
     while let [ast::CompoundListItem(only, ast::SeparatorOperator::Sequence)] = list.0.as_slice()
         && only.additional.is_empty()
         && !only.first.bang
         && only.first.timed.is_none()
-        && let [ast::Command::Compound(ast::CompoundCommand::Subshell(inner), None)] =
+        && let [ast::Command::Compound(ast::CompoundCommand::Subshell(inner), redirects)] =
             only.first.seq.as_slice()
     {
         let depth = subshell.depth();
         subshell.replace_depth(depth + 1);
+        if let Some(redirects) = redirects {
+            if let Some(failed) = open_own_files(&redirects.0, subshell, params).await {
+                return Err(failed);
+            }
+            params.give_files(subshell);
+        }
         list = &inner.list;
     }
-    list
+    Ok(list)
 }
 
 /// JBash: opens the files of a subshell in there. Returns its result if one can't be opened.
@@ -1193,7 +1203,10 @@ pub(crate) async fn run_subshell<SE: extensions::ShellExtensions>(
     mut subshell: Shell<SE>,
     mut params: ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
-    let list = enter_nested(list, &mut subshell);
+    let list = match enter_nested(list, &mut subshell, &mut params).await {
+        Ok(list) => list,
+        Err(failed) => return Ok(failed),
+    };
     #[cfg(target_os = "macos")]
     if needs_process(list) {
         let command = ast::CompoundCommand::Subshell(ast::SubshellCommand {
