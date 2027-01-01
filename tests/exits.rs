@@ -2691,3 +2691,13 @@ async fn a_subshell_opens_its_files_itself() -> io::Result<()> {
     ])
     .await
 }
+
+/// A handler for RETURN wrote to the terminal after a `return` in `f() { … } >file`.
+#[tokio::test]
+async fn a_return_keeps_the_files_of_the_function() -> io::Result<()> {
+    like_bash(&[
+        "set -T; trap 'echo R' RETURN; f() { [ $1 = a ] && return 3; echo b; } >x$1; f a; echo $?; f b; echo --; cat xa; echo --; cat xb",
+        "set -T; trap 'echo R' RETURN; f() { return; } >x; f >y; echo --; cat x; echo --; cat y",
+    ])
+    .await
+}

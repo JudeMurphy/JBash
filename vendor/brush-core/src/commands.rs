@@ -1386,7 +1386,9 @@ pub(crate) async fn invoke_shell_function(
         {
             shell.set_last_exit_status(ended.exit_code.into());
         }
-        if without.is_some() && result.is_ok() {
+        // After a `return` the files are still those of the definition.
+        let without = without.filter(|_| result.as_ref().is_ok_and(ExecutionResult::is_normal_flow));
+        if without.is_some() {
             shell.give_back_files(std::mem::take(&mut replaced));
         }
         let params = without.as_deref().unwrap_or(&context.params);
