@@ -419,6 +419,10 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
     nix::unistd::dup2_stdout(io::stderr())?;
     if let Some(exec) = shell.builtins_mut().get_mut("exec") {
         exec.set_fast(|ctx, _| {
+            // In a subshell it ends only that.
+            if ctx.shell.is_subshell() {
+                return None;
+            }
             Some(
                 writeln!(
                     ctx.stderr(),

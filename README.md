@@ -12,7 +12,7 @@ A shell is the program that reads your commands and runs them. Bash is one of th
 
 - **Quick loops.** JBash beat 11 other shells in 93 of 93 test runs of the last three scripts below.
 - **Familiar commands.** You write the Bash you already know.
-- **Made for AI agents.** They run many short scripts, so small savings add up all day.
+- **Made for AI agents.** They run many short scripts, so small savings add up all day. The `rg`, `grep` and `find` functions that Claude Code defines work in pipes, `$(...)` and jobs, too.
 
 | Script | JBash | vs GNU Bash |
 |---|---:|---:|

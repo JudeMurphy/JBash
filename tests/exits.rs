@@ -2851,3 +2851,102 @@ async fn a_program_is_its_job_with_a_debug_handler() -> io::Result<()> {
     ];
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
+
+/// `exec` with an option ended with 99 in a subshell, a pipe, a substitution and a job. Claude Code
+/// starts `rg`, `grep` and `find` that way, so none of them gave an answer there.
+#[tokio::test]
+async fn exec_takes_its_options_in_subshells() -> io::Result<()> {
+    const ZED: &str = "exec -a zed sh -c 'echo \"$0\" \"$@\"'";
+    let forms = [
+        "(Z)",
+        "(Z); echo $?",
+        "Z | cat; echo ${PIPESTATUS[*]}",
+        "echo a | Z; echo ${PIPESTATUS[*]}",
+        "echo a | Z | cat; echo ${PIPESTATUS[*]}",
+        "(Z) | cat; echo a | (Z) | head -2; echo a | (Z); echo ${PIPESTATUS[*]}",
+        "x=$(Z); echo $x; x=$(echo $(Z)); echo $x; x=`Z`; echo $x; x=$((Z) | tr a-z A-Z); echo $x",
+        "Z & wait $!; echo $?; (Z) & wait $!; echo $?; { Z; echo no; } & wait $!; echo $?",
+        "{ Z; echo no; } | cat; (Z; echo no); (Z && echo no); ((Z); echo after)",
+        "f() { Z s \"$@\"; echo no; }; (f 1 2); f 3 | cat; x=$(f 4); echo $x; f 5 & wait",
+        "f() { (Z s \"$@\"); }; f a b; f c | head -1; x=$(f d); echo $x; f e & wait",
+        "(Z >out); cat out; (Z 2>/dev/null >&2); echo $?; (Z) >out; cat out; Z >out | cat; cat out",
+        "(exec 3>&1; Z >&3) >/dev/null; (exec -a zed cat <&5 5<<<hey); (exec -a zed cat) <<<text",
+        "(A=1 Z); (A=1 exec -a zed sh -c 'echo $0 $A'; echo no); echo \"[$A]\"",
+        "cat <(Z); echo a | while read l; do Z; echo no; done; for i in 1 2; do (Z $i); done",
+        "(cd /; umask 077; export B=2; exec -a zed sh -c 'pwd; umask; echo $0 $B')",
+        "(eval 'exec -a zed /bin/echo ev'; echo no); (command Z; echo no); (builtin Z; echo no); command Z | cat; \\builtin Z | cat",
+        "set -o posix; (Z; echo no); echo $?",
+        "set -e; x=$(Z); echo $x; (exec -a zed sh -c 'exit 3'); echo no",
+        "{ sleep 0.1; echo job; } & Z; echo no",
+        "builtin Z; echo no",
+        "command Z; echo no",
+    ]
+    .map(|code| code.replace('Z', ZED));
+    like_bash(&forms.each_ref().map(String::as_str)).await?;
+    like_bash(&[
+        "(exec -c /usr/bin/env); echo $?; (A=1 exec -c /usr/bin/env) | wc -l; echo a | (exec -c /usr/bin/env) | head -2",
+        "(exec -c /bin/sh -c 'echo \"[$HOME]\"')",
+        "(exec -l sh -c 'echo $0'); exec -l sh -c 'echo $0' | cat; x=$(exec -l /bin/echo hi); echo $x",
+        "(exec -l -a zed sh -c 'echo $0'); (exec -lazed sh -c 'echo $0'); (exec -cla zed sh -c 'echo $0')",
+        "(exec -a x -a y sh -c 'echo $0'); (exec -a zed -- sh -c 'echo $0'); (exec -a '' sh -c 'echo \"[$0]\"')",
+        "(exec -a -x sh -c 'echo $0'); (exec -a 'a b' sh -c 'echo \"$0\"'); o='-a zed'; (exec $o sh -c 'echo $0')",
+        // Without a program nothing ends, and the files stay.
+        "(exec -c; echo on $?); (exec -a x; echo on $?); (exec -l >out; echo in); cat out",
+        "(exec -z sh; echo on $?); echo $?; (exec -a; echo on $?); echo $?",
+        // It is a program, also if there is a builtin or a function of that name.
+        "echo() { /bin/echo f; }; (exec echo hi); (exec -a x echo hi); (exec export A=1) 2>/dev/null; echo $?",
+        "(exec /usr/bin/env) | grep -c ^_=; (exec -a x /usr/bin/env) | grep -c ^_=",
+    ])
+    .await
+}
+
+/// The status and the handlers after `exec` with options in a subshell.
+#[tokio::test]
+async fn exec_with_options_ends_as_the_program_does() -> io::Result<()> {
+    like_bash(&[
+        "for n in 0 1 2 3 99 126 127; do (exec -a x sh -c \"exit $n\"; echo no); echo $?; done",
+        "for n in 0 2 127; do (exec sh -c \"exit $n\"; echo no); echo $?; done",
+        "for n in 0 2 126 127; do (trap 'echo bye' EXIT; exec -a x sh -c \"exit $n\"); echo $?; done",
+        "trap 'echo bye' EXIT; (exec -a x sh -c 'echo $0'); echo $?",
+        "exec 2>/dev/null; (exec -a x nosuch; echo no); echo $?; (exec -a x /etc/hosts; echo no); echo $?",
+        "exec 2>/dev/null; (exec -a x /etc; echo no); echo $?; x=$(exec -c nosuch; echo no); echo $? $x",
+        "exec 2>/dev/null; exec -a x nosuch | cat; echo ${PIPESTATUS[*]}; (exec -a x nosuch) & wait $!; echo $?",
+        "exec 2>/dev/null; (builtin exec nosuch; echo no); echo $?; (command exec nosuch; echo no); echo $?",
+        "exec 2>/dev/null; shopt -s execfail; (exec -a x nosuch; echo on $?); (exec -l /etc/hosts; echo on $?); echo $?",
+        "exec 2>/dev/null; shopt -s execfail; exec -a x nosuch; echo on $?; { :; } & exec -c /etc/hosts; echo on $?",
+        "trap '' TERM; (exec -a x sh -c 'kill -TERM $$; echo alive'); echo $?",
+        "(exec -a x sh -c 'kill -TERM $$') 2>/dev/null; echo $?; (exec -a x sh -c 'kill -PIPE $$') | cat; echo ${PIPESTATUS[*]}",
+        "(exec -a x sh -c 'echo $$ >pid; exit 3') & wait $!; echo $?; [ $(cat pid) = $! ]; echo $?",
+        "set -o pipefail; (exec -a x sh -c 'exit 3') | cat; echo $?; ! (exec -a x false); echo $?",
+    ])
+    .await?;
+
+    // At the top level the message named the option.
+    let tmp = TempDir::new()?;
+    let exe = jbash(env!("CARGO_BIN_EXE_jbash"));
+    for code in ["exec -a x nosuch", "exec -cl nosuch", "builtin exec nosuch"] {
+        let child = shell(&exe, tmp.path()).args(["-c", code]).spawn()?;
+        let out = finish(child, 5).await?;
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(text, "exec: nosuch: not found\n", "{code}");
+        assert_eq!(out.status.code(), Some(127), "{code}");
+    }
+    Ok(())
+}
+
+/// A queue waited two hours for a word that was in its log: `grep` was a function with `exec -a`,
+/// so the loop never saw it. A stage that can't start must not hold up the others either.
+#[tokio::test]
+async fn a_loop_sees_what_exec_with_a_name_finds() -> io::Result<()> {
+    like_bash(&[
+        "function grep { (exec -a ugrep /usr/bin/grep \"$@\"); }; (sleep 0.1; echo 'No receipt' >log) &
+            touch log; until [ -f log ] && tail -1 log | grep -q 'No receipt'; do sleep 0.02; done; echo went on",
+        "function rg { (if local +r -x V 2>/dev/null; then V=0; fi; exec -a rg /usr/bin/grep ${1+\"$@\"}); }
+            seq 1 50000 | rg 9 | head -3; x=$(seq 1 50000 | rg 77 | wc -l); echo $x; rg nosuch </dev/null; echo $?",
+        "f() { (exec -a x cat \"$@\"); }; seq 1 100000 | f | f | tail -1; yes | f | head -1; echo ${PIPESTATUS[*]}",
+        "exec 2>/dev/null; yes | (exec -a x nosuch); echo ${PIPESTATUS[*]}; yes | (exec -a x nosuch) | cat; echo ${PIPESTATUS[*]}",
+        "exec 2>/dev/null; mkfifo p; cat p & (exec -a x nosuch) >p; wait; (exec -a x nosuch) <p & echo >p; wait $!; echo $?",
+        "exec 2>/dev/null; x=$(seq 1 100000 | (exec -a x nosuch) | cat); echo \"[$x]\"; (exec -a x nosuch) | cat; echo end",
+    ])
+    .await
+}

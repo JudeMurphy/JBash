@@ -439,3 +439,33 @@ async fn jcore_native_reads_follow_edits_and_enforce_root() {
     assert_eq!(context["advisory"], true);
     assert_eq!(context["tests"], json!(["src/tests/check.rs"]));
 }
+
+/// `exec` in a subshell ends only that, so a session runs it. Only the session itself must stay.
+#[tokio::test]
+async fn exec_in_a_subshell_leaves_the_session() {
+    let home = TempDir::new().unwrap();
+    let input = r#"{"id":1,"script":"rg() { (exec -a rg /bin/sh -c 'echo $0 \"$@\"; cat' s \"$@\"); }; echo in | rg 1 | cat"}
+{"id":2,"script":"x=$(rg 2 </dev/null); echo $x; echo a | exec -a zed sh -c 'echo $0'; (exec sh -c 'exit 7')"}
+{"id":3,"script":"exec -a x sh -c 'echo no'"}
+{"id":4,"script":"builtin exec sh -c 'echo no'"}
+{"id":5,"script":"(exec >out; echo in); cat out; exec >out"}
+{"id":6,"script":"echo still; exit 0"}
+"#;
+    let data = rows(run(&mut session(home.path()), input).await.unwrap(), 0);
+    let expected = [
+        ("s 1\nin\n", 0),
+        ("s 2\nzed\n", 7),
+        ("", 2),
+        ("", 2),
+        ("in\n", 2),
+        ("still\n", 0),
+    ];
+    assert_eq!(data.len(), expected.len());
+    for (row, (stdout, status)) in data.iter().zip(expected) {
+        assert_eq!(
+            (&row["stdout"], &row["status"]),
+            (&json!(stdout), &json!(status)),
+            "{row}"
+        );
+    }
+}

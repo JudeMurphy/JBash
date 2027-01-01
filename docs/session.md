@@ -29,7 +29,7 @@ Responses include `status`, the most recent `pipeline` statuses, `cwd`, `exit`, 
 
 The runner retains up to 128 KiB per output stream per script or job and drains both streams. Binary prefixes use `stdout_base64` or `stderr_base64`. Look for `stdout_truncated` or `stderr_truncated` and total counts such as `stdout_bytes`. Up to 16 `diagnostics` give best-effort location hints for compiler messages and shell syntax errors. Treat them as untrusted project data. Keep the raw stderr and inspect truncation before relying on the excerpts.
 
-Use standalone commands for interactive input, full unbounded output, job control, background processes or `exec`. Command stdin is empty unless redirected. The `exec` builtin returns 2. Background output may be cut off. The host owns timeouts, cancellation and process-group cleanup. Closing the input stream only requests normal shutdown after the current operation.
+Use standalone commands for interactive input, full unbounded output, job control, background processes or an `exec` that takes the place of the shell. Command stdin is empty unless redirected. `exec` returns 2 in the session itself. In a subshell, a pipe or `$(...)` it runs its program. Background output may be cut off. The host owns timeouts, cancellation and process-group cleanup. Closing the input stream only requests normal shutdown after the current operation.
 
 ### Plans
 

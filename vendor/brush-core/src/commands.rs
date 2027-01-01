@@ -448,6 +448,12 @@ pub struct SimpleCommand<'a, SE: extensions::ShellExtensions> {
     /// Optional override for the `argv[0]` value presented to an externally
     /// spawned process. When `None`, `command_name` is used.
     pub argv0: Option<String>,
+
+    /// JBash: whether to run only a program, and no builtin of that name, as `exec` does.
+    pub only_programs: bool,
+
+    /// JBash: the environment for an external command.
+    pub env: ProgramEnvironment,
 }
 
 impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
@@ -477,6 +483,8 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             path_dirs: None,
             process_group_id: None,
             argv0: None,
+            only_programs: false,
+            env: ProgramEnvironment::Command,
         }
     }
 
@@ -491,7 +499,9 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     )]
     pub async fn execute(mut self) -> Result<ExecutionSpawnResult, error::Error> {
         // First see if it's the name of a builtin.
-        let builtin = self.shell.builtins().get(&self.command_name).cloned();
+        let builtin = (!self.only_programs)
+            .then(|| self.shell.builtins().get(&self.command_name).cloned())
+            .flatten();
 
         // If we're in POSIX mode and found a special builtin (that's not disabled), then invoke it
         // without considering functions.
@@ -507,7 +517,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
 
         // Assuming we weren't requested not to do so, check if it's the name of
         // a shell function.
-        if self.use_functions {
+        if self.use_functions && !self.only_programs {
             if let Some(func_registration) =
                 self.shell.funcs().get(self.command_name.as_str()).cloned()
             {
@@ -564,9 +574,19 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
     }
 
     async fn execute_via_builtin(
-        self,
-        builtin: builtins::Registration<SE>,
+        mut self,
+        mut builtin: builtins::Registration<SE>,
     ) -> Result<ExecutionSpawnResult, error::Error> {
+        // JBash: `builtin exec` and `command exec` end the shell as `exec` does, which these two
+        // can't tell it.
+        if matches!(self.command_name.as_str(), "builtin" | "command")
+            && matches!(self.args.get(1), Some(CommandArg::String(word)) if word == "exec")
+            && let Some(exec) = self.shell.builtins().get("exec").filter(|b| b.is_enabled())
+        {
+            builtin = exec.clone();
+            self.args.remove(0);
+            "exec".clone_into(&mut self.command_name);
+        }
         match self.shell {
             ShellForCommand::OwnedShell { target, .. } => {
                 Ok(Self::execute_via_builtin_in_owned_shell(
@@ -626,12 +646,15 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         // JBash: `exec` runs the program as a child here, since the shell itself has to go on.
         // To the subshell it's the end all the same.
         // So it is with background jobs and earlier stages of a pipeline that need this process.
-        let exec = self.command_name == "exec" && self.args.len() > 1;
-        let has_options =
-            exec && matches!(&self.args[1], CommandArg::String(arg) if arg.starts_with('-'));
+        // A session refuses the one that would end it.
+        let refused = builtin.has_fast_handler() && !shell.is_subshell();
+        let program = match exec_words(&self.command_name, &self.args) {
+            Some(Exec::Program(index)) if !refused => Some(index),
+            _ => None,
+        };
+        let exec = program.is_some();
         let as_child = exec
             && shell.owns_process()
-            && !has_options
             && (crate::background::needs_shell()
                 || shell.options().runs_last_stage() && sys::tasks::others_work());
         // Without a terminal, a shell that can't run the program ends, too. The name of this
@@ -640,8 +663,10 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
         let ends = exec && (shell.is_subshell() || !goes_on);
         let replaces = as_child || ends;
         // Only as a child it has said so itself.
-        let own_message = (exec && !as_child && shell.owns_process())
-            .then(|| (self.args[1].to_string(), self.params.stderr(&shell)));
+        let may_fail = program.is_some_and(|_| !as_child && shell.owns_process());
+        let own_message = program
+            .filter(|_| may_fail)
+            .map(|index| (self.args[index].to_string(), self.params.stderr(&shell)));
         let depth = exec.then(|| {
             let real = usize::from(as_child || !shell.owns_process());
             shell.replace_depth(real)
@@ -680,9 +705,10 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             (Err(err), _) if ends => return Err(err.into_fatal()),
             (result, _) => result?,
         };
-        if replaces && !(has_options && u8::from(result.exit_code) == 2) {
-            // Only a shell that is still there runs its handler.
-            if !matches!(u8::from(result.exit_code), 126 | 127) {
+        if replaces {
+            // Only a shell that is still there runs its handler. A child that could not start is an
+            // error above.
+            if !may_fail {
                 shell.traps_mut().remove_handlers(traps::TrapSignal::Exit);
             }
             result.next_control_flow = crate::ExecutionControlFlow::ExitShell;
@@ -802,6 +828,7 @@ impl<'a, SE: extensions::ShellExtensions> SimpleCommand<'a, SE> {
             path,
             self.process_group_id,
             self.argv0.as_deref(),
+            self.env,
             &self.args[1..],
         );
 
@@ -817,6 +844,7 @@ pub(crate) fn execute_external_command(
     executable_path: &Path,
     process_group_id: Option<i32>,
     argv0_override: Option<&str>,
+    env: ProgramEnvironment,
     args: &[CommandArg],
 ) -> Result<ExecutionSpawnResult, error::Error> {
     // Filter out the args; we only want strings.
@@ -852,8 +880,10 @@ pub(crate) fn execute_external_command(
         executable_path,
         argv0,
         cmd_args.as_slice(),
-        ProgramEnvironment::Command,
+        env,
     );
+    // JBash: a program with a name or an environment of its own is that program, not one like it.
+    let plain = argv0_override.is_none() && env != ProgramEnvironment::Empty;
 
     #[cfg(target_os = "macos")]
     if context.params.grep_from_stdin
@@ -863,13 +893,15 @@ pub(crate) fn execute_external_command(
         let index = usize::from(executable_path.file_name().is_some_and(|s| s == "jutils"));
         request.args.insert(index, format!("--label={path}"));
         request.args.push("-".to_owned());
-    } else if let Some(jutils) =
-        crate::fuse::folder_search(context.shell, executable_path, &request.args)
+    } else if plain
+        && let Some(jutils) =
+            crate::fuse::folder_search(context.shell, executable_path, &request.args)
     {
         request.program = jutils;
         request.argv0 = "jutils".to_owned();
         request.args.insert(0, "grep".to_owned());
-    } else if !child_stdout_is_terminal
+    } else if plain
+        && !child_stdout_is_terminal
         && let Some(jutils) = crate::fuse::git_state(
             context.shell,
             executable_path,
@@ -921,6 +953,7 @@ pub(crate) fn execute_external_command(
                 executable_path,
                 process_group_id,
                 argv0_override,
+                env,
                 args,
             );
         }
@@ -947,6 +980,7 @@ pub(crate) fn execute_external_command(
             executable_path,
             process_group_id,
             argv0_override,
+            env,
             args,
         ),
         Err(spawn_err) => {
@@ -975,6 +1009,46 @@ fn spawn_error(
     }
 }
 
+/// JBash: what the words of an `exec` ask for.
+enum Exec {
+    /// Only the files of the shell change.
+    NoProgram,
+    /// The program is the word with this index.
+    Program(usize),
+}
+
+/// JBash: reads the options of `exec`. Returns `None` if this is another command, or if the builtin
+/// is going to refuse an option.
+fn exec_words(command: &str, args: &[CommandArg]) -> Option<Exec> {
+    if command != "exec" {
+        return None;
+    }
+    let mut index = 1;
+    while let Some(CommandArg::String(word)) = args.get(index) {
+        let Some(flags) = word.strip_prefix('-').filter(|flags| !flags.is_empty()) else {
+            break;
+        };
+        index += 1;
+        if flags == "-" {
+            break;
+        }
+        let rest = flags.trim_start_matches(['c', 'l']);
+        match rest.strip_prefix('a') {
+            // The name is the next word.
+            Some("") if index < args.len() => index += 1,
+            Some("") => return None,
+            Some(_) => (),
+            None if rest.is_empty() => (),
+            None => return None,
+        }
+    }
+    Some(if index < args.len() {
+        Exec::Program(index)
+    } else {
+        Exec::NoProgram
+    })
+}
+
 pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     builtin: &builtins::Registration<SE>,
     context: ExecutionContext<'_, SE>,
@@ -994,7 +1068,11 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
     }
 
     // JBash: the builtin would forget which files are closed.
-    if context.command_name == "exec" && args.len() == 1 && !builtin.has_fast_handler() {
+    if matches!(
+        exec_words(&context.command_name, &args),
+        Some(Exec::NoProgram)
+    ) && (!builtin.has_fast_handler() || context.shell.is_subshell())
+    {
         let mut params = context.params;
         params.give_files(context.shell);
         context.shell.settle_open_files();

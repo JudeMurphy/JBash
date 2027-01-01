@@ -1416,3 +1416,37 @@ async fn jobs_have_their_own_process_group_after_set_m() -> io::Result<()> {
     ];
     like_bash(&codes.each_ref().map(String::as_str)).await
 }
+
+/// `jobs -l` and `jobs %1` ended with 99, `wait -f` and `logout` too or with 2, and `suspend`
+/// stopped a script for ever.
+#[tokio::test]
+async fn jobs_shows_numbers_and_single_jobs() -> io::Result<()> {
+    const NUMBER: &str = "sed 's/ [0-9]\\{2,\\} / N /'";
+    // Bash 5.3 and JBash leave more room for the state than macOS Bash.
+    let codes = [
+        format!("sleep 9 & jobs -l | {NUMBER}; jobs -l %1 | {NUMBER}; [ \"$(jobs -l | awk '{{print $2}}')\" = $! ]; echo $?"),
+        "sleep 9 & sleep 9 & jobs %2; jobs %1 %2; jobs %-; jobs %%; jobs -r %1; jobs -s %1; echo $?".into(),
+        "sleep 9 & jobs %sleep; jobs %?9; [ $(jobs -p %1) = $! ]; echo $?".into(),
+        "sleep 9 & exec 2>/dev/null; jobs %1 %3 %1; echo $?; jobs %none; echo $?".into(),
+        "jobs %1 2>/dev/null; echo $?; jobs; echo $?".into(),
+        "suspend 2>/dev/null; echo $?; (suspend 2>/dev/null; echo $?); suspend 2>/dev/null | cat; echo ${PIPESTATUS[0]}".into(),
+        "logout 2>/dev/null; echo $?".into(),
+    ]
+    .map(|code| format!("( {code}; kill $(jobs -p) 2>/dev/null ) | tr -s ' '"));
+    like_bash(&codes.each_ref().map(String::as_str)).await?;
+    // macOS Bash has no `wait -f`.
+    let tmp = TempDir::new()?;
+    for (args, output, code) in [
+        (
+            ["-c", "sh -c 'exit 3' & wait -f $!; echo $?"].as_slice(),
+            "3\n",
+            0,
+        ),
+        (&["--login", "-c", "logout 3; echo no"], "", 3),
+    ] {
+        let out = run(jbash(tmp.path()).args(args), "").await?;
+        assert_eq!(String::from_utf8_lossy(&out.stdout), output, "{args:?}");
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+    }
+    Ok(())
+}

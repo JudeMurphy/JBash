@@ -4,6 +4,8 @@ mod clock;
 mod condition;
 mod core;
 mod disown;
+mod exec;
+mod jobs;
 mod kill;
 mod limits;
 mod loops;
@@ -21,7 +23,7 @@ use brush_core::{ErrorKind, ProfileLoadBehavior, RcLoadBehavior, Shell};
 use brush_interactive::{InteractiveShell, MinimalInputBackend, ShellRef, VtInputBackend};
 use std::{
     env,
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write as _},
     path::PathBuf,
     process::ExitCode,
 };
@@ -212,6 +214,14 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
             brush_core::builtins::Registration::of::<disown::Disown>(),
         )
         .builtin(
+            "exec",
+            brush_core::builtins::Registration::of::<exec::Exec>().special(),
+        )
+        .builtin(
+            "jobs",
+            brush_core::builtins::Registration::of::<jobs::Jobs>(),
+        )
+        .builtin(
             "umask",
             brush_core::builtins::Registration::of::<limits::Umask>(),
         )
@@ -253,6 +263,12 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     if let Some(builtin) = shell.builtins_mut().get_mut("unset") {
         builtin.set_fast(unset::unset);
     }
+    if args.login
+        && let Some(exit) = shell.builtins().get("exit").cloned()
+        && let Some(logout) = shell.builtins_mut().get_mut("logout")
+    {
+        *logout = exit;
+    }
     numbers::Numbers::wrap(&mut shell);
     if let Some(builtin) = shell.builtins_mut().get_mut("shift") {
         // As in Bash it fails with 1 if there are fewer arguments.
@@ -275,6 +291,18 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
                 (args.len() == 1).then_some(Ok(u8::from(context.command_name == "false")))
             });
         }
+    }
+    // It would stop the process, with nobody there to let it go on.
+    if let Some(builtin) = shell.builtins_mut().get_mut("suspend") {
+        builtin.set_fast(|context, args| {
+            (args.len() == 1 && !context.shell.options().enable_job_control)
+                .then(|| refuse(context, "cannot suspend: no job control"))
+        });
+    }
+    if !args.login
+        && let Some(builtin) = shell.builtins_mut().get_mut("logout")
+    {
+        builtin.set_fast(|context, _| Some(refuse(context, "not login shell: use `exit'")));
     }
     for (option, value) in &args.flags {
         option.set(shell.options_mut(), *value);
@@ -362,6 +390,15 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
         }
     }
     Ok(shell.lock().await.last_exit_status())
+}
+
+/// Says why a builtin can't do its work here.
+fn refuse(
+    context: &brush_core::ExecutionContext<'_, brush_core::extensions::DefaultShellExtensions>,
+    why: &str,
+) -> std::result::Result<u8, brush_core::Error> {
+    writeln!(context.stderr(), "{}: {why}", context.command_name)?;
+    Ok(1)
 }
 
 /// Runs the shell, unless a signal ends it before and it has an `EXIT` handler to run. Then

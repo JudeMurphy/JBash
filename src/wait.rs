@@ -14,6 +14,9 @@ pub struct Wait {
     /// Return the status of the next job to complete.
     #[arg(short = 'n')]
     next: bool,
+    /// Wait until a job has ended, not only changed. It always does.
+    #[arg(short = 'f')]
+    _ended: bool,
     /// Assign the completed process ID to a shell variable.
     #[arg(short = 'p')]
     variable: Option<String>,

@@ -22,6 +22,8 @@ description: Fast Bash-style shell for macOS. Use it for shell commands with loo
 
 - `grep -r` leaves out private names such as `.env` and `.git`. `jbash --no-fuse -c '...'` searches them.
 - A few rare things differ from Bash. [All differences](https://github.com/JudeMurphy/JBash/blob/main/docs/compatibility.md).
+- Functions around a program, such as the `rg`, `grep` and `find` that Claude Code defines with `(exec -a NAME ...)`, work in pipes, `$(...)`, jobs and `--session`.
+- Give a loop that waits a limit. `until ... | grep -q TEXT` never ends when its search can't run. `jutils wait --timeout 600000 text FILE TEXT` does.
 - Save `$?` and `PIPESTATUS` in one assignment right after the pipeline.
 - A job started with `&` goes on after the script. Give one that is to stay `>FILE 2>&1`, and check the others with `wait "$pid"`.
 - A script on standard input shares it with its commands. Use `-c`, or give them `</dev/null`.
