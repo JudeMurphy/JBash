@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::ffi::OsString;
 use std::fmt::{Display, Write};
 use std::sync::OnceLock;
@@ -372,8 +373,13 @@ impl ShellVariable {
                     }
                 },
                 ShellValue::Unset(_) => unreachable!("covered in conversion above"),
-                // TODO(dynamic): implement appending to dynamic vars
-                ShellValue::Dynamic { .. } => Ok(()),
+                ShellValue::Dynamic { assigned, .. } => {
+                    if let ShellValueLiteral::Scalar(more) = value {
+                        let before = assigned.as_ref().map_or(0, Assigned::counted);
+                        *assigned = Some(Assigned::new(before.wrapping_add(integer(&more))));
+                    }
+                    Ok(())
+                }
             }
         } else {
             match (&self.value, value) {
@@ -415,9 +421,14 @@ impl ShellVariable {
                     Ok(())
                 }
 
-                // Handle updates to dynamic values; for now we just drop them.
-                // TODO(dynamic): Allow updates to dynamic values
-                (ShellValue::Dynamic { .. }, _) => Ok(()),
+                // JBash: `SECONDS` and `RANDOM` start again from what they get.
+                (ShellValue::Dynamic { getter, .. }, ShellValueLiteral::Scalar(text)) => {
+                    self.value = ShellValue::Dynamic {
+                        getter: *getter,
+                        assigned: Some(Assigned::new(integer(&text))),
+                    };
+                    Ok(())
+                }
 
                 // Assign a scalar value to a scalar or unset (and untyped) variable.
                 (ShellValue::String(_) | ShellValue::Unset(_), ShellValueLiteral::Scalar(s)) => {
@@ -643,7 +654,83 @@ impl ShellVariable {
 }
 
 type DynamicValueGetter = fn(&dyn ShellState) -> ShellValue;
-type DynamicValueSetter = fn(&dyn ShellState) -> ();
+
+/// JBash: what a dynamic variable was last set to. `SECONDS` counts from there, and for `RANDOM`
+/// it is the seed.
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Assigned {
+    value: i64,
+    at: std::time::SystemTime,
+    /// A number that no other assignment has.
+    id: u64,
+}
+
+impl Assigned {
+    pub(crate) fn new(value: i64) -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            value,
+            at: std::time::SystemTime::now(),
+            id: COUNT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// The value and the whole seconds since it was set.
+    pub(crate) fn counted(&self) -> i64 {
+        let seconds = self.at.elapsed().unwrap_or_default().as_secs();
+        self.value.wrapping_add_unsigned(seconds)
+    }
+}
+
+/// The number in a text, or 0 as in Bash.
+fn integer(text: &str) -> i64 {
+    text.trim().parse().unwrap_or(0)
+}
+
+/// JBash: the random numbers of one shell. A subshell has its own ones: as in Bash a
+/// seed of its parent does not count there.
+#[derive(Debug, Default)]
+pub struct Random {
+    seed: Option<u32>,
+    last: u32,
+    /// The assignment that gave the seed.
+    of: u64,
+}
+
+impl Random {
+    /// The generator of a subshell.
+    pub(crate) fn for_subshell(assigned: Option<&Assigned>) -> Self {
+        Self {
+            of: assigned.map_or(0, |assigned| assigned.id),
+            ..Self::default()
+        }
+    }
+
+    /// The next number from 0 to 32767, with the sequence of Bash 5.3 after a seed.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub(crate) fn next(&mut self, assigned: Option<&Assigned>) -> u32 {
+        if let Some(assigned) = assigned.filter(|assigned| assigned.id != self.of) {
+            *self = Self {
+                seed: Some(assigned.value as u32),
+                last: 0,
+                of: assigned.id,
+            };
+        }
+        let mut seed = self.seed.unwrap_or_else(rand::random);
+        loop {
+            let from = i64::from(if seed == 0 { 123_459_876 } else { seed });
+            let next = 16_807 * (from % 127_773) - 2_836 * (from / 127_773);
+            seed = (if next < 0 { next + 0x7fff_ffff } else { next }) as u32;
+            let number = ((seed >> 16) ^ seed) & 0x7fff;
+            if number != self.last {
+                self.seed = Some(seed);
+                self.last = number;
+                return number;
+            }
+        }
+    }
+}
 
 /// A shell value.
 #[derive(Clone, Debug)]
@@ -666,24 +753,14 @@ pub enum ShellValue {
             serde(skip, default = "default_dynamic_value_getter")
         )]
         getter: DynamicValueGetter,
-        /// Function that receives value update requests.
-        /// TODO(serde): figure out how to serialize/deserialize dynamic values.
-        #[cfg_attr(
-            feature = "serde",
-            serde(skip, default = "default_dynamic_value_setter")
-        )]
-        setter: DynamicValueSetter,
+        /// JBash: the last assignment, if there was one.
+        assigned: Option<Assigned>,
     },
 }
 
 #[cfg(feature = "serde")]
 fn default_dynamic_value_getter() -> DynamicValueGetter {
     |_shell: &dyn ShellState| ShellValue::String(String::new())
-}
-
-#[cfg(feature = "serde")]
-fn default_dynamic_value_setter() -> DynamicValueSetter {
-    |_shell: &dyn ShellState| {}
 }
 
 /// The type of an unset shell value.

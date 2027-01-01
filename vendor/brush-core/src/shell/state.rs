@@ -16,11 +16,8 @@ pub trait ShellState {
     /// Returns whether or not this shell is a subshell.
     fn is_subshell(&self) -> bool;
 
-    /// Returns the last "SECONDS" captured time.
-    fn last_stopwatch_time(&self) -> std::time::SystemTime;
-
-    /// Returns the last "SECONDS" offset requested.
-    fn last_stopwatch_offset(&self) -> u32;
+    /// JBash: returns the generator of `RANDOM`.
+    fn random(&self) -> &std::sync::Mutex<crate::variables::Random>;
 
     /// Returns the shell environment containing variables.
     fn env(&self) -> &ShellEnvironment;

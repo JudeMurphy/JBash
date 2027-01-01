@@ -200,11 +200,9 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// Shell program location cache.
     program_location_cache: pathcache::PathCache,
 
-    /// Last "SECONDS" captured time.
-    last_stopwatch_time: std::time::SystemTime,
-
-    /// Last "SECONDS" offset requested.
-    last_stopwatch_offset: u32,
+    /// JBash: the generator of `RANDOM`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    random: std::sync::Mutex<crate::variables::Random>,
 
     /// Parser implementation to use.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -263,8 +261,10 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             completion: self.completion.clone(),
             builtins: self.builtins.clone(),
             program_location_cache: self.program_location_cache.clone(),
-            last_stopwatch_time: self.last_stopwatch_time,
-            last_stopwatch_offset: self.last_stopwatch_offset,
+            random: crate::variables::Random::for_subshell(
+                crate::wellknownvars::assigned_to(self, "RANDOM"),
+            )
+            .into(),
             parser_impl: self.parser_impl,
             key_bindings: self.key_bindings.clone(),
             history: self.history.clone(),
@@ -540,14 +540,9 @@ impl<SE: extensions::ShellExtensions> ShellState for Shell<SE> {
         self.depth > 0
     }
 
-    /// Returns the last "SECONDS" captured time.
-    pub fn last_stopwatch_time(&self) -> std::time::SystemTime {
-        self.last_stopwatch_time
-    }
-
-    /// Returns the last "SECONDS" offset requested.
-    pub fn last_stopwatch_offset(&self) -> u32 {
-        self.last_stopwatch_offset
+    /// JBash: returns the generator of `RANDOM`.
+    pub fn random(&self) -> &std::sync::Mutex<crate::variables::Random> {
+        &self.random
     }
 
     /// Returns the shell environment containing variables.

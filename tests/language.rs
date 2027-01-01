@@ -45,3 +45,14 @@ async fn select_asks_until_it_has_an_answer() -> io::Result<()> {
     ])
     .await
 }
+
+/// `SECONDS=5` and `RANDOM=1` changed nothing.
+#[tokio::test]
+async fn seconds_and_random_take_a_value() -> io::Result<()> {
+    gives(&[
+        ("SECONDS=5; echo $((SECONDS / 2)); SECONDS=-100; echo $((SECONDS < -90)); unset SECONDS; SECONDS=x; echo $SECONDS", "2\n1\nx\n|0"),
+        ("RANDOM=1; echo $RANDOM $RANDOM $RANDOM; RANDOM=42; a=$RANDOM; RANDOM=42; [ $a = $RANDOM ] && echo same", "16807 10791 19566\nsame\n|0"),
+        ("RANDOM=7; a=$RANDOM; f() { echo $RANDOM; }; RANDOM=7; f; echo $a; unset RANDOM; RANDOM=3; echo $RANDOM", "19344\n19344\n3\n|0"),
+    ])
+    .await
+}

@@ -77,7 +77,7 @@ pub(crate) fn init_well_known_vars(
     // BASHOPTS
     let mut bashopts_var = ShellVariable::new(ShellValue::Dynamic {
         getter: |shell| shell.options().shopt_optstr().into(),
-        setter: |_| (),
+        assigned: None,
     });
     bashopts_var.set_readonly();
     shell.env_mut().set_global("BASHOPTS", bashopts_var)?;
@@ -107,7 +107,7 @@ pub(crate) fn init_well_known_vars(
                 ShellValue::associative_array_from_literals(values)
                     .unwrap_or_else(|_error| ShellValue::AssociativeArray(BTreeMap::new()))
             },
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -116,7 +116,7 @@ pub(crate) fn init_well_known_vars(
         "BASH_ARGC",
         ShellVariable::new(ShellValue::Dynamic {
             getter: |shell| get_bash_argc_value(shell),
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -125,7 +125,7 @@ pub(crate) fn init_well_known_vars(
         "BASH_ARGV",
         ShellVariable::new(ShellValue::Dynamic {
             getter: |shell| get_bash_argv_value(shell),
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -138,7 +138,7 @@ pub(crate) fn init_well_known_vars(
                 argv0.to_string().into()
             },
             // TODO(vars): implement updating BASH_ARGV0
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -152,7 +152,7 @@ pub(crate) fn init_well_known_vars(
                     .to_value()
                     .unwrap_or_else(|_error| ShellValue::AssociativeArray(BTreeMap::new()))
             },
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -164,7 +164,7 @@ pub(crate) fn init_well_known_vars(
         "BASH_LINENO",
         ShellVariable::new(ShellValue::Dynamic {
             getter: |shell| get_bash_lineno_value(shell),
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -173,7 +173,7 @@ pub(crate) fn init_well_known_vars(
         "BASH_SOURCE",
         ShellVariable::new(ShellValue::Dynamic {
             getter: |shell| get_bash_source_value(shell),
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -182,7 +182,7 @@ pub(crate) fn init_well_known_vars(
         "BASH_SUBSHELL",
         ShellVariable::new(ShellValue::Dynamic {
             getter: |shell| shell.depth().to_string().into(),
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -235,7 +235,7 @@ pub(crate) fn init_well_known_vars(
                     .collect::<Vec<_>>()
                     .into()
             },
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -258,7 +258,7 @@ pub(crate) fn init_well_known_vars(
                 )
                 .into()
             },
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -273,7 +273,7 @@ pub(crate) fn init_well_known_vars(
                     .unwrap_or_default();
                 since_epoch.as_secs().to_string().into()
             },
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -289,7 +289,7 @@ pub(crate) fn init_well_known_vars(
         "FUNCNAME",
         ShellVariable::new(ShellValue::Dynamic {
             getter: |shell| get_funcname_value(shell),
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -305,7 +305,7 @@ pub(crate) fn init_well_known_vars(
                     groups.into_iter().map(|gid| gid.to_string()),
                 )
             },
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -316,7 +316,7 @@ pub(crate) fn init_well_known_vars(
                 .history()
                 .map_or_else(|| "0".into(), |h| h.count().to_string().into())
         },
-        setter: |_| (),
+        assigned: None,
     });
     histcmd_var.treat_as_integer();
     shell.env_mut().set_global("HISTCMD", histcmd_var)?;
@@ -359,7 +359,7 @@ pub(crate) fn init_well_known_vars(
         "LINENO",
         ShellVariable::new(ShellValue::Dynamic {
             getter: |shell| get_lineno(shell).to_string().into(),
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -428,7 +428,7 @@ pub(crate) fn init_well_known_vars(
                     shell.last_pipeline_statuses().iter().map(|s| s.to_string()),
                 )
             },
-            setter: |_| (),
+            assigned: None,
         }),
     )?;
 
@@ -442,25 +442,24 @@ pub(crate) fn init_well_known_vars(
     // RANDOM
     let mut random_var = ShellVariable::new(ShellValue::Dynamic {
         getter: get_random_value,
-        setter: |_| (),
+        assigned: None,
     });
     random_var.treat_as_integer();
     shell.env_mut().set_global("RANDOM", random_var)?;
 
     // SECONDS
+    let seconds = shell.env_str("SECONDS");
+    let seconds = seconds.and_then(|text| text.trim().parse().ok());
+    let seconds = seconds.unwrap_or_default();
     shell.env_mut().set_global(
         "SECONDS",
         ShellVariable::new(ShellValue::Dynamic {
             getter: |shell| {
-                let now = std::time::SystemTime::now();
-                let since_last = now
-                    .duration_since(shell.last_stopwatch_time())
-                    .unwrap_or_default();
-                let total_seconds = since_last.as_secs() + u64::from(shell.last_stopwatch_offset());
-                total_seconds.to_string().into()
+                let assigned = assigned_to(shell, "SECONDS");
+                let seconds = assigned.map_or(0, variables::Assigned::counted);
+                seconds.to_string().into()
             },
-            // TODO(vars): implement updating SECONDS
-            setter: |_| (),
+            assigned: Some(variables::Assigned::new(seconds)),
         }),
     )?;
 
@@ -473,7 +472,7 @@ pub(crate) fn init_well_known_vars(
     // SHELLOPTS
     let mut shellopts_var = ShellVariable::new(ShellValue::Dynamic {
         getter: |shell| shell.options().seto_optstr().into(),
-        setter: |_| (),
+        assigned: None,
     });
     shellopts_var.set_readonly();
     shell.env_mut().set_global("SHELLOPTS", shellopts_var)?;
@@ -488,7 +487,7 @@ pub(crate) fn init_well_known_vars(
     // SRANDOM
     let mut random_var = ShellVariable::new(ShellValue::Dynamic {
         getter: get_srandom_value,
-        setter: |_| (),
+        assigned: None,
     });
     random_var.treat_as_integer();
     shell.env_mut().set_global("SRANDOM", random_var)?;
@@ -558,11 +557,21 @@ fn get_current_user_gids() -> Vec<u32> {
     groups
 }
 
-fn get_random_value(_shell: &dyn ShellState) -> ShellValue {
-    let mut rng = rand::rng();
-    let num = rng.random_range(0..32768);
-    let str = num.to_string();
-    str.into()
+/// JBash: the last assignment to a variable whose value changes by itself.
+pub(crate) fn assigned_to<'a>(
+    shell: &'a dyn ShellState,
+    name: &str,
+) -> Option<&'a variables::Assigned> {
+    match shell.env().get(name)?.1.value() {
+        ShellValue::Dynamic { assigned, .. } => assigned.as_ref(),
+        _ => None,
+    }
+}
+
+fn get_random_value(shell: &dyn ShellState) -> ShellValue {
+    let assigned = assigned_to(shell, "RANDOM");
+    let mut random = shell.random().lock().unwrap_or_else(|e| e.into_inner());
+    random.next(assigned).to_string().into()
 }
 
 fn get_srandom_value(_shell: &dyn ShellState) -> ShellValue {
