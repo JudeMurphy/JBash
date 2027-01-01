@@ -6,7 +6,7 @@
 
 use std::{
     cell::RefCell,
-    io::Write as _,
+    io::{Read as _, Write as _},
     os::{
         fd::{AsRawFd as _, OwnedFd, RawFd},
         unix::{net::UnixStream, process::ExitStatusExt as _},
@@ -117,6 +117,10 @@ where
     let _ = std::io::stdout().flush();
     let held = sys::tasks::hold_runtime().ok_or(error::ErrorKind::ChildCreationFailure)?;
     crate::background::shell_id();
+    // After Ctrl-C the shell would go on before a late child takes the terminal away from it.
+    let takes_terminal = matches!(group, ProcessGroup::New { take_foreground: true });
+    let taken = if takes_terminal { Some(std::io::pipe()?) } else { None };
+    let (mut waits, tells) = taken.unzip();
     // The child needs an initial stack of its own for subsequent ulimit calls.
     let mut state = job.take();
     let (result, state) = on_initial_stack(move || {
@@ -125,6 +129,9 @@ where
         folder.is_here(true);
         let pid = fork_here(|| {
             join(0, group);
+            if let Some(mut tells) = tells.as_ref() {
+                let _ = tells.write_all(b"1");
+            }
             prepare(state.take().ok_or(error::ErrorKind::ChildCreationFailure)?)
         });
         (pid, state)
@@ -134,6 +141,9 @@ where
     let pid = result?;
     // Both do this, as nobody knows who comes first.
     join(pid, group);
+    if let Some(waits) = &mut waits {
+        let _ = waits.read(&mut [0]);
+    }
     let own = match group {
         ProcessGroup::Join(group) => Some(group),
         ProcessGroup::New { .. } => Some(pid),

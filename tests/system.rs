@@ -226,21 +226,24 @@ async fn ctrl_z_stops_pipelines_with_shell_code() -> io::Result<()> {
     fs::write(tmp.path().join(".bashrc"), "PS1='READY> '\n")?;
     let mut t = Terminal::open(tmp.path())?;
     t.until(b"READY> ")?;
+    // A key right before a program starts can be lost, in Bash too. So the program itself says go.
+    let program = "/bin/sh -c 'echo \"g\"o >&2; while :; do :; done'";
     for line in [
-        "/bin/echo a | while read x; do echo 'g'o; /bin/sleep 30; done",
-        "echo a | /bin/sh -c 'echo \"g\"o; exec /bin/sleep 30'",
-        "{ echo 'g'o >&2; /bin/sleep 30; } | /bin/cat",
-        "(echo 'g'o; /bin/sleep 30)",
-        "/bin/sh -c 'echo \"g\"o; exec /bin/sleep 30' </dev/null",
+        format!("/bin/echo a | while read x; do {program}; done"),
+        format!("echo a | {program}"),
+        format!("{{ {program}; }} | /bin/cat"),
+        format!("(:; {program})"),
+        format!("{program} </dev/null"),
     ] {
         t.master.write_all(line.as_bytes())?;
         t.master.write_all(b"\r")?;
         t.until(b"\ngo\r\n")?;
+        t.job_runs().await?;
         t.master.write_all(b"\x1a")?;
         t.until(b"READY> ")?;
         t.command(b"echo $?; jobs | /usr/bin/grep -c Stopped", "146\r\n1")?;
         t.master.write_all(b"fg\r")?;
-        t.until(b"30")?;
+        t.until(b"while")?;
         t.job_runs().await?;
         t.master.write_all(b"\x03")?;
         t.until(b"READY> ")?;

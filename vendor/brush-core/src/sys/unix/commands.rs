@@ -193,6 +193,17 @@ impl CommandFgControlExt for std::process::Command {
 
 fn pre_exec_take_foreground() -> Result<(), std::io::Error> {
     use crate::sys;
+    use nix::libc;
+
+    // JBash: the handlers of the shell last until the program starts, and would take its keys.
+    for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGTSTP] {
+        // SAFETY: both only change what this new process does with a signal.
+        unsafe {
+            if libc::signal(signal, libc::SIG_DFL) == libc::SIG_IGN {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
+    }
 
     sys::terminal::move_self_to_foreground()?;
     Ok(())
