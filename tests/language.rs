@@ -176,3 +176,14 @@ async fn a_debug_handler_runs_for_every_part() -> io::Result<()> {
     )])
     .await
 }
+
+/// A file that `.` reads with arguments could not `set` those of the script if a DEBUG handler
+/// called a function.
+#[tokio::test]
+async fn a_debug_handler_keeps_what_a_file_sets() -> io::Result<()> {
+    like_bash(&[
+        "echo 'set -- p q; n=1; :' >x; f() { :; }; trap f DEBUG; set -- a; . ./x arg; echo \"$@\"",
+        "echo 'set -- p q; f; :' >x; f() { :; }; set -- a; . ./x arg; echo \"$@\"",
+    ])
+    .await
+}

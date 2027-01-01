@@ -401,6 +401,8 @@ impl CallStack {
         for frame in &mut self.frames {
             match &mut frame.frame_type {
                 FrameType::Function(..) => return,
+                // What a handler calls is not called by the file.
+                FrameType::TrapHandler(_) if !changed => return,
                 FrameType::Script(ScriptCall {
                     sets_args: Some(sets),
                     ..
