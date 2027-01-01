@@ -2836,3 +2836,16 @@ async fn a_condition_holds_inside_of_a_process_substitution() -> io::Result<()> 
     )])
     .await
 }
+
+/// With a DEBUG handler `$!` was not the program of `a | program &`, which went on after `kill $!`.
+#[tokio::test]
+async fn a_program_is_its_job_with_a_debug_handler() -> io::Result<()> {
+    let start = "sh -c 'echo $$ >n; mv n p; exec sleep 9' & p=$!; until [ -e p ]; do sleep .01; done; [ $(cat p) = $p ] && echo same; kill $(cat p); wait $p; echo $?";
+    let codes = [
+        format!("trap : DEBUG; {start}"),
+        format!("trap : DEBUG; : | {start}"),
+        format!("set -T; trap : DEBUG; : | {start}"),
+        format!("set -T; trap : DEBUG; {{ {start}; }} | cat; echo end"),
+    ];
+    like_bash(&codes.each_ref().map(String::as_str)).await
+}

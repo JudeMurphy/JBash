@@ -551,10 +551,7 @@ async fn background_pipeline<'a, SE: extensions::ShellExtensions>(
         list = inner;
     }
     let parts = list.first.seq.as_slice();
-    if !single(list)
-        || shell.options().do_not_execute_commands
-        || shell.traps().handles(crate::traps::TrapSignal::Debug)
-    {
+    if !single(list) || shell.options().do_not_execute_commands {
         return None;
     }
     #[cfg(target_os = "macos")]
