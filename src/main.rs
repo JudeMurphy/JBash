@@ -413,7 +413,7 @@ async fn source(shell: &mut Shell, path: PathBuf, required: bool) -> Result<bool
         // As in Bash, the shell starts without a file that it can't read.
         Err(ref e) if !required && let ErrorKind::FailedSourcingFile(_, cause) = e.kind() => {
             if cause.kind() != io::ErrorKind::NotFound {
-                shell.display_error(&mut params.stderr(shell), e)?;
+                let _ = shell.display_error(&mut params.stderr(shell), e);
             }
             Ok(false)
         }

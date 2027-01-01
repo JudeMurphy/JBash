@@ -556,7 +556,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         #[cfg(target_os = "macos")]
-        let _held = (!self.jobs.jobs.is_empty()).then(crate::sys::unix::fifo::NoSigchld::new);
+        let _held = (!self.jobs.jobs.is_empty() || self.options().runs_last_stage())
+            .then(crate::sys::unix::fifo::NoSigchld::new);
         #[cfg(unix)]
         let file = self.limits().open(options, &path_to_open)?;
         #[cfg(not(unix))]

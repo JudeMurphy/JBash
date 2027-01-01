@@ -597,6 +597,9 @@ async fn can_wait<SE: extensions::ShellExtensions>(
     params: &ExecutionParameters,
 ) -> Option<bool> {
     let is_text = |text: &str| text.is_empty() || crate::literal::literal(text.as_bytes());
+    let ifs = shell.ifs();
+    // What a variable gives without quotes is no name if it is several words.
+    let is_name = |text: &str| is_text(text) && !text.contains(|c| ifs.contains(c));
     // The look happens in a copy, as a word such as `${a[i++]}` counts up.
     let mut copy = None;
     let mut answer = Some(false);
@@ -605,11 +608,11 @@ async fn can_wait<SE: extensions::ShellExtensions>(
         let path: Cow<'_, str> = if crate::literal::literal(word.as_bytes()) {
             word.into()
         } else if let Some(path) = expansion::borrow_word(shell, word, true)
-            .filter(|path| word.starts_with(['"', '\'']) || is_text(path))
+            .filter(|path| word.starts_with(['"', '\'']) || is_name(path))
         {
             path
         } else if word.split(['$', '{', '}']).all(is_text)
-            && let Some(path) = expansion::join_fields(shell, word).filter(|path| is_text(path))
+            && let Some(path) = expansion::join_fields(shell, word).filter(|path| is_name(path))
         {
             path.into()
         } else if !is_plain(word) {
@@ -659,8 +662,11 @@ async fn opens_fifo<SE: extensions::ShellExtensions>(
     };
     // What is there opens at once.
     files.retain(|file| !file.value.starts_with("/dev/"));
-    if can_wait(files, shell, params).await != Some(true) {
-        return false;
+    match can_wait(files, shell, params).await {
+        Some(false) => return false,
+        // A command tells the name. At a terminal Ctrl-C ends the shell with a part of its own.
+        None if shell.options().interactive => return false,
+        _ => (),
     }
     // A process of its own opens them itself.
     #[cfg(target_os = "macos")]
@@ -1515,6 +1521,11 @@ async fn spawn_pipeline_processes(
                 process_group_id,
             }
         } else {
+            // JBash: a program alone in the background, as above.
+            #[cfg(target_os = "macos")]
+            if background {
+                cmd_params.coprocess = !shell.options().enable_job_control;
+            }
             PipelineExecutionContext {
                 shell: commands::ShellForCommand::ParentShell(shell),
                 process_group_id,

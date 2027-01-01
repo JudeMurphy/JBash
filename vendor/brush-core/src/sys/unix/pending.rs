@@ -4,6 +4,7 @@ use crate::{
     traps::{TrapHandlerConfig, TrapSignal},
 };
 use nix::{
+    errno::Errno,
     fcntl::{FcntlArg, OFlag, fcntl},
     sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction},
 };
@@ -42,6 +43,7 @@ pub(crate) fn ignored_by_caller() -> u32 {
 }
 
 extern "C" fn record(sig: i32) {
+    count(sig);
     note(sig);
     wake();
 }
@@ -100,6 +102,7 @@ pub(crate) fn wake_fd() -> i32 {
 static ARMED: futures::task::AtomicWaker = futures::task::AtomicWaker::new();
 
 extern "C" fn end(sig: i32) {
+    count(sig);
     let shell = SHELL_THREAD.load(Ordering::Relaxed);
     // SAFETY: these calls are async-signal-safe, and the shell's thread lives as long as the process.
     unsafe {
@@ -157,19 +160,116 @@ pub(crate) fn forget() {
     WATCHED.store(false, Ordering::Relaxed);
     WRITER.store(-1, Ordering::Relaxed);
     WAKE.store(-1, Ordering::Relaxed);
+    COUNTS.store(-1, Ordering::Relaxed);
     *READER.lock().unwrap_or_else(PoisonError::into_inner) = None;
     ARMED.take();
 }
 
-/// Whoever interrupts the shell doesn't mean its background jobs.
-pub(crate) fn ignore_interrupts() -> nix::Result<()> {
+const INTERRUPTS: [Signal; 2] = [Signal::SIGINT, Signal::SIGQUIT];
+
+/// Whoever interrupts the shell doesn't mean its background jobs. Returns what they did before.
+pub(crate) fn ignore_interrupts() -> nix::Result<[SigAction; 2]> {
     ignored_by_caller();
     let ignore = SigAction::new(SigHandler::SigIgn, SaFlags::empty(), SigSet::empty());
-    for sig in [Signal::SIGINT, Signal::SIGQUIT] {
-        // SAFETY: this only makes the kernel ignore the signal.
-        unsafe { sigaction(sig, &ignore) }?;
+    // SAFETY: this only makes the kernel ignore the signal.
+    let [int, quit] = INTERRUPTS.map(|sig| unsafe { sigaction(sig, &ignore) });
+    Ok([int?, quit?])
+}
+
+/// How often this process has seen each of [`INTERRUPTS`].
+static SEEN: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+/// A kqueue that counts how often they have come, also while the process ignores them.
+static COUNTS: AtomicI32 = AtomicI32::new(-1);
+
+fn count(sig: i32) {
+    if let Some(at) = INTERRUPTS.iter().position(|one| *one as i32 == sig) {
+        SEEN[at].fetch_add(1, Ordering::Relaxed);
     }
-    Ok(())
+}
+
+fn seen() -> [u32; 2] {
+    SEEN.each_ref().map(|count| count.load(Ordering::Relaxed))
+}
+
+/// Returns how often each of [`INTERRUPTS`] has come since the last call.
+fn came() -> nix::Result<[u32; 2]> {
+    use nix::libc::{EV_ADD, EVFILT_SIGNAL, kevent, kqueue, timespec};
+    let mut events = INTERRUPTS.map(|sig| kevent {
+        ident: sig as usize,
+        filter: EVFILT_SIGNAL,
+        flags: EV_ADD,
+        fflags: 0,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    });
+    let mut queue = COUNTS.load(Ordering::Relaxed);
+    let now = timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: the lists are as long as they say, and nobody else uses the descriptor.
+    let found = unsafe {
+        if queue < 0 {
+            // A script may allow itself only a few files, so this one goes where it isn't in the way.
+            let low = Errno::result(kqueue())?;
+            let high = Errno::result(nix::libc::fcntl(low, nix::libc::F_DUPFD_CLOEXEC, 32));
+            nix::libc::close(low);
+            queue = high?;
+            let none = std::ptr::null_mut();
+            Errno::result(kevent(queue, events.as_ptr(), 2, none, 0, &raw const now))?;
+            COUNTS.store(queue, Ordering::Relaxed);
+        }
+        let none = std::ptr::null();
+        kevent(queue, none, 0, events.as_mut_ptr(), 2, &raw const now)
+    };
+    let mut counts = [0; 2];
+    for event in events.iter().take(Errno::result(found)? as usize) {
+        let at = usize::from(event.ident == Signal::SIGQUIT as usize);
+        counts[at] = event.data as u32;
+    }
+    Ok(counts)
+}
+
+/// Returns what [`while_ignoring_interrupts`] needs, or nothing if one of them may still be on its
+/// way to this process, which would then miss it.
+pub(crate) fn no_interrupts() -> Option<[u32; 2]> {
+    let before = seen();
+    (came() == Ok([0; 2])).then_some(before)
+}
+
+/// Starts a program that ignores interrupts without a `fork`, which would take four times as long:
+/// this process ignores them for the moment, and the program takes that over. The system still
+/// counts them, and those that this process has missed are sent again.
+///
+/// Only the main thread may do this, as nobody else changes what the signals do.
+///
+/// # Arguments
+///
+/// * `before` - What [`no_interrupts`] has returned.
+/// * `start` - Starts the program.
+pub(crate) fn while_ignoring_interrupts<T>(
+    before: [u32; 2],
+    start: impl FnOnce() -> T,
+) -> nix::Result<T> {
+    let actions = ignore_interrupts()?;
+    let started = start();
+    for (sig, action) in INTERRUPTS.into_iter().zip(actions) {
+        // SAFETY: this is the action from above.
+        unsafe { sigaction(sig, &action) }?;
+    }
+    let came = came().unwrap_or_default();
+    for (at, sig) in INTERRUPTS.into_iter().enumerate() {
+        let missed = || seen()[at].wrapping_sub(before[at]) < came[at];
+        // One from before or after may just be on its way.
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(1);
+        while missed() && std::time::Instant::now() < end {
+            std::thread::yield_now();
+        }
+        if missed() {
+            nix::sys::signal::kill(nix::unistd::getpid(), sig)?;
+        }
+    }
+    Ok(started)
 }
 
 /// Arranges for [`ended`] and whoever waits to see the signals that come.

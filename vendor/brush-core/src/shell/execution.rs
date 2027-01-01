@@ -217,13 +217,26 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             (None, parsed) => shell.run_parsed_result(parsed, source_info, params).await?,
         };
         let at_start = params.at_start && shell.call_stack.depth() == 1;
-        if matches!(call_type, callstack::ScriptCallType::Source)
+        let has_handler = matches!(call_type, callstack::ScriptCallType::Source)
             && !at_start
-            && shell.traps.handles(crate::traps::TrapSignal::Return)
-        {
-            result = Box::pin(shell.run_return_trap(Ok(result), params)).await?;
-        }
+            && shell.traps.handles(crate::traps::TrapSignal::Return);
+        let mut args = has_handler
+            .then(|| shell.call_stack.iter_mut().next())
+            .flatten()
+            .map(|file| std::mem::take(&mut file.args))
+            .filter(|args| !args.is_empty());
         drop(shell);
+        // JBash: as in Bash the file is off the call stack then, but its arguments still count.
+        if has_handler {
+            if let Some(args) = &mut args {
+                std::mem::swap(self.current_shell_args_mut(), args);
+            }
+            let handled = Box::pin(self.run_return_trap(Ok(result), params)).await;
+            if let Some(args) = &mut args {
+                std::mem::swap(self.current_shell_args_mut(), args);
+            }
+            result = handled?;
+        }
 
         // A `return` that ended the script has been used up at the script's boundary. All
         // other control flow is preserved.

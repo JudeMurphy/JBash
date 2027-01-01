@@ -1504,6 +1504,9 @@ async fn a_return_handler_runs_at_the_end_of_a_function_or_sourced_file() -> io:
         // A file that `.` reads, with its own arguments.
         "echo 'echo \"s $*\"; return 3; echo no' >s; f() { trap 'echo \"R $? $*\"' RETURN; . ./s a; echo \"f $?\"; }; f b; . ./s; echo b",
         "trap 'echo R; return 7' RETURN; . /dev/null; echo $?; trap 'echo R; break' RETURN; for i in 1 2; do . /dev/null; echo $i; done",
+        // It has ended by then.
+        "echo 'echo s' >s; echo '. ./s' >t; f() { trap 'echo \"R $FUNCNAME ${#FUNCNAME[@]}\"' RETURN; . ./t; }; f",
+        "echo 'echo \"s $1\"' >s; set -- o; trap 'echo \"R $1\"; return 3; echo after' RETURN; . ./s a; echo \"$? $1\"; . ./s; echo $?",
         // Not at the end of a file that the shell reads as it starts.
         "echo 'trap \"echo R\" RETURN; . /dev/null; echo e' >e; BASH_ENV=./e \"$BASH\" -c 'echo a; . /dev/null; echo b'",
         // What ends the shell or the function in another way.
@@ -2076,6 +2079,8 @@ async fn the_shell_starts_without_a_file_that_it_cannot_read() -> io::Result<()>
         "echo 'echo e' > .bash_profile; chmod 0 .bash_profile; echo 'echo p' > .profile
          HOME=$PWD \"$BASH\" --login -c 'echo a'; echo $?",
     );
+    // Nobody sees the message.
+    codes.push("echo : > e; chmod 0 e; BASH_ENV=./e \"$BASH\" -c 'echo a' 2>&-; echo $?");
     like_bash(&codes).await
 }
 

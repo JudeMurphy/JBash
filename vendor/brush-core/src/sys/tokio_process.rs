@@ -71,7 +71,9 @@ fn is_lost(command: &LaunchRequest) -> bool {
     command.working_dir == std::path::Path::new(crate::shell::LOST)
 }
 
-fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
+fn spawn_here(
+    #[cfg_attr(not(target_os = "macos"), expect(unused_mut))] mut command: LaunchRequest,
+) -> std::io::Result<ChildProcess> {
     let process_group = command.process_group;
     // See `CreateOptions::kill_external_commands_on_drop` (false for ordinary shells).
     let kill_on_drop = command.kill_on_drop;
@@ -91,10 +93,18 @@ fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         || command.limits.any()
         // Darwin's posix_spawn reports a wrong error for `./program` in another folder.
         || !command.program.is_absolute();
-    #[cfg(target_os = "macos")]
-    let forks = forks || command.coprocess;
     #[cfg(unix)]
     let forks = forks || command.ignores_sigpipe;
+    // SAFETY: this only asks which thread it is.
+    #[cfg(target_os = "macos")]
+    let quiet = (command.coprocess && !forks && unsafe { nix::libc::pthread_main_np() } == 1)
+        .then(super::unix::pending::no_interrupts)
+        .flatten();
+    #[cfg(target_os = "macos")]
+    let forks = {
+        command.coprocess &= quiet.is_none();
+        forks || command.coprocess
+    };
     let mut command = tokio::process::Command::from(compose_std_command(command)?);
     command.kill_on_drop(kill_on_drop);
     let io = super::tasks::enter_io()?;
@@ -104,8 +114,19 @@ fn spawn_here(command: LaunchRequest) -> std::io::Result<ChildProcess> {
         let _alone = pipes::alone();
         command.spawn()?
     } else {
-        let _beside = pipes::beside_others();
-        command.spawn()?
+        #[cfg(target_os = "macos")]
+        if let Some(before) = quiet {
+            let _alone = pipes::alone();
+            super::unix::pending::while_ignoring_interrupts(before, || command.spawn())??
+        } else {
+            let _beside = pipes::beside_others();
+            command.spawn()?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _beside = pipes::beside_others();
+            command.spawn()?
+        }
     };
     drop(io);
     drop(command);
@@ -204,7 +225,10 @@ fn compose_std_command(command: LaunchRequest) -> std::io::Result<std::process::
     if command.coprocess {
         // SAFETY: only sigaction and errno conversion in the child before exec.
         unsafe {
-            cmd.pre_exec(|| super::unix::pending::ignore_interrupts().map_err(Into::into));
+            cmd.pre_exec(|| {
+                super::unix::pending::ignore_interrupts()?;
+                Ok(())
+            });
         }
     }
 

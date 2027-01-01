@@ -522,6 +522,8 @@ async fn a_fifo_is_opened_once() -> io::Result<()> {
         // This SIGCHLD comes earlier than that of the end.
         "for i in {1..200}; do { : > p; kill -CHLD $$; } & read x < p; done",
         "for i in {1..200}; do { : < p; kill -CHLD $$; } & : > p; done",
+        // With `lastpipe` the program of another part ends while the shell opens it.
+        "shopt -s lastpipe; for i in {1..200}; do sh -c 'echo > p' | read x < p; done",
     ]
     .map(|code| async move {
         let tmp = TempDir::new()?;
@@ -549,6 +551,8 @@ async fn parts_of_a_pipeline_meet_at_a_fifo() -> io::Result<()> {
         "n=p a=(x p) i=0; echo 1 > \"$n\" | cat p; echo 2 > $n | cat p; echo 3 > \"$PWD/p\" | cat p; echo 4 > ${a[++i]} | cat p; echo $i; echo 5 > ${n%x} | cat p",
         "d=. n=p; echo 1 > $d/p | cat p; echo 2 > ${d}/$n | cat p; echo 3 > \"$d\"/p | cat p; HOME=$PWD; echo 4 > ~/p | cat p; n='[p]'; echo 5 > [p] | cat p; echo 6 > $n | cat p",
         "x=$(echo a > p | cat p); echo $x; (echo b > p | cat p); for i in 1 2 3; do echo $i > p | cat p; done; g() { echo g > p | cat p; }; g",
+        // A command tells the name, or it is one of several words.
+        "n=; echo 1 > $(echo p) | cat p; echo 2 > p$((n)) | cat p0; cat < `echo p` | echo 3 > p; IFS=x; n=px; echo 4 > $n | cat p",
         "(echo; exit 3) > p | cat p; echo ${PIPESTATUS[*]}; ! { echo a; exit 4; } > p | cat p; echo $?; set -o pipefail; { echo a; exit 4; } > p | cat p; echo $?",
         // Its other file can't be opened.
         "echo hi > p | cat < p 2> no/such; echo $?; echo hi > p | { cat; } < p 2> no/such; echo $?",
@@ -560,7 +564,7 @@ async fn parts_of_a_pipeline_meet_at_a_fifo() -> io::Result<()> {
         "{ [ $(sh -c 'echo $PPID') = $$ ] || echo own; } > p | cat p",
     ]
     .map(|code| {
-        let setup = "mkfifo p q; echo text > t; f() { /bin/echo f; echo g > p; }";
+        let setup = "mkfifo p p0 q; echo text > t; f() { /bin/echo f; echo g > p; }";
         format!("{setup}; {code}")
     });
     // Darwin now and then loses the end of a FIFO that is closed right after it was written to. Its
@@ -583,6 +587,54 @@ async fn parts_of_a_pipeline_meet_at_a_fifo() -> io::Result<()> {
     let ours = run(jbash(tmp.path()).args(["-c", code]), "").await?;
     assert_eq!(ours.stdout, b"no1\nno2\nno3\n".repeat(3));
     Ok(())
+}
+
+/// INT to the group of a script ended the programs that it had in the background.
+#[tokio::test]
+async fn programs_in_the_background_ignore_interrupts() -> io::Result<()> {
+    like_bash(&[
+        "sh -c 'kill -INT $$; kill -QUIT $$; echo on; exit 3' & wait $!; echo $?",
+        "X=1 sh -c 'kill -INT $$; echo $X' >f & wait $!; echo $?; cat f",
+        "(sh -c 'kill -INT $$; echo on') & wait $!; echo $?",
+        "s=/bin/sh; $s -c 'kill -INT $$; echo on' & wait $!; echo $?",
+        "trap 'echo no' INT; sh -c 'kill -INT $$; echo on' & wait $!; echo $?",
+        // They take the other signals, and with job control these too.
+        "sh -c 'kill -TERM $$; echo no' & wait $!; echo $?",
+        "set -m; sh -c 'kill -INT $$; echo no' & wait $!; echo $?",
+        // One in the foreground still ends, also after one in the background.
+        "sleep 0 & wait; sh -c 'kill -INT $$; echo no'; echo $?",
+    ])
+    .await
+}
+
+/// The shell itself ignores interrupts while such a program starts. One that comes just then still
+/// counts, and counts once.
+#[tokio::test]
+async fn an_interrupt_counts_while_a_job_starts() -> io::Result<()> {
+    use tokio::io::{AsyncBufReadExt as _, BufReader};
+    let tmp = TempDir::new()?;
+    let code = "trap 'n=$((n + 1))' INT; trap 'exit 5' QUIT; n=0; m=
+         while :; do
+             /usr/bin/true & /usr/bin/true | /usr/bin/true & wait
+             [ \"$n\" = \"$m\" ] || { m=$n; echo $m; }
+         done";
+    let mut child = jbash(tmp.path()).args(["-c", code]).spawn()?;
+    let pid = Pid::from_raw(child.id().unwrap() as i32);
+    let _group = Group(Some(pid));
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let check = async {
+        for n in 0..100 {
+            assert_eq!(lines.next_line().await?, Some(n.to_string()));
+            if n < 99 {
+                kill(pid, Signal::SIGINT)?;
+            }
+        }
+        kill(pid, Signal::SIGQUIT)?;
+        assert_eq!(lines.next_line().await?, None);
+        assert_eq!(child.wait().await?.code(), Some(5));
+        io::Result::Ok(())
+    };
+    timeout(Duration::from_secs(20), check).await?
 }
 
 /// A signal with a handler had to wait for input, in front of a FIFO for ever. With any handler
