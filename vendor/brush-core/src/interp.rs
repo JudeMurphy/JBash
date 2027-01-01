@@ -3467,6 +3467,8 @@ fn setup_process_substitution(
     // Set up execution parameters for the child execution.
     let mut child_params = params.clone();
     child_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
+    // JBash: as in `$( )` a condition holds for the handlers, too.
+    child_params.errexit_off |= child_params.suppress_errexit;
 
     // Set up pipe so we can connect to the command.
     let (reader, writer) = sys::pipes::pipe()?;

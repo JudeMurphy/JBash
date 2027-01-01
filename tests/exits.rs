@@ -2826,3 +2826,13 @@ async fn nested_subshells_fail_once() -> io::Result<()> {
     ])
     .await
 }
+
+/// A handler for ERR ran in `if cat <( … )` if the substitution had set it.
+#[tokio::test]
+async fn a_condition_holds_inside_of_a_process_substitution() -> io::Result<()> {
+    gives(&[(
+        "if cat <(trap 'echo E' ERR; trap 'false; echo X' EXIT; false; echo a); then echo y; fi; echo on",
+        "a\nX\ny\non\n",
+    )])
+    .await
+}
