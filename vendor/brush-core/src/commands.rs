@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use brush_parser::ast;
+use brush_parser::ast::{self, SourceLocation as _};
 
 use crate::{
     ErrorKind, ExecutionControlFlow, ExecutionExitCode, ExecutionParameters, ExecutionResult,
@@ -1340,8 +1340,19 @@ pub(crate) async fn invoke_shell_function(
     // Apply any redirects specified at function definition-time.
     // JBash: inside, as their files can be named by the arguments of the function.
     let mut failed = None;
+    // JBash: as in Bash a `DEBUG` handler runs once more, in the function, with `set -T`.
+    if shell.traps().handles(traps::TrapSignal::Debug) {
+        let start = body.location().map(|span| span.start);
+        shell.set_current_pos(start);
+        let handler = shell.invoke_trap_handler(traps::TrapSignal::Debug, &context.params);
+        let ended = Box::pin(handler).await?;
+        failed = (!ended.is_normal_flow()).then_some(ended);
+    }
     let own = redirects.iter().filter(|_| subshell.is_none());
     for redirect in own.flat_map(|redirects| &redirects.0) {
+        if failed.is_some() {
+            break;
+        }
         let params = &mut context.params;
         let Err(err) = interp::setup_redirect(&mut shell, params, redirect).await else {
             continue;

@@ -2652,6 +2652,19 @@ async fn a_handler_leaves_the_codes_of_a_pipeline() -> io::Result<()> {
     Ok(())
 }
 
+/// Compares with what Bash 5.3 writes, where 3.2 does something else.
+async fn gives(cases: &[(&str, &str)]) -> io::Result<()> {
+    for (code, out) in cases {
+        let dir = TempDir::new()?;
+        let ours = shell(&jbash(env!("CARGO_BIN_EXE_jbash")), dir.path())
+            .args(["-c", code])
+            .spawn()?;
+        let ours = finish(ours, 20).await?;
+        assert_eq!(String::from_utf8_lossy(&ours.stdout), *out, "{code}");
+    }
+    Ok(())
+}
+
 /// After `echo x >"$1"` with `set -u` a script went on, with 1. After one with a program it ended.
 #[tokio::test]
 async fn a_file_without_a_name_ends_what_opens_it() -> io::Result<()> {
@@ -2698,6 +2711,26 @@ async fn a_return_keeps_the_files_of_the_function() -> io::Result<()> {
     like_bash(&[
         "set -T; trap 'echo R' RETURN; f() { [ $1 = a ] && return 3; echo b; } >x$1; f a; echo $?; f b; echo --; cat xa; echo --; cat xb",
         "set -T; trap 'echo R' RETURN; f() { return; } >x; f >y; echo --; cat x; echo --; cat y",
+    ])
+    .await
+}
+
+/// With `set -T` a DEBUG handler ran once too few for each function.
+#[tokio::test]
+async fn a_debug_handler_sees_a_function_begin() -> io::Result<()> {
+    like_bash(&[
+        "set -T; trap 'echo \"D $BASH_COMMAND $FUNCNAME $1\"' DEBUG; f() { echo a; }; f x; f() (echo b) >o; f y; cat o",
+        "trap 'echo \"D $BASH_COMMAND\"' DEBUG; f() { echo a; }; f",
+        "set -T; trap '((n++)); [ \"$n\" = 2 ] && exit 4' DEBUG; f() { echo no; }; f; echo no",
+        "set -ET; trap 'echo D; false' DEBUG; trap 'echo E' ERR; f() { echo a; }; f",
+    ])
+    .await?;
+    gives(&[
+        ("set -T; trap 'echo \"D $LINENO\"' DEBUG\nf()\n{\n echo a\n}\nf", "D 6\nD 3\nD 4\na\n"),
+        (
+            "set -T; trap 'n=$((n+1)); [ $n = 2 ] && return 4; :' DEBUG; f() { echo no; }; f; echo $?",
+            "4\n",
+        ),
     ])
     .await
 }
