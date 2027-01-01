@@ -444,13 +444,16 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     where
         String: From<S>,
     {
-        if let Some(cached_path) = self.remembered_place(candidate_name.as_ref()) {
-            return Some(cached_path);
-        }
-
-        let found_path = self.resolve_command_in_path(candidate_name.as_ref())?;
-        self.remember_place(candidate_name.into(), found_path.clone());
-
+        let name = candidate_name.as_ref();
+        let known = self.remembered_place(name);
+        let found_path = if let Some(place) = known {
+            place
+        } else {
+            let place = self.resolve_command_in_path(name)?;
+            self.remember_place(name.to_owned(), place.clone());
+            place
+        };
+        self.program_location_cache.count(name);
         Some(found_path)
     }
 

@@ -318,6 +318,7 @@ pub(crate) async fn run(
                 let _ = scoped.resolve_external_command(name);
             } else {
                 scoped.remember_place(name.to_owned(), files.found.into());
+                scoped.program_location_cache_mut().count(name);
             }
         }
         shell.update_last_arg_variable(Some(arg));

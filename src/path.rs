@@ -56,7 +56,7 @@ impl Builtin<DefaultShellExtensions> for Dot {
 
 /// `hash NAME ...` looks for the names again, `hash -r NAME ...` forgets all others, and with
 /// `-p FILE` they get that place. The general builtin only forgets all, drops a `-p` beside `-r`
-/// or `-d` without a word, finds no functions and builtins, and works after `set +h`.
+/// or `-d` without a word, finds no functions and builtins, works after `set +h` and lists nothing.
 pub fn hash_again(
     ctx: &mut ExecutionContext<'_, DefaultShellExtensions>,
     args: &[CommandArg],
@@ -67,7 +67,8 @@ pub fn hash_again(
     }
     let words: Vec<_> = args.iter().skip(1).map(ToString::to_string).collect();
     let mut names = words.iter().map(String::as_str).peekable();
-    let (mut forgets, mut deletes, mut place) = (false, false, None);
+    let (mut forgets, mut deletes, mut tells, mut place) = (false, false, false, None);
+    let mut usable = false;
     while let Some(option) = names.next_if(|word| word.len() > 1 && word.starts_with('-')) {
         if option == "--" {
             break;
@@ -76,8 +77,9 @@ pub fn hash_again(
             match letter {
                 'r' => forgets = true,
                 'd' => deletes = true,
+                't' => tells = true,
                 // Bash asks for it only where it lists.
-                'l' => {}
+                'l' => usable = true,
                 'p' => {
                     let value = &option[at + 1..];
                     place = Some(if value.is_empty() {
@@ -91,7 +93,13 @@ pub fn hash_again(
             }
         }
     }
-    if names.peek().is_none() || deletes && place.is_none() {
+    if names.peek().is_none() && !(forgets || deletes || tells || place.is_some()) {
+        return Some(list(ctx, usable).map(|()| 0).map_err(Into::into));
+    }
+    if tells && !usable && names.peek().is_some() {
+        return tell(ctx, &names.collect::<Vec<_>>());
+    }
+    if tells || names.peek().is_none() || deletes && place.is_none() {
         return None;
     }
     if forgets {
@@ -125,4 +133,44 @@ pub fn hash_again(
         }
     }
     Some(Ok(status))
+}
+
+/// Says where programs are if the shell remembers all of them, and counts that as Bash does.
+fn tell(
+    ctx: &mut ExecutionContext<'_, DefaultShellExtensions>,
+    names: &[&str],
+) -> Option<Result<u8, Error>> {
+    let mut text = String::new();
+    for name in names {
+        let place = ctx.shell.program_location_cache().get(name)?;
+        if names.len() > 1 {
+            text.push_str(&format!("{name}\t"));
+        }
+        text.push_str(&format!("{}\n", place.display()));
+    }
+    for name in names {
+        ctx.shell.program_location_cache_mut().count(name);
+    }
+    let written = ctx.stdout().write_all(text.as_bytes());
+    Some(written.map(|()| 0).map_err(Into::into))
+}
+
+/// Lists the programs that the shell remembers, or the commands that set them again.
+fn list(ctx: &ExecutionContext<'_, DefaultShellExtensions>, usable: bool) -> io::Result<()> {
+    let all = ctx.shell.program_location_cache().listed();
+    let mut text = match (all.is_empty(), usable) {
+        (true, false) => "hash: hash table empty\n",
+        (false, false) => "hits\tcommand\n",
+        _ => "",
+    }
+    .to_owned();
+    for (name, place, times) in all {
+        let place = place.display();
+        text.push_str(&if usable {
+            format!("builtin hash -p {place} {name}\n")
+        } else {
+            format!("{times:4}\t{place}\n")
+        });
+    }
+    ctx.stdout().write_all(text.as_bytes())
 }

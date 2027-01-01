@@ -197,3 +197,20 @@ async fn an_open_bracket_takes_the_end_of_the_group() -> io::Result<()> {
     ])
     .await
 }
+
+/// `hash` without a name listed nothing, a wrong format printed nothing at all, and the backtick
+/// of `{Z..a}x` was a sign like the others.
+#[tokio::test]
+async fn hash_lists_programs() -> io::Result<()> {
+    gives(&[
+        ("hash; hash -l; ls / >f; ls / >f; cat f >g; cat g | cat >f; hash", "hash: hash table empty\nhits\tcommand\n   2\t/bin/ls\n   1\t/bin/cat\n|0"),
+        ("hash cat; hash -t cat; hash; hash -l; (hash -r; hash); hash -r; hash", "/bin/cat\nhits\tcommand\n   1\t/bin/cat\nbuiltin hash -p /bin/cat cat\nhash: hash table empty\nhash: hash table empty\n|0"),
+    ])
+    .await?;
+    like_bash(&[
+        "printf 'a%dq%y' 3; echo \"|$?\"; printf 'a%z'; printf -v x 'ab%z'; echo \"[$x]\"; printf '%5'; echo $?",
+        "echo {Z..a}x; echo no",
+        "(echo a{Y..b}c{1..2}); echo $?; echo {Z..a} x{Z..a} {X..c}",
+    ])
+    .await
+}

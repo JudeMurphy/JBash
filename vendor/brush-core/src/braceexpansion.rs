@@ -21,6 +21,14 @@ pub(crate) fn generate_and_combine_brace_expansions(
 /// JBash: the backslash of `{Z..a}` is a sign like the others in front of a quote. In Bash it takes
 /// the quote's meaning away, and what a script had quoted would run.
 fn join(parts: Vec<String>) -> String {
+    // In Bash the backtick starts a command that has no end, and the script stops with an error.
+    let open = parts.iter().position(|part| part == "\\`");
+    if let Some(open) = open {
+        let rest = || parts[open + 1..].iter();
+        if rest().any(|part| !part.is_empty()) && !rest().any(|part| part.contains('`')) {
+            return "${no closing backtick}".to_owned();
+        }
+    }
     let mut word = String::new();
     for part in parts {
         let quotes = part.starts_with(['\'', '"', '`']);

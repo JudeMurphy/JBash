@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PathCache {
     /// The cache itself. JBash: with whether the search came through the present folder.
-    cache: std::collections::HashMap<String, (PathBuf, bool)>,
+    /// And how often the shell has run the program from there.
+    cache: std::collections::HashMap<String, (PathBuf, bool, u32)>,
     /// JBash: the value of PATH that the places belong to.
     path: Option<String>,
     /// JBash: the present folder of the shell.
@@ -52,7 +53,7 @@ impl PathCache {
     ///
     /// * `name` - The name to lookup.
     pub fn get<S: AsRef<str>>(&self, name: S) -> Option<PathBuf> {
-        let (place, through_here) = self.cache.get(name.as_ref())?;
+        let (place, through_here, _) = self.cache.get(name.as_ref())?;
         if place.is_relative() || *through_here {
             let near = if place.is_relative() {
                 place
@@ -83,12 +84,40 @@ impl PathCache {
     /// * `name` - The name to set.
     /// * `path` - The path to associate with the name.
     pub fn set<T: Into<String>>(&mut self, name: T, path: PathBuf) {
-        self.cache.insert(name.into(), (path, false));
+        self.set_found(name.into(), path, false);
     }
 
     /// JBash: remembers what a search has found, and whether it came through the present folder.
     pub(crate) fn set_found(&mut self, name: String, path: PathBuf, through_here: bool) {
-        self.cache.insert(name, (path, through_here));
+        let place = self.cache.entry(name).or_default();
+        *place = (path, through_here, place.2);
+    }
+
+    /// JBash: counts a command that runs the program from its place.
+    ///
+    /// # Arguments
+    ///
+    /// * `name` - The name of the command.
+    pub fn count(&mut self, name: &str) {
+        if let Some((_, _, times)) = self.cache.get_mut(name) {
+            *times = times.saturating_add(1);
+        }
+    }
+
+    /// JBash: returns the names with their places and counts, in the order of Bash 5.3.
+    pub fn listed(&self) -> Vec<(&str, &Path, u32)> {
+        let bucket = |name: &str| {
+            let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+                hash.wrapping_mul(0x0100_0193) ^ u32::from(byte)
+            });
+            hash & 0xff
+        };
+        let all = self.cache.iter();
+        let mut all: Vec<_> = all
+            .map(|(name, (place, _, times))| (name.as_str(), place.as_path(), *times))
+            .collect();
+        all.sort_unstable_by_key(|(name, ..)| (bucket(name), *name));
+        all
     }
 
     /// Projects the cache into a shell value.
@@ -96,7 +125,7 @@ impl PathCache {
         let pairs = self
             .cache
             .iter()
-            .map(|(k, (v, _))| (Some(k.to_owned()), v.to_string_lossy().to_string()))
+            .map(|(k, (v, ..))| (Some(k.to_owned()), v.to_string_lossy().to_string()))
             .collect::<Vec<_>>();
 
         variables::ShellValue::associative_array_from_literals(variables::ArrayLiteral(pairs))
