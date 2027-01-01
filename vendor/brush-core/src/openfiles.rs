@@ -308,6 +308,10 @@ impl std::io::Read for OpenFile {
 impl std::io::Write for OpenFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
+            // JBash: a terminal can often be written to there, too.
+            #[cfg(unix)] // ast-grep-ignore: platform-cfg-outside-sys
+            Self::Stdin(f) => nix::unistd::write(f, buf).map_err(std::io::Error::from),
+            #[cfg(not(unix))] // ast-grep-ignore: platform-cfg-outside-sys
             Self::Stdin(_) => Err(std::io::Error::other(
                 error::ErrorKind::OpenFileNotWritable("stdin"),
             )),

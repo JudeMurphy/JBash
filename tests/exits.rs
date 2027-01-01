@@ -2777,3 +2777,19 @@ async fn set_in_a_file_with_arguments_reaches_the_script() -> io::Result<()> {
     )])
     .await
 }
+
+/// `echo a >&0` failed, also where the input can be written to.
+#[tokio::test]
+async fn a_builtin_writes_to_the_input() -> io::Result<()> {
+    like_bash(&[
+        "\"$BASH\" -c 'echo a >&0; printf %s b >&0; { /bin/echo c; echo d >&3; } 3>&0 >&0; echo $?' <>o; cat o",
+        "mkfifo p; \"$BASH\" -c 'echo a >&0; read x; echo got $x' <>p",
+    ])
+    .await?;
+    // Bash 3.2 writes the lines later, where there is another file.
+    gives(&[(
+        "\"$BASH\" -c 'echo a >&0; echo $?' </dev/fd/0; \"$BASH\" -c 'echo a >&0; echo $?' <&-",
+        "1\n1\n",
+    )])
+    .await
+}
