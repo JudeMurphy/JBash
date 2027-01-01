@@ -95,9 +95,8 @@ fn spawn_here(
         || !command.program.is_absolute();
     #[cfg(unix)]
     let forks = forks || command.ignores_sigpipe;
-    // SAFETY: this only asks which thread it is.
     #[cfg(target_os = "macos")]
-    let quiet = (command.coprocess && !forks && unsafe { nix::libc::pthread_main_np() } == 1)
+    let quiet = (command.coprocess && !forks && super::unix::fork::is_main_thread())
         .then(super::unix::pending::no_interrupts)
         .flatten();
     #[cfg(target_os = "macos")]

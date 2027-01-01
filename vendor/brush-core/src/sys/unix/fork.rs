@@ -337,6 +337,11 @@ pub(crate) fn share_stack<T>(run: impl FnOnce() -> T) -> impl FnOnce() -> T {
     }
 }
 
+/// Returns whether this is the thread that the process began with, and the shell runs on it.
+pub(crate) fn is_main_thread() -> bool {
+    PARENT.is_set()
+}
+
 pub(super) fn has_initial_stack() -> bool {
     PARENT.is_set() || WORKER.with_borrow(Option::is_some)
 }
