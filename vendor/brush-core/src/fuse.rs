@@ -1469,8 +1469,9 @@ fn large_file(shell: &Shell<impl ShellExtensions>, args: &[String]) -> bool {
         && !words.iter().any(|file| jutils_reads::private_path(file.as_bytes()))
 }
 
-/// The JUtils next to this shell searches folders with several readers, and large files. With `-o` it finds the
-/// text around a word in milliseconds where macOS grep takes minutes for a file with long lines.
+/// The JUtils next to this shell searches folders with several readers, and large files. With `-o`
+/// it finds the text around a word in milliseconds where macOS grep takes minutes for a file with
+/// long lines.
 /// What it does not know, it hands to `/usr/bin/grep` in the same process.
 pub(crate) fn folder_search(
     shell: &Shell<impl ShellExtensions>,

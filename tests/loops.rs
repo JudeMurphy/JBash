@@ -489,3 +489,60 @@ async fn a_file_does_not_make_a_plain_subshell_slow() -> io::Result<()> {
     );
     Ok(())
 }
+
+/// A loop that is the only reader of a pipe took it byte by byte, which was forty times slower.
+#[tokio::test]
+async fn a_loop_reads_a_pipe_as_fast_as_a_file() -> io::Result<()> {
+    use std::time::{Duration, Instant};
+    let home = TempDir::new()?;
+    let own = jbash(env!("CARGO_BIN_EXE_jbash"));
+    let row = "one row of a log with some more words in it, to have a usual length\n";
+    fs::write(home.path().join("log"), row.repeat(20_000))?;
+    let mut best = [Duration::MAX; 3];
+    for _ in 0..3 {
+        for (time, code) in best.iter_mut().zip([
+            "while read -r a b; do n=$((n+1)); [ $n = 20000 ] && echo $n; done <log",
+            "/bin/cat log | while read -r a b; do n=$((n+1)); [ $n = 20000 ] && echo $n; done",
+            "while read -r a b; do n=$((n+1)); [ $n = 20000 ] && echo $n; done < <(/bin/cat log)",
+        ]) {
+            let mut cmd = shell(&own, home.path());
+            let start = Instant::now();
+            let output = finish(cmd.args(["-c", code]).spawn()?, 20).await?;
+            *time = start.elapsed().min(*time);
+            assert_eq!(output.stdout, b"20000\n");
+        }
+    }
+    println!("{best:?}");
+    let most = best[0] * 6;
+    assert!(best.iter().all(|time| *time < most), "{best:?}");
+    Ok(())
+}
+
+/// What such a loop has read ahead comes in order, and nobody else misses it.
+#[tokio::test]
+async fn a_loop_that_reads_a_pipe_ahead_loses_nothing() -> io::Result<()> {
+    like_bash(&[
+        "seq 1 30000 | while read -r l; do n=$((n+1)); [ $((n % 9000)) = 0 ] && echo \"$l $n\"; done; echo ${PIPESTATUS[*]}",
+        "while IFS= read -r a || [ -n \"$a\" ]; do n=$((n+1)); z=$a; done < <(seq 1 30000; printf last); echo $n $z",
+        "seq 1 3000 | while read x; do read y; read z; echo $x$y$z; done",
+        "seq 1 3000 | while read x; do while read y; do t=$((t+y)); done; echo $x $t; done",
+        "g() { s=$((s+$1)); [ $s = 12502500 ] && echo $s; }; seq 1 5000 | while read x; do g $x; done",
+        "seq 1 3000 | while read x; do case $x in *7) read y; echo $y;; 9*) continue;; esac; done",
+        "printf 'a b\\\\\\nc\\nd\\\\ e f\\n\\n\\303\\251 x\\ng' | while read x y; do echo \"<$x|$y>\"; done",
+        "head -c 300000 /dev/zero | tr '\\0' x | while read l || [ -n \"$l\" ]; do echo ${#l}; done",
+        // Others need what follows, or the program sees that nobody reads on.
+        "seq 1 30000 | while read x; do [ $x = 5 ] && break; done; echo ${PIPESTATUS[*]}",
+        "seq 1 30000 | while read x && [ $x != 5 ]; do :; done; echo ${PIPESTATUS[*]}",
+        "set -e; seq 1 30000 | while read x; do [ $x != 25 ]; done || echo ${PIPESTATUS[*]}",
+        "seq 1 30000 | while read x; do [ $x = 5 ] && { cat | wc -l; }; done",
+        "h() { cat; }; seq 1 30 | while read x; do [ $x = 5 ] && h; done",
+        "seq 1 300 | while read x; do read y <<<\"q$x\"; echo \"$x $y\"; done",
+        "echo q >f; seq 1 300 | while read x; do while read y; do echo $x $y; done <f; done",
+        "for i in 1 2 3; do while read x; do [ $x = 2 ] && continue 2; echo $i $x; done < <(seq 1 4); done",
+        "while read x; do echo $x; done < <(seq 1 3) </dev/null; seq 1 3 | while read x; do echo $x; done <<<hey",
+        "trap 'echo bye' EXIT; while read x; do s=$x; done < <(seq 1 3000); echo $s",
+        // A row comes out before the program sends the next one.
+        "{ seq 1 100; until grep -qx 100 f; do sleep .01; done; echo b; until grep -qx b f; do sleep .01; done; } 2>/dev/null | while read x; do echo $x; done >f; tail -2 f",
+    ])
+    .await
+}

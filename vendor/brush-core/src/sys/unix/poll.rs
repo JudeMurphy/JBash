@@ -81,6 +81,8 @@ pub struct Input {
     /// How many bytes have come, so that the next reads don't wait. A shell reads single bytes from
     /// a pipe, and asking before each takes as long as reading it.
     arrived: usize,
+    /// What a loop that reads all of a pipe has read ahead.
+    ahead: Option<std::sync::Arc<crate::hot::Ahead>>,
 }
 
 #[cfg(target_os = "macos")]
@@ -123,7 +125,14 @@ impl Input {
             deadline: None,
             traps: None,
             arrived: 0,
+            ahead: None,
         })
+    }
+
+    /// Uses what the loop around the command has read ahead of this file.
+    pub fn go_on(&mut self, params: &crate::ExecutionParameters) {
+        let ahead = params.ahead.as_ref();
+        self.ahead = ahead.filter(|ahead| ahead.is_for(&self.file)).cloned();
     }
 
     /// Returns whether it may have nothing yet.
@@ -149,6 +158,11 @@ impl Input {
 #[cfg(target_os = "macos")]
 impl std::io::Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(ahead) = self.ahead.take() {
+            let count = ahead.read(buf, |block| self.read(block));
+            self.ahead = Some(ahead);
+            return count;
+        }
         let watched =
             self.deadline.is_some() || super::pending::wake_fd() >= 0 || super::pending::in_line();
         if self.arrived > 0 || !(watched && self.waits()) || buf.is_empty() {

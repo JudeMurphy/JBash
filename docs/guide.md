@@ -144,6 +144,8 @@ target/release/jbash -c '
 
 The result lists `fn main(` and `fn run(` in query order. Quoting `"$term"` keeps pattern characters literal. The [log benchmark](benchmarks.md#single-session) uses this loop with 64 hits and 64 misses. For matching lines, binary data or files too large to hold in a shell variable, use a streaming search such as `grep -F`.
 
+A loop such as `git ls-files | while read -r f; do …; done` or `while read -r f; do …; done < <(git ls-files)` reads the pipe in blocks if it goes on to the end of the input and holds only `echo`, `printf`, `read`, tests, arithmetic, assignments and functions of these. Each row still comes out before the loop waits for the next one. With a program, `$(...)`, `break`, `exit` or a signal handler in it, or in a pipeline after `set -e` or `set -u`, it takes single bytes as Bash does, because others may read on.
+
 ### Signals and stack limits
 
 JBash runs the main interpreter on a larger guarded stack on the original thread. A signal that ends the shell during `read` can run the EXIT trap even if the writer stays open. When the sender closes the pipe immediately after the signal, the trap still sees the status from before the interrupted read. An ordinary EOF without a signal still fails the read.

@@ -409,7 +409,9 @@ fn input(ctx: &ExecutionContext<'_, DefaultShellExtensions>, fd: i32) -> Option<
     if matches!(file, OpenFile::Stream(_)) {
         return None;
     }
-    Input::new(file)
+    let mut input = Input::new(file)?;
+    input.go_on(&ctx.params);
+    Some(input)
 }
 
 /// Goes through the options, each with its value if `valued` names it. Returns the first word

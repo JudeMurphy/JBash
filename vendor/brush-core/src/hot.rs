@@ -164,6 +164,8 @@ struct Program {
     nounset: bool,
     /// Whether some of it is left to the interpreter.
     foreign: bool,
+    /// Whether the loop can end before its condition does.
+    breaks: bool,
     next: Option<usize>,
     update: Option<Expr>,
     test: Option<List>,
@@ -550,6 +552,7 @@ struct Compiler<'a, SE: ShellExtensions> {
     strict: bool,
     nounset: bool,
     foreign: bool,
+    breaks: bool,
     /// Commands so far.
     size: usize,
     /// The functions around the command.
@@ -633,6 +636,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             strict: shell.options().exit_on_nonzero_command_exit,
             nounset: shell.options().treat_unset_variables_as_error,
             foreign: false,
+            breaks: false,
             size: 0,
             frames: Vec::new(),
             loops: None,
@@ -675,6 +679,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             arrays: c.known.arrays,
             nounset: c.nounset,
             foreign: c.foreign,
+            breaks: c.breaks,
         })
     }
 
@@ -887,6 +892,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         if self.shell.funcs().get(name).is_some() {
             return self.call(name, &args, suppress);
         }
+        self.breaks |= name == "break" || name == "continue" && !args.is_empty();
         Some(match (name, args.as_slice()) {
             ("[", [args @ .., "]"]) | ("test", args) => Step::Test(self.test(args)?),
             (":" | "true", []) => Step::Status(0),
@@ -1926,8 +1932,130 @@ struct Mark {
     input: usize,
 }
 
-/// A file that others may read on from where this loop stops.
+/// What a loop has read of a pipe ahead of its lines. Only for one that [`reads_all`] knows.
+#[cfg(target_os = "macos")]
+pub(crate) struct Ahead {
+    pipe: std::sync::Arc<std::io::PipeReader>,
+    data: std::sync::Mutex<(Vec<u8>, usize)>,
+}
+
+#[cfg(target_os = "macos")]
+impl Ahead {
+    /// Most bytes to take from the pipe at once, which is all that fits into one.
+    const BLOCK: usize = 1 << 16;
+    /// When to hand over to the interpreter, which makes room.
+    const MOST: usize = 1 << 20;
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Vec<u8>, usize)> {
+        let data = self.data.lock();
+        data.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether the file is the pipe.
+    pub(crate) fn is_for(&self, file: &OpenFile) -> bool {
+        matches!(file, OpenFile::PipeReader(pipe) if std::sync::Arc::ptr_eq(pipe, &self.pipe))
+    }
+
+    /// Gives the next bytes. `read` gets more from the pipe and may wait.
+    pub(crate) fn read(
+        &self,
+        buf: &mut [u8],
+        read: impl FnOnce(&mut [u8]) -> std::io::Result<usize>,
+    ) -> std::io::Result<usize> {
+        let (data, at) = &mut *self.lock();
+        if *at == data.len() {
+            *at = 0;
+            data.resize(Self::BLOCK, 0);
+            let count = read(data);
+            data.truncate(*count.as_ref().unwrap_or(&0));
+            count?;
+        }
+        let count = buf.len().min(data.len() - *at);
+        buf[..count].copy_from_slice(&data[*at..*at + count]);
+        *at += count;
+        Ok(count)
+    }
+
+    /// Adds what has arrived, here and to `copy`, and never waits. Returns whether that is any.
+    fn more(&self, copy: &mut Vec<u8>) -> Option<()> {
+        use std::os::fd::AsRawFd as _;
+        let mut arrived: i32 = 0;
+        // SAFETY: the pipe is open, and this only fills in the number.
+        let known =
+            unsafe { libc::ioctl(self.pipe.as_raw_fd(), libc::FIONREAD, &raw mut arrived) } == 0;
+        if !known || arrived <= 0 {
+            return None;
+        }
+        let length = copy.len();
+        copy.resize(length + Self::BLOCK, 0);
+        let count = std::io::Read::read(&mut self.pipe.as_ref(), &mut copy[length..]);
+        copy.truncate(length + count.unwrap_or(0));
+        self.lock().0.extend_from_slice(&copy[length..]);
+        (copy.len() > length).then_some(())
+    }
+}
+
+/// Lets a loop read a pipe ahead, if nobody else can miss what it takes: all of its commands are
+/// known here, so none is a program, and it goes on to the end of the input. Without this each
+/// byte takes a call of the system, as others may read on after any line.
+///
+/// # Arguments
+///
+/// * `watched` - Whether the script can see how the program that writes to the pipe ends.
+#[cfg(target_os = "macos")]
+pub(crate) fn reads_all(
+    shell: &Shell<impl ShellExtensions>,
+    params: &ExecutionParameters,
+    clause: &ast::WhileOrUntilClauseCommand,
+    watched: bool,
+) -> Option<std::sync::Arc<Ahead>> {
+    let OpenFile::PipeReader(pipe) = params.try_stdin(shell)? else {
+        return None;
+    };
+    let options = shell.options();
+    // Then an error ends the loop early, and the program with SIGPIPE.
+    let strict = options.exit_on_nonzero_command_exit || options.treat_unset_variables_as_error;
+    let [ast::CompoundListItem(test, _)] = clause.0.0.as_slice() else {
+        return None;
+    };
+    let [ast::Command::Simple(read)] = test.first.seq.as_slice() else {
+        return None;
+    };
+    // After `||` something may still take a last line without an end.
+    if watched && strict
+        || test.first.bang
+        || !read
+            .word_or_name
+            .as_ref()
+            .is_some_and(|name| name.value == "read")
+        || shell.funcs().get("read").is_some()
+        || !test
+            .additional
+            .iter()
+            .all(|next| matches!(next, ast::AndOr::Or(_)))
+        || !quick::ready(shell)
+        || shell.traps().has_outer()
+    {
+        return None;
+    }
+    let code = Loop {
+        until: false,
+        test: Test::List(&clause.0),
+        body: &clause.1.list,
+    };
+    let program = Compiler::compile(shell, params, &code)?;
+    (!program.foreign && !program.breaks).then(|| {
+        std::sync::Arc::new(Ahead {
+            pipe,
+            data: std::sync::Mutex::default(),
+        })
+    })
+}
+
+/// A file that others may read on from where this loop stops, or a pipe that only it reads.
 struct Input {
+    #[cfg(target_os = "macos")]
+    ahead: Option<std::sync::Arc<Ahead>>,
     file: OpenFile,
     base: i64,
     data: Vec<u8>,
@@ -1936,8 +2064,25 @@ struct Input {
 
 impl Input {
     #[cfg(unix)]
-    fn open(file: OpenFile, output: Option<&OpenFile>) -> Option<Self> {
+    fn open(
+        file: OpenFile,
+        output: Option<&OpenFile>,
+        params: &ExecutionParameters,
+    ) -> Option<Self> {
         use nix::sys::stat::{SFlag, fstat};
+        #[cfg(not(target_os = "macos"))]
+        let _ = params;
+        #[cfg(target_os = "macos")]
+        if let Some(ahead) = params.ahead.as_ref().filter(|ahead| ahead.is_for(&file)) {
+            let (data, at) = &*ahead.lock();
+            return Some(Self {
+                file,
+                base: 0,
+                data: data[*at..].to_vec(),
+                at: 0,
+                ahead: Some(ahead.clone()),
+            });
+        }
         let fd = file.try_borrow_as_fd().ok()?;
         let info = fstat(fd).ok()?;
         if info.st_mode & SFlag::S_IFMT.bits() != SFlag::S_IFREG.bits() {
@@ -1955,11 +2100,13 @@ impl Input {
             file,
             data: Vec::new(),
             at: 0,
+            #[cfg(target_os = "macos")]
+            ahead: None,
         })
     }
 
     #[cfg(not(unix))]
-    fn open(_: OpenFile, _: Option<&OpenFile>) -> Option<Self> {
+    fn open(_: OpenFile, _: Option<&OpenFile>, _: &ExecutionParameters) -> Option<Self> {
         None
     }
 
@@ -1968,6 +2115,13 @@ impl Input {
     fn more(&mut self) -> Option<()> {
         use std::os::fd::AsRawFd as _;
         const BLOCK: usize = 1 << 16;
+        #[cfg(target_os = "macos")]
+        if let Some(ahead) = &self.ahead {
+            if self.data.len() > Ahead::MOST && self.at > 0 {
+                return None;
+            }
+            return ahead.more(&mut self.data);
+        }
         let fd = self.file.try_borrow_as_fd().ok()?.as_raw_fd();
         let length = self.data.len();
         let place = self.base.checked_add(i64::try_from(length).ok()?)?;
@@ -2006,6 +2160,13 @@ impl Input {
     /// Lets others read on from here.
     #[cfg(unix)]
     fn close(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(ahead) = &self.ahead {
+            let (data, at) = &mut *ahead.lock();
+            data.drain(..*at + self.at);
+            *at = 0;
+            return;
+        }
         if self.at > 0
             && let Ok(fd) = self.file.try_borrow_as_fd()
             && let Ok(at) = i64::try_from(self.at)
@@ -2071,7 +2232,7 @@ impl State {
             output = Some(file);
         }
         let input = if program.reads {
-            Some(Input::open(params.try_stdin(shell)?, output.as_ref())?)
+            Some(Input::open(params.try_stdin(shell)?, output.as_ref(), params)?)
         } else {
             None
         };

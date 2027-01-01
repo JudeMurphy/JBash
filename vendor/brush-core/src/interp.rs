@@ -56,6 +56,9 @@ pub struct ExecutionParameters {
     /// JBash: whether `eval` or `.` runs in a condition. As in Bash `errexit` is then off for
     /// the handlers, too, that run meanwhile.
     pub(crate) errexit_off: bool,
+    /// JBash: what the loop around the command has read ahead.
+    #[cfg(target_os = "macos")]
+    pub(crate) ahead: Option<std::sync::Arc<hot::Ahead>>,
     /// JBash: the number of the line of an interactive shell that this is a part of. Ctrl-C ends it.
     pub(crate) line: Option<u32>,
 }
@@ -1920,6 +1923,34 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                             result = count_failure(result, handled, shell, &params).await?;
                         }
                         return Ok(result.into());
+                    }
+                }
+
+                #[cfg(target_os = "macos")]
+                if let ast::CompoundCommand::WhileClause(clause) = compound {
+                    use ast::{
+                        IoFileRedirectKind::Read, IoFileRedirectTarget::ProcessSubstitution,
+                    };
+                    let piped = matches!(
+                        pipeline_context.shell,
+                        commands::ShellForCommand::OwnedShell { .. }
+                    );
+                    let own = redirects
+                        .iter()
+                        .flat_map(|redirects| &redirects.0)
+                        .any(|one| {
+                            matches!(
+                                one,
+                                ast::IoRedirect::File(
+                                    None | Some(0),
+                                    Read,
+                                    ProcessSubstitution(..)
+                                )
+                            )
+                        });
+                    if piped || own {
+                        let shell = &pipeline_context.shell;
+                        params.ahead = hot::reads_all(shell, &params, clause, !own);
                     }
                 }
 
