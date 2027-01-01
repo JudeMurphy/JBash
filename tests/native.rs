@@ -1,5 +1,7 @@
 #[path = "../vendor/brush-core/src/literal.rs"]
 mod scan;
+#[path = "../vendor/brush-core/src/sys/unix/signal_counts.rs"]
+mod signal_counts;
 
 #[test]
 fn scanner_matches_rust_at_every_byte_and_block_boundary() {
@@ -154,4 +156,26 @@ fn short_and_long_records_keep_their_suffix() {
             assert_eq!(result.stdout, format!("{value}{suffix}").as_bytes());
         }
     }
+}
+
+/// Each program in the background needs this twice. It took 25 µs, as a wait for no time is slow.
+#[test]
+fn signals_are_counted_in_no_time() {
+    use nix::sys::signal::{SigHandler, Signal, kill, signal};
+    let queue = std::sync::atomic::AtomicI32::new(-1);
+    let signals = [Signal::SIGUSR1, Signal::SIGUSR2];
+    // SAFETY: nothing else in these tests uses the two signals.
+    let _ = signals.map(|sig| unsafe { signal(sig, SigHandler::SigIgn) }.unwrap());
+    let took = |_| {
+        let start = std::time::Instant::now();
+        assert_eq!(signal_counts::came(&queue, signals), Ok([0; 2]));
+        start.elapsed()
+    };
+    let best = (0..1000).map(took).min().unwrap();
+    assert!(best < std::time::Duration::from_micros(2), "{best:?}");
+    for sig in [Signal::SIGUSR2, Signal::SIGUSR1, Signal::SIGUSR2] {
+        kill(nix::unistd::getpid(), sig).unwrap();
+    }
+    assert_eq!(signal_counts::came(&queue, signals), Ok([1, 2]));
+    assert_eq!(signal_counts::came(&queue, signals), Ok([0; 2]));
 }

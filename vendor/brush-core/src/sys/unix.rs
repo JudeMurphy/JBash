@@ -15,6 +15,8 @@ pub(crate) mod fork;
 pub(crate) mod network;
 #[cfg(target_os = "macos")]
 pub(crate) mod pending;
+#[cfg(target_os = "macos")]
+mod signal_counts;
 pub mod poll;
 use crate::error;
 pub use crate::sys::tokio_process as process;

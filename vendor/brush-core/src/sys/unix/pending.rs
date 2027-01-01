@@ -4,7 +4,6 @@ use crate::{
     traps::{TrapHandlerConfig, TrapSignal},
 };
 use nix::{
-    errno::Errno,
     fcntl::{FcntlArg, OFlag, fcntl},
     sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction},
 };
@@ -291,41 +290,7 @@ fn seen() -> [u32; 2] {
 
 /// Returns how often each of [`INTERRUPTS`] has come since the last call.
 fn came() -> nix::Result<[u32; 2]> {
-    use nix::libc::{EV_ADD, EVFILT_SIGNAL, kevent, kqueue, timespec};
-    let mut events = INTERRUPTS.map(|sig| kevent {
-        ident: sig as usize,
-        filter: EVFILT_SIGNAL,
-        flags: EV_ADD,
-        fflags: 0,
-        data: 0,
-        udata: std::ptr::null_mut(),
-    });
-    let mut queue = COUNTS.load(Ordering::Relaxed);
-    let now = timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: the lists are as long as they say, and nobody else uses the descriptor.
-    let found = unsafe {
-        if queue < 0 {
-            // A script may allow itself only a few files, so this one goes where it isn't in the way.
-            let low = Errno::result(kqueue())?;
-            let high = Errno::result(nix::libc::fcntl(low, nix::libc::F_DUPFD_CLOEXEC, 32));
-            nix::libc::close(low);
-            queue = high?;
-            let none = std::ptr::null_mut();
-            Errno::result(kevent(queue, events.as_ptr(), 2, none, 0, &raw const now))?;
-            COUNTS.store(queue, Ordering::Relaxed);
-        }
-        let none = std::ptr::null();
-        kevent(queue, none, 0, events.as_mut_ptr(), 2, &raw const now)
-    };
-    let mut counts = [0; 2];
-    for event in events.iter().take(Errno::result(found)? as usize) {
-        let at = usize::from(event.ident == Signal::SIGQUIT as usize);
-        counts[at] = event.data as u32;
-    }
-    Ok(counts)
+    super::signal_counts::came(&COUNTS, INTERRUPTS)
 }
 
 /// Returns what [`while_ignoring_interrupts`] needs, or nothing if one of them may still be on its
