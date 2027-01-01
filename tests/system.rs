@@ -102,11 +102,6 @@ impl Terminal {
     }
 
     fn until(&mut self, marker: &[u8]) -> io::Result<()> {
-        self.seen(marker).map(drop)
-    }
-
-    /// Returns the end of what came until then.
-    fn seen(&mut self, marker: &[u8]) -> io::Result<Vec<u8>> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut bytes = Vec::new();
         let mut buf = [0; 16384];
@@ -120,13 +115,24 @@ impl Terminal {
             }
             bytes.extend_from_slice(&buf[..n]);
             if bytes.windows(marker.len()).any(|s| s == marker) {
-                return Ok(bytes);
+                return Ok(());
             }
             if bytes.len() > 1024 {
                 bytes.drain(..bytes.len() - 1024);
             }
         }
         panic!("missing {marker:?} in {}", String::from_utf8_lossy(&bytes));
+    }
+
+    /// Waits until a job has the terminal.
+    async fn job_runs(&self) -> io::Result<()> {
+        let shell = self.child.id().map(|id| id as i32);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Some(tcgetpgrp(&self.master)?.as_raw()) == shell {
+            assert!(Instant::now() < deadline, "no job has the terminal");
+            sleep(Duration::from_millis(2)).await;
+        }
+        Ok(())
     }
 
     fn command(&mut self, keys: &[u8], expected: &str) -> io::Result<()> {
@@ -187,18 +193,13 @@ async fn a_background_pipeline_comes_to_the_foreground() -> io::Result<()> {
     let tmp = TempDir::new()?;
     fs::write(tmp.path().join(".bashrc"), "PS1='READY> '\n")?;
     let mut t = Terminal::open(tmp.path())?;
-    let shell = t.child.id().map(|id| id as i32);
     t.until(b"READY> ")?;
     t.master.write_all(b"/bin/sleep 9 | /bin/sleep 9 &\r")?;
     t.until(b"[1]+")?;
     for (key, status) in [(b"\x1a", "status=146"), (b"\x03", "status=130")] {
         t.master.write_all(b"fg\r")?;
         t.until(b"/bin/sleep 9\r\n")?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Some(tcgetpgrp(&t.master)?.as_raw()) == shell {
-            assert!(Instant::now() < deadline, "the job has no terminal");
-            sleep(Duration::from_millis(2)).await;
-        }
+        t.job_runs().await?;
         t.master.write_all(key)?;
         t.until(b"/bin/sleep 9\r\n")?;
         t.command(b"echo status=$?", status)?;
@@ -210,6 +211,32 @@ async fn a_background_pipeline_comes_to_the_foreground() -> io::Result<()> {
         "status=0",
     )?;
     t.command(b"kill -0 $p 2>/dev/null; echo gone=$?", "gone=1")
+}
+
+/// `if sleep 5; then …; else echo no; fi` ended with Ctrl-C, where Bash runs the other part.
+#[tokio::test]
+async fn ctrl_c_makes_the_condition_of_an_if_false() -> io::Result<()> {
+    after_ctrl_c("if /bin/sleep 30; then echo yes; else echo 'n'o; fi", "no").await
+}
+
+/// Ctrl-C ran no ERR handler.
+#[tokio::test]
+async fn ctrl_c_runs_the_err_handler() -> io::Result<()> {
+    after_ctrl_c("trap 'echo \"e\"rr $?' ERR; /bin/sleep 30", "err 130").await
+}
+
+/// Presses Ctrl-C while the program of this line runs, and waits for what it prints then.
+async fn after_ctrl_c(line: &str, expected: &str) -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    fs::write(tmp.path().join(".bashrc"), "PS1='READY> '\n")?;
+    let mut t = Terminal::open(tmp.path())?;
+    t.until(b"READY> ")?;
+    t.master.write_all(line.as_bytes())?;
+    t.master.write_all(b"\r")?;
+    t.until(b"\r\n")?;
+    t.job_runs().await?;
+    t.master.write_all(b"\x03")?;
+    t.until(format!("{expected}\r\n").as_bytes())
 }
 
 /// Ctrl-C ended the shell with the line, or only one command of the line.
@@ -234,19 +261,18 @@ async fn ctrl_c_ends_the_line_and_not_the_shell() -> io::Result<()> {
         "/bin/ls / | { read x; echo 'g'o >&2; sleep 30; } | sort; echo no",
         "{ echo 'g'o >&2; read x; echo no; } | cat; echo no",
         "f() { local PS1=f; echo 'g'o; sleep 30; }; f; echo no",
-        "(trap 'echo \"c\"lean' EXIT; echo 'g'o; sleep 30); echo no",
+        "(trap 'echo clean >end' EXIT; echo 'g'o; sleep 30); echo no",
     ] {
         println!("{line}");
         t.master.write_all(line.as_bytes())?;
         t.master.write_all(b"\r")?;
         t.until(b"\ngo\r\n")?;
         t.master.write_all(b"\x03")?;
-        let seen = t.seen(b"READY> ")?;
-        let cleans = String::from_utf8_lossy(&seen).contains("\nclean\r\n");
-        assert_eq!(cleans, line.contains("trap"), "{line}");
+        t.until(b"READY> ")?;
         t.command(b"echo $? $PIPESTATUS s$SHLVL", "130 130 s1")?;
     }
     t.command(b"kill $!; wait $!; echo ended $?", "ended 143")?;
+    t.command(b"cat end", "clean")?;
     // A handler decides itself.
     t.command(b"trap 'echo \"h\"it' INT; echo set", "set")?;
     t.master

@@ -62,6 +62,8 @@ pub struct ExecutionParameters {
     pub(crate) ahead: Option<std::sync::Arc<hot::Ahead>>,
     /// JBash: the number of the line of an interactive shell that this is a part of. Ctrl-C ends it.
     pub(crate) line: Option<u32>,
+    /// JBash: whether this belongs to a list such as `a; b` or `a || b` of that line.
+    pub(crate) in_list: bool,
 }
 
 impl ExecutionParameters {
@@ -365,6 +367,11 @@ pub(crate) async fn finish_list(
     params: &ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
     while let Some(ast::CompoundListItem(and_or, separator)) = list.0.get(stop.index) {
+        // JBash: nothing of a line starts after Ctrl-C.
+        #[cfg(target_os = "macos")]
+        if params.line.is_some_and(sys::unix::pending::is_over) {
+            return Ok(end_of_line());
+        }
         let quick::Stop {
             index,
             mut stage,
@@ -396,6 +403,12 @@ pub(crate) async fn finish_list(
             let mut params = Cow::Borrowed(params);
             if stage < and_or.additional.len() {
                 params.to_mut().suppress_errexit = true;
+            }
+            if params.line.is_some()
+                && !params.in_list
+                && (list.0.len() > 1 || !and_or.additional.is_empty())
+            {
+                params.to_mut().in_list = true;
             }
             result = run_pipeline(pipeline, shell, &params).await?;
         }
@@ -432,6 +445,14 @@ async fn before_background(
         }
     }
     None
+}
+
+/// JBash: what the parts of a line return that Ctrl-C has ended.
+#[cfg(target_os = "macos")]
+fn end_of_line() -> ExecutionResult {
+    let mut result = ExecutionResult::from(ExecutionExitCode::Interrupted);
+    result.next_control_flow = crate::results::ExecutionControlFlow::ExitShell;
+    result
 }
 
 /// JBash: whether the status of a compound command is one of its own. That of the others is the
@@ -1885,20 +1906,17 @@ async fn wait_for_pipeline_processes_and_update_status(
         sys::terminal::move_self_to_foreground()?;
     }
 
-    // JBash: Ctrl-C ends the line, unless a handler decides that.
+    // JBash: Ctrl-C ends the line, unless a handler decides that. As in Bash 5.3, `if` and the like go
+    // on if the program is in no list and no loop.
     #[cfg(target_os = "macos")]
     if let Some(line) = params.line {
-        let handles = || {
-            let interrupt = crate::traps::TrapSignal::Signal(nix::sys::signal::Signal::SIGINT);
-            shell.traps().handles(interrupt)
-        };
-        if interrupted {
-            // The next prompt isn't to stand behind the `^C`.
-            if !sys::unix::pending::is_over(line) {
-                let _ = writeln!(params.stderr(shell));
-            }
-            if !handles() {
+        let interrupt = crate::traps::TrapSignal::Signal(nix::sys::signal::Signal::SIGINT);
+        if interrupted && !sys::unix::pending::is_over(line) {
+            if (params.in_list || shell.loops() > 0) && !shell.traps().handles(interrupt) {
                 sys::unix::pending::interrupt();
+            } else {
+                // What comes next isn't to stand behind the `^C`.
+                let _ = writeln!(params.stderr(shell));
             }
         }
         if sys::unix::pending::is_over(line) {
@@ -1906,9 +1924,11 @@ async fn wait_for_pipeline_processes_and_update_status(
             if sys::unix::pending::ending() {
                 std::future::pending::<()>().await;
             }
-            result = ExecutionResult::from(ExecutionExitCode::Interrupted);
-            result.next_control_flow = crate::results::ExecutionControlFlow::ExitShell;
-            return Ok(result);
+            // As in Bash 5.3, the ERR handler still runs for a command, but not for a pipeline.
+            let by_interrupt = u8::from(result.exit_code) == 130 && result.is_normal_flow();
+            if !by_interrupt || params.suppress_errexit || pipeline.seq.len() > 1 {
+                return Ok(end_of_line());
+            }
         }
     }
 

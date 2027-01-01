@@ -342,10 +342,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         *self.loops_mut() = 0;
         self.give_back_all_files();
         crate::sys::terminal::move_self_to_foreground()?;
-        if over {
-            // The next prompt isn't to stand behind the `^C`.
-            let _ = writeln!(self.stderr());
-        }
+        // The next prompt isn't to stand behind the `^C`.
+        let _ = writeln!(self.stderr());
         let mut result = ExecutionResult::from(ExecutionExitCode::Interrupted);
         let status = result.exit_code.into();
         self.set_last_exit_status(status);
