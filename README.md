@@ -2,6 +2,8 @@
 
 **Run your shell scripts in a fraction of the time.**
 
+> **Want to install this, or an AI agent asked to?** Go to [Install](#install). One command shows what your Mac still needs and what would change, before anything is installed. It only works on macOS 11 or later.
+
 A shell is the program that reads your commands and runs them. Bash is one of the best known, and AI coding agents use it constantly. JBash is a Bash-style shell for Mac that does much of the work itself, where Bash would start a new program for each small step.
 
 [Try it](#try-it) · [Install](#install) · [What's different from Bash](docs/compatibility.md) · [All benchmarks](bench/results.md)
@@ -39,15 +41,25 @@ JBash doesn't replace Bash everywhere. `select` doesn't work, for example, and a
 
 ## Install
 
-You need a Mac, the Xcode Command Line Tools (`xcode-select --install`), [rustup](https://rustup.rs/) and Python 3.9 or newer.
+One installer sets up JUtils, JBash and JTerm's job runner, plus the skills that teach Claude Code, Codex and other agents to use them. It needs a Mac with macOS 11 or later, the Xcode Command Line Tools and [rustup](https://rustup.rs/). First let it look. This only gets the source and shows what is missing and what would change.
 
 ```sh
 dir="$HOME/.local/share/jude-tools/JUtils"
-git clone https://github.com/JudeMurphy/JUtils.git "$dir"
-sh "$dir/scripts/install-agent-tools.sh"
+if [ "$(uname)" != Darwin ]; then echo 'These tools only work on macOS.'
+elif ! xcode-select -p; then echo 'First run xcode-select --install and confirm the window that opens.'
+elif if [ -d "$dir" ]; then git -C "$dir" pull --ff-only; else git clone https://github.com/JudeMurphy/JUtils.git "$dir"; fi
+then sh "$dir/scripts/install-agent-tools.sh" --plan; fi
 ```
 
-This [installer](https://github.com/JudeMurphy/JUtils/blob/main/scripts/install-agent-tools.sh) sets up JBash, JUtils and JTerm's job runner, plus the skills that teach Claude Code and Codex to use them. Your Mac's own Bash stays as it is. Already have them? [Update here](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md).
+Happy with the plan? This installs it, tests it and asks before it touches the settings of your agents.
+
+```sh
+sh "$HOME/.local/share/jude-tools/JUtils/scripts/install-agent-tools.sh" --update
+```
+
+**AI agents:** show the plan to your user first. The [setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) has the rest: one project over MCP, updates and how to remove everything.
+
+Your Mac's own Bash stays as it is.
 
 ## The family
 
