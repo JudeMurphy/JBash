@@ -6,6 +6,7 @@ mod core;
 mod kill;
 mod limits;
 mod loops;
+mod numbers;
 mod path;
 mod printf;
 mod read;
@@ -243,6 +244,7 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     if let Some(builtin) = shell.builtins_mut().get_mut("pwd") {
         builtin.set_fast(cd::pwd);
     }
+    numbers::Numbers::wrap(&mut shell);
     if let Some(builtin) = shell.builtins_mut().get_mut("shift") {
         // As in Bash it fails with 1 if there are fewer arguments.
         builtin.set_fast(|context, args| {
@@ -251,7 +253,11 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
                 [_, count] => count.to_string().parse().ok()?,
                 _ => return None,
             };
-            (context.shell.current_shell_args().len() < count).then_some(Ok(1))
+            if context.shell.current_shell_args().len() < count {
+                return Some(Ok(1));
+            }
+            context.shell.current_shell_args_mut().drain(..count);
+            Some(Ok(0))
         });
     }
     for name in [":", "true", "false"] {

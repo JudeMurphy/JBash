@@ -69,3 +69,27 @@ async fn printf_prints_times() -> io::Result<()> {
     ])
     .await
 }
+
+/// `shift 1 2` went on, and `return x` went on inside of the function.
+#[tokio::test]
+async fn wrong_numbers_end_what_they_end_in_bash() -> io::Result<()> {
+    like_bash(&[
+        "shift 1 2; echo no",
+        "f() { shift 1 2; echo no; }; f a b; echo no",
+        "(shift 1 2; echo no); echo $?; trap 'echo X $?' EXIT; shift 1 2 || echo no",
+        "f() { return 1 2; echo no; }; f; echo no",
+        "exit 1 2; echo no",
+        "shift 5; echo $?; shift -1; echo $?; shift -- 1; echo $1; shift ' 1 '; echo $#; shift -- 7; echo $?",
+        "f() { return 300; }; f; echo $?; f() { return -1; }; f; echo $?; (exit -1); echo $?; exit ' 4 '",
+    ])
+    .await?;
+    // Bash 3.2 ends the script.
+    gives(&[
+        (
+            "shift x; echo $? $1; (exit x; echo $?); f() { return x; echo no; }; f; echo $?",
+            "2 a\n2\n2\n|0",
+        ),
+        ("set -e; shift x; echo no", "|2"),
+    ])
+    .await
+}
