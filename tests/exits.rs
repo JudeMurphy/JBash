@@ -2734,3 +2734,13 @@ async fn a_debug_handler_sees_a_function_begin() -> io::Result<()> {
     ])
     .await
 }
+
+/// `shift 5` with fewer arguments gave 2.
+#[tokio::test]
+async fn shift_fails_with_1() -> io::Result<()> {
+    like_bash(&[
+        "shift; echo $?; set -- a b; shift 5; echo $? $*; shift 2; echo $? $#; shift 0; echo $?",
+        "f() { shift 2; echo $? $*; shift; echo $? $#; }; f a; set -- a b c; shift 1; echo $? $*",
+    ])
+    .await
+}

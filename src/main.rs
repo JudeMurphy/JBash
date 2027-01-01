@@ -242,6 +242,17 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
     if let Some(builtin) = shell.builtins_mut().get_mut("pwd") {
         builtin.set_fast(cd::pwd);
     }
+    if let Some(builtin) = shell.builtins_mut().get_mut("shift") {
+        // As in Bash it fails with 1 if there are fewer arguments.
+        builtin.set_fast(|context, args| {
+            let count = match args {
+                [_] => 1,
+                [_, count] => count.to_string().parse().ok()?,
+                _ => return None,
+            };
+            (context.shell.current_shell_args().len() < count).then_some(Ok(1))
+        });
+    }
     for name in [":", "true", "false"] {
         if let Some(builtin) = shell.builtins_mut().get_mut(name) {
             builtin.set_fast(|context, args| {
