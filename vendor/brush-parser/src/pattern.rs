@@ -193,9 +193,13 @@ peg::parser! {
         rule extended_glob_branch() -> String =
             // Cover case of empty branch.
             &['|' | ')'] { String::new() } /
-            pieces:(!['|' | ')'] piece:pattern_piece() { piece })+ {
+            pieces:(!['|' | ')'] !open_bracket() piece:pattern_piece() { piece })+ {
                 pieces.join("")
             }
+
+        // JBash: as in Bash a bracket that nobody closes takes the end of the group with it, so that
+        // `@(a|[b)` is text.
+        rule open_bracket() = !bracket_expression() "["
 
         // A glob metacharacter construct: wildcard, bracket expression, or extglob.
         rule glob_piece() =

@@ -187,3 +187,13 @@ async fn a_debug_handler_keeps_what_a_file_sets() -> io::Result<()> {
     ])
     .await
 }
+
+/// A bracket without an end was text in `@(a|[b)`, so the group matched `a`.
+#[tokio::test]
+async fn an_open_bracket_takes_the_end_of_the_group() -> io::Result<()> {
+    like_bash(&[
+        "shopt -s extglob\n[[ a == @(a|[[:alpha:]) ]]; echo $?; [[ b == @(b|[a) ]]; echo $?; [[ '@(b|[a)' == @(b|[a) ]]; echo $?",
+        "shopt -s extglob\ncase a in @(a|[[:alpha:])) echo no;; esac; [[ a == !([[:alpha:]) ]]; echo $?; [[ a == @([ab]|[[:alpha:]]) ]]; echo $?",
+    ])
+    .await
+}
