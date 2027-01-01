@@ -113,10 +113,10 @@ impl JobManager {
     pub fn add_as_current(&mut self, mut job: Job) -> &Job {
         self.jobs.retain(|job| !job.inherited);
         for j in &mut self.jobs {
-            if matches!(j.annotation, JobAnnotation::Current) {
-                j.annotation = JobAnnotation::Previous;
-                break;
-            }
+            j.annotation = match j.annotation {
+                JobAnnotation::Current => JobAnnotation::Previous,
+                _ => JobAnnotation::None,
+            };
         }
 
         let id = self.jobs.last().map_or(1, |j| j.id + 1);
@@ -162,6 +162,38 @@ impl JobManager {
             }
             !done
         });
+    }
+
+    /// JBash: forgets a job, which goes on without the shell. As in Bash a `wait` for `$!` is over
+    /// at once if it's named, with status 0 while it runs.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - The number of the job.
+    /// * `named` - Whether it was named, and not one of all.
+    pub fn disown(&mut self, id: usize, named: bool) {
+        let Some(at) = self.jobs.iter().position(|job| job.id == id) else {
+            return;
+        };
+        let mut job = self.jobs.remove(at);
+        let done = job.poll_done().is_ok() && matches!(job.state, JobState::Done);
+        let status = if done { job.status } else { 0 };
+        let last = self.last_background_pid;
+        let known = job
+            .pids()
+            .filter(|pid| done || named && Some(*pid) == last);
+        self.ended.extend(known.map(|pid| (pid, status)));
+        if job.is_current() {
+            let next = self.jobs.iter().position(Job::is_prev);
+            if let Some(next) = next.or_else(|| self.jobs.len().checked_sub(1)) {
+                self.jobs[next].annotation = JobAnnotation::Current;
+            }
+        }
+        if !self.jobs.iter().any(Job::is_prev)
+            && let Some(next) = self.jobs.iter_mut().rfind(|job| !job.is_current())
+        {
+            next.annotation = JobAnnotation::Previous;
+        }
     }
 
     /// JBash: returns the exit status of a job that has ended.
@@ -214,15 +246,21 @@ impl JobManager {
         let remainder = job_spec.strip_prefix('%')?;
 
         match remainder {
-            "%" | "+" => self.current_job_mut(),
+            "" | "%" | "+" => self.current_job_mut(),
             "-" => self.prev_job_mut(),
             s if s.chars().all(char::is_numeric) => {
                 let id = s.parse::<usize>().ok()?;
                 self.jobs.iter_mut().find(|j| j.id == id)
             }
-            _ => {
-                tracing::warn!(target: trace_categories::UNIMPLEMENTED, "unimplemented: job spec naming command: '{job_spec}'");
-                None
+            // JBash: the start of a command, or with `?` a part of it. Two jobs may not fit.
+            text => {
+                let fits = |job: &Job| match text.strip_prefix('?') {
+                    Some(part) => job.command_line.contains(part),
+                    None => job.command_line.starts_with(text),
+                };
+                let mut found = self.jobs.iter_mut().filter(|job| fits(job));
+                let job = found.next()?;
+                found.next().is_none().then_some(job)
             }
         }
     }

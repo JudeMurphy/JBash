@@ -3,6 +3,7 @@ mod cli;
 mod clock;
 mod condition;
 mod core;
+mod disown;
 mod kill;
 mod limits;
 mod loops;
@@ -204,6 +205,10 @@ async fn execute(mut args: cli::Args, setup: Option<PathBuf>) -> Result<u8> {
         .builtin(
             "source",
             brush_core::builtins::Registration::of::<path::Dot>().special(),
+        )
+        .builtin(
+            "disown",
+            brush_core::builtins::Registration::of::<disown::Disown>(),
         )
         .builtin(
             "umask",

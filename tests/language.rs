@@ -214,3 +214,31 @@ async fn hash_lists_programs() -> io::Result<()> {
     ])
     .await
 }
+
+/// `disown` did nothing and returned 99.
+#[tokio::test]
+async fn disown_forgets_jobs() -> io::Result<()> {
+    gives(&[(
+        "(exit 3) & until ! kill -0 $! 2>/dev/null; do :; done; disown; wait $!; echo $?",
+        "3\n|0",
+    )])
+    .await?;
+    let start = "sleep 9 & a=$!; sleep 8 & b=$!; sleep 7 & c=$!;";
+    let end = "jobs | wc -l; kill $a $b $c; exit 0";
+    let codes = [
+        "disown; jobs | sed 's/.*sleep/sleep/'; wait $c; echo $?;",
+        "disown %1 $b; echo $?;",
+        "disown -a; echo $?; disown; echo $?;",
+        "disown -r; echo $?;",
+        "disown -h %1; echo $?;",
+        "disown %8 %1; echo $?; disown -x; echo $?; disown %sleep; echo $?; disown '%?9'; echo $?;",
+        "disown -- %%; (disown; echo $?); f() { sleep 6 & d=$!; disown; }; f; kill $d;",
+    ]
+    .map(|code| format!("{start} {code} {end}"));
+    like_bash(&codes.each_ref().map(String::as_str)).await?;
+    like_bash(&[
+        "disown; echo $?; disown -a; echo $?",
+        "sleep 0 & disown -a; wait $!; echo $?",
+    ])
+    .await
+}
