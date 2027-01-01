@@ -93,3 +93,22 @@ async fn wrong_numbers_end_what_they_end_in_bash() -> io::Result<()> {
     ])
     .await
 }
+
+/// With `set -u` the job `echo "$1" &` ended with 1.
+#[tokio::test]
+async fn an_unset_variable_ends_a_job_with_127() -> io::Result<()> {
+    like_bash(&[
+        "set -u; echo \"$1$3\" & wait $!; echo $?; cat \"$3\" & wait $!; echo $?; x=$3 & wait $!; echo $?",
+        "set -u; f() { echo $3; }; f & wait $!; echo $?; true | echo $3 & wait $!; echo $?; echo >$3 & wait $!; echo $?",
+        "set -u; echo $3 | cat $4; echo ${PIPESTATUS[@]}; f() { echo $3; }; f | cat; echo ${PIPESTATUS[@]}",
+        "echo ${x?bad} & wait $!; echo $?; echo ${x?bad} | cat; echo ${PIPESTATUS[@]}",
+        "set -eu; echo $3 | cat; echo ${PIPESTATUS[@]}; echo $3 & wait $! || echo $?",
+    ])
+    .await?;
+    // Bash 3.2 gives 127 here, too.
+    gives(&[(
+        "set -u; { echo $3; } & wait $!; echo $?; (echo $3); echo $?; (echo $3 & wait $!; echo $?)",
+        "1\n1\n1\n|0",
+    )])
+    .await
+}

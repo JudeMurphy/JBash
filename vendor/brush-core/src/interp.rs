@@ -518,6 +518,7 @@ fn spawn_whole_stage<SE: extensions::ShellExtensions>(
     let apart = target.options().runs_last_stage();
     let stage = async move {
         let mut parent = target.clone();
+        parent.alone = target.alone;
         let context = PipelineExecutionContext {
             shell: commands::ShellForCommand::OwnedShell {
                 target,
@@ -753,6 +754,11 @@ async fn starts_at_once<SE: extensions::ShellExtensions>(
     can_wait(files, shell, params).await == Some(false)
 }
 
+fn is_simple(list: &ast::AndOrList) -> bool {
+    let parts = list.first.seq.as_slice();
+    list.additional.is_empty() && matches!(parts, [ast::Command::Simple(_)])
+}
+
 async fn start_background<'a, SE: extensions::ShellExtensions>(
     list: &ast::AndOrList,
     shell: &'a mut Shell<SE>,
@@ -765,6 +771,7 @@ async fn start_background<'a, SE: extensions::ShellExtensions>(
     let keeps_input = keeps_input(&list, shell, params);
     let mut sub = shell.clone();
     sub.options_mut().interactive = false;
+    sub.alone = is_simple(&list) && !shell.is_subshell();
     let Some(pipeline) = background_pipeline(&list, &mut sub, params).await else {
         // Redirect stdin to null, per spec.
         let mut params = params.clone();
@@ -1235,8 +1242,8 @@ fn spawn_async_ao_list_in_task<'a, SE: extensions::ShellExtensions>(
     params: ExecutionParameters,
 ) -> &'a jobs::Job {
     let mut cloned_shell = shell.clone();
-    let alone = ao_list.additional.is_empty()
-        && matches!(ao_list.first.seq.as_slice(), [ast::Command::Simple(_)]);
+    let alone = is_simple(&ao_list);
+    cloned_shell.alone = alone && !shell.is_subshell();
     if !alone {
         *cloned_shell.loops_mut() = 0;
     }
@@ -1556,6 +1563,7 @@ async fn spawn_pipeline_processes(
     background: bool,
 ) -> Result<Vec<ExecutionSpawnResult>, error::Error> {
     let pipeline_len = pipeline.seq.len();
+    let alone = shell.depth() == usize::from(background);
     let mut pipe_readers = vec![];
     let mut pipe_writers = vec![];
     let mut spawn_results = Vec::with_capacity(pipeline_len);
@@ -1628,6 +1636,8 @@ async fn spawn_pipeline_processes(
             }
 
             let mut target = Box::new(shell.clone());
+            // A job has a copy of the shell already.
+            target.alone = alone && matches!(command, ast::Command::Simple(_));
             // JBash: as in Bash, `break` alone ends such a stage silently.
             if !matches!(command, ast::Command::Simple(_)) {
                 *target.loops_mut() = 0;
@@ -1693,7 +1703,11 @@ async fn spawn_pipeline_processes(
             }
             Ok(spawn_result) => spawn_result,
             Err(error) if !run_in_current_shell => {
-                shell.end_subshell(Err(error), || stage_stderr).into()
+                let alone = alone && matches!(command, ast::Command::Simple(_));
+                let alone = std::mem::replace(&mut shell.alone, alone);
+                let ended = shell.end_subshell(Err(error), || stage_stderr);
+                shell.alone = alone;
+                ended.into()
             }
             Err(error) => return Err(error),
         };

@@ -108,7 +108,18 @@ impl<SE: extensions::ShellExtensions> crate::Shell<SE> {
                 if let Some(mut stderr) = stderr() {
                     let _ = self.display_error(&mut stderr, &error);
                 }
-                error.into_result(self).exit_code
+                // As in Bash `-c` ends with 127 then, also where it is a copy of the shell.
+                let options = self.options();
+                let missing = self.alone
+                    && options.command_string_mode
+                    && !options.exit_on_nonzero_command_exit
+                    && error.is_unset();
+                let code = error.into_result(self).exit_code;
+                if missing {
+                    crate::results::ExecutionExitCode::NotFound
+                } else {
+                    code
+                }
             }
         };
         crate::ExecutionResult::from(exit_code)
