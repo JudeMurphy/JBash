@@ -403,15 +403,13 @@ fn gives_lines(terminal: &OpenFile) -> bool {
     mode.is_some_and(|mode| mode.is_ok_and(|mode| mode.local_flags.contains(LocalFlags::ICANON)))
 }
 
-/// The input, unless it is missing. Ctrl-C would end an interactive shell, so the general `read`
-/// takes it from a terminal there.
+/// The input, unless it is missing.
 fn input(ctx: &ExecutionContext<'_, DefaultShellExtensions>, fd: i32) -> Option<Input> {
     let file = ctx.try_fd(fd)?;
     if matches!(file, OpenFile::Stream(_)) {
         return None;
     }
-    let typed = |input: &Input| input.kind == Kind::Terminal && ctx.shell.options().interactive;
-    Input::new(file).filter(|input| !typed(input))
+    Input::new(file)
 }
 
 /// Goes through the options, each with its value if `valued` names it. Returns the first word

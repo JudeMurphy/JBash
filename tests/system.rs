@@ -207,6 +207,49 @@ async fn a_background_pipeline_comes_to_the_foreground() -> io::Result<()> {
     t.command(b"kill -0 $p 2>/dev/null; echo gone=$?", "gone=1")
 }
 
+/// Ctrl-C ended the shell with the line, or only one command of the line.
+#[tokio::test]
+async fn ctrl_c_ends_the_line_and_not_the_shell() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    fs::write(tmp.path().join(".bashrc"), "PS1='READY> '\n")?;
+    let mut t = Terminal::open(tmp.path())?;
+    t.until(b"READY> ")?;
+    t.command(b"mkfifo p; echo made", "made")?;
+    // Each says when it is ready. The quotes keep the typed line from looking the same.
+    for line in [
+        "echo 'g'o; x=$(sleep 30); echo no",
+        "echo 'g'o; sleep 30; echo no",
+        "echo 'g'o; while :; do :; done; echo no",
+        "echo 'g'o; while :; do echo x; done >/dev/null; echo no",
+        "echo 'g'o; read x; echo no",
+        "sleep 30 & echo 'g'o; wait; echo no",
+        "echo 'g'o; cat < p; echo no",
+        "echo 'g'o; cat < <(sleep 30); echo no",
+        "/bin/ls / | { read x; echo 'g'o >&2; sleep 30; } | sort; echo no",
+        "{ echo 'g'o >&2; read x; echo no; } | cat; echo no",
+        "f() { local PS1=f; echo 'g'o; sleep 30; }; f; echo no",
+        "(trap 'echo \"c\"lean' EXIT; echo 'g'o; sleep 30); echo no",
+    ] {
+        t.master.write_all(line.as_bytes())?;
+        t.master.write_all(b"\r")?;
+        t.until(b"\ngo\r\n")?;
+        t.master.write_all(b"\x03")?;
+        if line.contains("trap") {
+            t.until(b"\nclean\r\n")?;
+        }
+        t.until(b"READY> ")?;
+        t.command(b"echo $? $PIPESTATUS s$SHLVL", "130 130 s1")?;
+    }
+    // A handler decides itself.
+    t.command(b"trap 'echo \"h\"it' INT; echo set", "set")?;
+    t.master
+        .write_all(b"echo 'g'o; read x; echo \"got $x\"\r")?;
+    t.until(b"\ngo\r\n")?;
+    t.master.write_all(b"\x03")?;
+    t.until(b"hit\r\n")?;
+    t.command(b"word", "got word")
+}
+
 /// What somebody does at a terminal.
 enum Do {
     Type(&'static str),

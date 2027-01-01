@@ -1,6 +1,6 @@
 //! Execution support for shell.
 
-use std::path::Path;
+use std::{io::Write as _, path::Path};
 
 use crate::{
     ExecutionControlFlow, ExecutionParameters, ExecutionResult, ProcessGroupPolicy, SourceInfo,
@@ -271,6 +271,10 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         params: &ExecutionParameters,
     ) -> Result<ExecutionResult, error::Error> {
         let command = command.into();
+        #[cfg(target_os = "macos")]
+        if self.starts_line() {
+            return Box::pin(self.run_line(command, source_info, params)).await;
+        }
         let parsed = self.parse_string(command.as_str());
         let before = parsed
             .is_err()
@@ -284,6 +288,72 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
             }
             parsed => self.run_parsed_result(parsed, source_info, params).await,
         }
+    }
+
+    /// JBash: returns whether what runs now is a line of an interactive shell, not a part of one.
+    #[cfg(target_os = "macos")]
+    fn starts_line(&self) -> bool {
+        let session = |frame: &callstack::Frame| frame.frame_type.is_interactive_session();
+        self.options().interactive
+            && self.owns_process()
+            && self.call_stack.current_frame().is_some_and(session)
+            && !crate::sys::unix::pending::in_line()
+    }
+
+    /// JBash: runs a line of an interactive shell. As in Bash 5.3, Ctrl-C ends all of it and not
+    /// the shell.
+    #[cfg(target_os = "macos")]
+    async fn run_line(
+        &mut self,
+        command: String,
+        source_info: &crate::SourceInfo,
+        params: &ExecutionParameters,
+    ) -> Result<ExecutionResult, error::Error> {
+        use crate::{ExecutionExitCode, sys::unix::pending};
+
+        let mut params = params.clone();
+        params.line = Some(pending::start_line(&mut self.traps)?);
+        let result = {
+            let mut run = std::pin::pin!(self.run_string(command, source_info, &params));
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut run => break Some(result),
+                    () = pending::interrupted() => {}
+                }
+                // A subshell that has not seen it yet can clean up. Then the rest ends by itself.
+                if let std::task::Poll::Ready(result) = futures::poll!(&mut run) {
+                    break Some(result);
+                }
+                if pending::ending() {
+                    break None;
+                }
+            }
+        };
+        // What runs on other threads sees it, too.
+        let over = result.is_none();
+        let interrupted = over || params.line.is_some_and(pending::is_over);
+        pending::end_line(over);
+        if let Some(result) = result
+            && !interrupted
+        {
+            return result;
+        }
+        *self.loops_mut() = 0;
+        self.give_back_all_files();
+        crate::sys::terminal::move_self_to_foreground()?;
+        if over {
+            // The next prompt isn't to stand behind the `^C`.
+            let _ = writeln!(self.stderr());
+        }
+        let mut result = ExecutionResult::from(ExecutionExitCode::Interrupted);
+        let status = result.exit_code.into();
+        self.set_last_exit_status(status);
+        *self.last_pipeline_statuses_mut() = vec![status];
+        if self.options().exit_on_nonzero_command_exit {
+            result.next_control_flow = ExecutionControlFlow::ExitShell;
+        }
+        Ok(result)
     }
 
     /// JBash: runs the lines before one that can't be parsed. Returns the result if they ended

@@ -56,6 +56,8 @@ pub struct ExecutionParameters {
     /// JBash: whether `eval` or `.` runs in a condition. As in Bash `errexit` is then off for
     /// the handlers, too, that run meanwhile.
     pub(crate) errexit_off: bool,
+    /// JBash: the number of the line of an interactive shell that this is a part of. Ctrl-C ends it.
+    pub(crate) line: Option<u32>,
 }
 
 impl ExecutionParameters {
@@ -661,8 +663,6 @@ async fn opens_fifo<SE: extensions::ShellExtensions>(
     files.retain(|file| !file.value.starts_with("/dev/"));
     match can_wait(files, shell, params).await {
         Some(false) => return false,
-        // A command tells the name. At a terminal Ctrl-C ends the shell with a part of its own.
-        None if shell.options().interactive => return false,
         _ => (),
     }
     // A process of its own opens them itself.
@@ -674,6 +674,16 @@ async fn opens_fifo<SE: extensions::ShellExtensions>(
         return false;
     }
     true
+}
+
+/// JBash: whether a part of a pipeline surely runs in this process, not as a program.
+fn runs_in_shell(command: &ast::Command, shell: &Shell<impl extensions::ShellExtensions>) -> bool {
+    let ast::Command::Simple(command) = command else {
+        return true;
+    };
+    command.word_or_name.as_ref().is_none_or(|name| {
+        shell.builtins().get(&name.value).is_some() || shell.funcs().get(&name.value).is_some()
+    })
 }
 
 /// JBash: whether a command is a program and nothing in it could hold up the shell here, such as
@@ -836,6 +846,10 @@ async fn run_background(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     params: &mut ExecutionParameters,
 ) -> Result<ExecutionResult, error::Error> {
+    #[cfg(target_os = "macos")]
+    {
+        params.line = None;
+    }
     // `( … ) &` needs only the one subshell it is in already. A signal then finds the handlers
     // that its commands set.
     if list.additional.is_empty()
@@ -1136,6 +1150,22 @@ pub(crate) async fn run_subshell<SE: extensions::ShellExtensions>(
     let _stay = subshell.folder.stay();
     // Handle errors within the subshell context to prevent fatal errors
     // from propagating to the parent shell.
+    #[cfg(target_os = "macos")]
+    if params.line.is_some() {
+        let result = tokio::select! {
+            biased;
+            result = list.execute(&mut subshell, &params) => Some(result),
+            () = sys::unix::pending::interrupted_here() => None,
+        };
+        let result = result.unwrap_or_else(|| {
+            // All around it ends, too, but its handler can clean up first.
+            subshell.give_back_all_files();
+            sys::unix::pending::pass_on_interrupt();
+            let _ = writeln!(subshell.stderr());
+            Ok(ExecutionExitCode::Interrupted.into())
+        });
+        return Ok(subshell.leave_subshell(result, &params).await);
+    }
     let result = list.execute(&mut subshell, &params).await;
     Ok(subshell.leave_subshell(result, &params).await)
 }
@@ -1472,6 +1502,11 @@ async fn spawn_pipeline_processes(
     let mut pipe_writers = vec![];
     let mut spawn_results = Vec::with_capacity(pipeline_len);
     let mut process_group_id: Option<i32> = None;
+    // JBash: what somebody types has to reach all parts, and some run in this process.
+    let one_group = params.line.is_some()
+        && !background
+        && pipeline_len > 1
+        && pipeline.seq.iter().any(|part| runs_in_shell(part, shell));
 
     // Create pipes to use between commands, but only bother doing so if there's more than one
     // command.
@@ -1530,7 +1565,7 @@ async fn spawn_pipeline_processes(
 
         let pipeline_context = if !run_in_current_shell {
             // Make sure that all commands in the pipeline are in the same process group.
-            if current_pipeline_index > 0 {
+            if current_pipeline_index > 0 || one_group {
                 cmd_params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
             }
 
@@ -1627,6 +1662,8 @@ async fn wait_for_pipeline_processes_and_update_status(
     let mut result = ExecutionResult::success();
     let mut stopped_children = vec![];
     let mut last_failure_exit_code: Option<ExecutionExitCode> = None;
+    #[cfg(target_os = "macos")]
+    let mut interrupted = false;
 
     // JBash: a command that runs others leaves their codes.
     let own = match pipeline.seq.as_slice() {
@@ -1659,6 +1696,11 @@ async fn wait_for_pipeline_processes_and_update_status(
         match wait_result {
             ExecutionWaitResult::Completed(current_result) => {
                 result = current_result;
+                #[cfg(target_os = "macos")]
+                {
+                    let by_interrupt = matches!(result.exit_code, ExecutionExitCode::Signaled(sig) if i32::from(sig) == libc::SIGINT);
+                    interrupted |= started && by_interrupt;
+                }
                 #[cfg(target_os = "macos")]
                 if started
                     && matches!(result.exit_code, ExecutionExitCode::Signaled(sig) if i32::from(sig) == libc::SIGTERM)
@@ -1705,6 +1747,33 @@ async fn wait_for_pipeline_processes_and_update_status(
 
     if shell.options().interactive {
         sys::terminal::move_self_to_foreground()?;
+    }
+
+    // JBash: Ctrl-C ends the line, unless a handler decides that.
+    #[cfg(target_os = "macos")]
+    if let Some(line) = params.line {
+        let handles = || {
+            let interrupt = crate::traps::TrapSignal::Signal(nix::sys::signal::Signal::SIGINT);
+            shell.traps().handles(interrupt)
+        };
+        if interrupted {
+            // The next prompt isn't to stand behind the `^C`.
+            if !sys::unix::pending::is_over(line) {
+                let _ = writeln!(params.stderr(shell));
+            }
+            if !handles() {
+                sys::unix::pending::interrupt();
+            }
+        }
+        if sys::unix::pending::is_over(line) {
+            // This thread drops the line. A part of it on another one ends itself.
+            if sys::unix::pending::ending() {
+                std::future::pending::<()>().await;
+            }
+            result = ExecutionResult::from(ExecutionExitCode::Interrupted);
+            result.next_control_flow = crate::results::ExecutionControlFlow::ExitShell;
+            return Ok(result);
+        }
     }
 
     // If there were stopped jobs, then encapsulate the pipeline as a managed job and hand it
@@ -1807,13 +1876,13 @@ impl<SE: extensions::ShellExtensions> ExecuteInPipeline<SE> for ast::Command {
                     }
                     commands::ShellForCommand::ParentShell(shell) => {
                         let replaced = params.give_files(shell);
-                        shell.lend_files(&replaced);
+                        let lent = shell.lend_files(replaced);
                         let mut result = compound.execute(shell, &params).await;
                         if redirects.is_some() {
                             result =
                                 result.map_err(|e| commands::leave_function(shell, &params, e));
                         }
-                        shell.give_back_files(replaced);
+                        shell.give_back_files(lent);
                         Ok(result?.into())
                     }
                 }

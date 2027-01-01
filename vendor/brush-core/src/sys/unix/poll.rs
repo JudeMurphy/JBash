@@ -149,7 +149,8 @@ impl Input {
 #[cfg(target_os = "macos")]
 impl std::io::Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let watched = self.deadline.is_some() || super::pending::wake_fd() >= 0;
+        let watched =
+            self.deadline.is_some() || super::pending::wake_fd() >= 0 || super::pending::in_line();
         if self.arrived > 0 || !(watched && self.waits()) || buf.is_empty() {
             let count = self.file.read(buf)?;
             self.arrived = self.arrived.saturating_sub(count);
@@ -214,7 +215,12 @@ pub(super) fn wait_for_read(
     use std::os::fd::AsRawFd as _;
 
     let (input, wake) = (input.as_raw_fd(), pending::wake_fd());
+    // Nothing wakes another thread. Without this it would take what somebody types after Ctrl-C.
+    let line = pending::line().filter(|_| wake < 0);
     loop {
+        if line.is_some_and(pending::is_over) {
+            return Ok(Woken::Over);
+        }
         if pending::ending() {
             // Whoever ends the shell must not miss it, if this has taken the notice.
             pending::wake();
@@ -230,9 +236,15 @@ pub(super) fn wait_for_read(
             return Ok(Woken::Trapped);
         }
         let left = deadline.map(|end| end.saturating_duration_since(Instant::now()));
-        match readable([input, wake], left) {
+        // shortcut: looks every 50 ms, only in parts of a line that somebody typed.
+        let most = Duration::from_millis(50);
+        let looks = line.is_some() && left.is_none_or(|left| left > most);
+        match readable([input, wake], if looks { Some(most) } else { left }) {
             Ok([_, true]) => pending::taken_notice(),
+            // It has come after Ctrl-C, for the next line.
+            Ok([true, _]) if line.is_some_and(pending::is_over) => {}
             Ok([true, _]) => return Ok(Woken::Ready(0)),
+            Ok(_) if looks => {}
             Ok(_) => return Ok(Woken::Over),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),

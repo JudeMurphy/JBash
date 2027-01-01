@@ -32,6 +32,8 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         self.call_stack.pop();
+        #[cfg(target_os = "macos")]
+        crate::sys::unix::pending::end_lines(&mut self.traps)?;
 
         Ok(())
     }

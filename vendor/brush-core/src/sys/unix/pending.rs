@@ -99,10 +99,20 @@ pub(crate) fn wake_fd() -> i32 {
         -1
     }
 }
+/// Whether an interactive shell reads lines, which Ctrl-C ends instead of the shell.
+static READS_LINES: AtomicBool = AtomicBool::new(false);
+/// Whether it runs one now.
+static IN_LINE: AtomicBool = AtomicBool::new(false);
+/// How many lines Ctrl-C has ended. Parts of a line on other threads see by this that theirs has.
+static INTERRUPTED: AtomicU32 = AtomicU32::new(0);
 static ARMED: futures::task::AtomicWaker = futures::task::AtomicWaker::new();
 
 extern "C" fn end(sig: i32) {
     count(sig);
+    // Nothing runs that it could end.
+    if READS_LINES.load(Ordering::Relaxed) && !IN_LINE.load(Ordering::Relaxed) {
+        return;
+    }
     let shell = SHELL_THREAD.load(Ordering::Relaxed);
     // SAFETY: these calls are async-signal-safe, and the shell's thread lives as long as the process.
     unsafe {
@@ -153,8 +163,96 @@ pub(crate) async fn ended() -> i32 {
     ENDING.swap(0, Ordering::Relaxed)
 }
 
+/// Starts a line of an interactive shell, and returns its number. Let [`end_line`] follow.
+pub(crate) fn start_line(traps: &mut TrapHandlerConfig) -> Result<u32, error::Error> {
+    // SAFETY: always succeeds.
+    let thread = unsafe { nix::libc::pthread_self() };
+    SHELL_THREAD.store(thread, Ordering::Relaxed);
+    ENDING.store(0, Ordering::Relaxed);
+    READS_LINES.store(true, Ordering::Relaxed);
+    WATCHED.store(true, Ordering::Relaxed);
+    arm()?;
+    update(traps)?;
+    IN_LINE.store(true, Ordering::Relaxed);
+    Ok(INTERRUPTED.load(Ordering::Relaxed))
+}
+
+/// Returns whether a line runs. What its handlers and `eval` run belongs to it.
+pub(crate) fn in_line() -> bool {
+    IN_LINE.load(Ordering::Relaxed)
+}
+
+/// Waits for Ctrl-C.
+pub(crate) async fn interrupted() {
+    let copy = || {
+        let reader = READER.lock().unwrap_or_else(PoisonError::into_inner);
+        super::async_pipe::AsyncPipeReader::new(reader.as_ref()?.try_clone().ok()?).ok()
+    };
+    let Some(mut reader) = copy() else {
+        return std::future::pending().await;
+    };
+    while ENDING.load(Ordering::Relaxed) == 0 {
+        if reader.wait().await.is_err() {
+            return std::future::pending().await;
+        }
+    }
+}
+
+/// The same for a part of the line in the same task, which [`interrupted`] wakes.
+pub(crate) async fn interrupted_here() {
+    std::future::poll_fn(|_| {
+        if ending() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
+/// Lets the line end part by part, not at once.
+pub(crate) fn pass_on_interrupt() {
+    ENDING.store(0, Ordering::Relaxed);
+    interrupt();
+}
+
+/// As in Bash the line ends, too, when Ctrl-C has ended one of its programs: the terminal tells
+/// only the programs in the foreground. Its subshells can still clean up.
+pub(crate) fn interrupt() {
+    INTERRUPTED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Returns the number of the line that runs, if there is one.
+pub(crate) fn line() -> Option<u32> {
+    in_line().then(|| INTERRUPTED.load(Ordering::Relaxed))
+}
+
+/// Returns whether Ctrl-C has ended the line with the number.
+pub(crate) fn is_over(line: u32) -> bool {
+    ENDING.load(Ordering::Relaxed) != 0 || INTERRUPTED.load(Ordering::Relaxed) != line
+}
+
+pub(crate) fn end_line(interrupted: bool) {
+    IN_LINE.store(false, Ordering::Relaxed);
+    if interrupted {
+        INTERRUPTED.fetch_add(1, Ordering::Relaxed);
+    }
+    ENDING.store(0, Ordering::Relaxed);
+}
+
+/// The shell reads no more lines. From here on Ctrl-C ends it.
+pub(crate) fn end_lines(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> {
+    if READS_LINES.swap(false, Ordering::Relaxed) {
+        WATCHED.store(false, Ordering::Relaxed);
+        update(traps)?;
+    }
+    Ok(())
+}
+
 /// Forgets what the process that this one was forked from had noted.
 pub(crate) fn forget() {
+    READS_LINES.store(false, Ordering::Relaxed);
+    IN_LINE.store(false, Ordering::Relaxed);
     PENDING.store(0, Ordering::Relaxed);
     ENDING.store(0, Ordering::Relaxed);
     WATCHED.store(false, Ordering::Relaxed);
@@ -294,7 +392,9 @@ pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> 
     ignored_by_caller();
     // Like Bash, clean up before a signal ends the shell.
     let watched = WATCHED.load(Ordering::Relaxed);
+    let reads_lines = READS_LINES.load(Ordering::Relaxed);
     let cleans_up = watched
+        && !reads_lines
         && traps
             .own_handler(TrapSignal::Exit)
             .is_some_and(|handler| !handler.command.is_empty());
@@ -303,7 +403,9 @@ pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> 
     }
     let handles = |sig: &Signal| {
         let handler = traps.own_handler(TrapSignal::Signal(*sig));
-        cleans_up || handler.is_some_and(|handler| !handler.command.is_empty())
+        cleans_up
+            || reads_lines && *sig == Signal::SIGINT
+            || handler.is_some_and(|handler| !handler.command.is_empty())
     };
     let handled = TRAP_SIGNALS.into_iter().chain([Signal::SIGCONT]);
     super::fork::leave_to_worker(handled.filter(handles).collect());
@@ -311,7 +413,7 @@ pub(crate) fn update(traps: &mut TrapHandlerConfig) -> Result<(), error::Error> 
     // another signal interrupts it. Catch CONT so resumption is such an event.
     extern "C" fn resume(_: i32) {}
     for sig in TRAP_SIGNALS.into_iter().chain([Signal::SIGCONT]) {
-        let ends = cleans_up && sig != Signal::SIGQUIT;
+        let ends = cleans_up && sig != Signal::SIGQUIT || reads_lines && sig == Signal::SIGINT;
         let handler = traps.own_handler(TrapSignal::Signal(sig));
         let action = if let Some(handler) = handler {
             let disposition = if handler.command.is_empty() {

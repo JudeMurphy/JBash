@@ -1386,8 +1386,8 @@ pub(crate) async fn invoke_shell_function(
     // so the parameters are passed through by shared reference rather than cloned. This prevents
     // direct mutation of the caller's `ExecutionParameters` open-file table, though the function
     // may still change the shell's persistent open files via builtins (e.g. `exec`).
-    let mut replaced = context.params.give_files(&mut shell);
-    shell.lend_files(&replaced);
+    let replaced = context.params.give_files(&mut shell);
+    let mut lent = shell.lend_files(replaced);
     let mut result = match (failed, subshell) {
         (Some(result), _) => Ok(result),
         (None, Some((list, redirects))) => {
@@ -1413,7 +1413,7 @@ pub(crate) async fn invoke_shell_function(
         // After a `return` the files are still those of the definition.
         let without = without.filter(|_| result.as_ref().is_ok_and(ExecutionResult::is_normal_flow));
         if without.is_some() {
-            shell.give_back_files(std::mem::take(&mut replaced));
+            shell.give_back_files(std::mem::take(&mut lent));
         }
         let params = without.as_deref().unwrap_or(&context.params);
         result = Box::pin(shell.run_return_trap(result, params)).await;
@@ -1424,7 +1424,7 @@ pub(crate) async fn invoke_shell_function(
 
     // Get the actual execution result from the body of the function.
     let result = result.map_err(|err| leave_function(context.shell, &context.params, err));
-    context.shell.give_back_files(replaced);
+    context.shell.give_back_files(lent);
     let result = result?;
     Ok(end_function(result)?.into())
 }

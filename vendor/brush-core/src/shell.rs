@@ -159,8 +159,8 @@ pub struct Shell<SE: extensions::ShellExtensions = extensions::DefaultShellExten
     /// JBash: how many loops run around the current command, in callers too.
     loops: usize,
 
-    /// JBash: how many of the commands around the current one have files of their own.
-    lent_files: usize,
+    /// JBash: what the files of the commands around the current one replace.
+    lent_files: Vec<crate::openfiles::Replaced>,
 
     /// JBash: whether `exec` has replaced files meanwhile.
     unsettled_files: bool,
@@ -270,7 +270,7 @@ impl<SE: extensions::ShellExtensions> Clone for Shell<SE> {
             history: self.history.clone(),
             depth: self.depth + 1,
             loops: self.loops,
-            lent_files: 0,
+            lent_files: vec![],
             unsettled_files: false,
             last: None,
             command_number: self.command_number,

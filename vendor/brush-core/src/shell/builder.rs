@@ -270,7 +270,7 @@ impl<SE: extensions::ShellExtensions> Default for Shell<SE> {
             unread_statuses: false,
             depth: 0,
             loops: 0,
-            lent_files: 0,
+            lent_files: vec![],
             unsettled_files: false,
             last: None,
             command_number: 1,

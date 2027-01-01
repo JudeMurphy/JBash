@@ -583,7 +583,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
     /// not wait for it any longer. A command with files of its own still needs those of the process
     /// after it.
     pub(crate) fn settle_open_files(&mut self) {
-        self.unsettled_files = self.lent_files > 0;
+        self.unsettled_files = !self.lent_files.is_empty();
         #[cfg(target_os = "macos")]
         if self.owns_process() && !self.unsettled_files {
             if self.traps.own_process {
@@ -594,18 +594,31 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
     }
 
-    /// JBash: notes that a command with files of its own starts. It ends with
-    /// [`Self::give_back_files`].
-    pub(crate) fn lend_files(&mut self, replaced: &openfiles::Replaced) {
-        self.lent_files += usize::from(!replaced.is_empty());
+    /// JBash: notes that a command with files of its own starts, and what they replace. Returns
+    /// whether they replace anything, for [`Self::give_back_files`] at its end.
+    pub(crate) fn lend_files(&mut self, replaced: openfiles::Replaced) -> bool {
+        let any = !replaced.is_empty();
+        if any {
+            self.lent_files.push(replaced);
+        }
+        any
     }
 
     /// JBash: puts back what the files of a command have replaced.
-    pub(crate) fn give_back_files(&mut self, replaced: openfiles::Replaced) {
-        self.lent_files -= usize::from(!replaced.is_empty());
-        self.open_files.give_back(replaced);
+    pub(crate) fn give_back_files(&mut self, lent: bool) {
+        if lent && let Some(replaced) = self.lent_files.pop() {
+            self.open_files.give_back(replaced);
+        }
         if self.unsettled_files {
             self.settle_open_files();
+        }
+    }
+
+    /// JBash: puts back what all commands have replaced that never came to their end.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn give_back_all_files(&mut self) {
+        while !self.lent_files.is_empty() {
+            self.give_back_files(true);
         }
     }
 

@@ -412,6 +412,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         params.process_group_policy = ProcessGroupPolicy::SameProcessGroup;
         // JBash: a handler that comes during the condition of an `if` is no part of it.
         params.suppress_errexit = params.errexit_off;
+        // JBash: one that cleans up after Ctrl-C runs to its end.
+        #[cfg(target_os = "macos")]
+        {
+            params.line = params.line.and_then(|_| crate::sys::unix::pending::line());
+        }
 
         let last = self.last.as_ref().map(crate::background::Last::state);
         // The guard leaves the handler, restoring `$?`, once this finishes -- or is cancelled.
