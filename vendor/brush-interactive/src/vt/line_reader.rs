@@ -160,6 +160,20 @@ impl LineReader {
                 return Ok(LineResult::Eof);
             }
 
+            if key.bytes == keys::PASTE_START && !key.from_macro {
+                let text = self.keys.pasted(terminal)?;
+                if editor.searching() {
+                    let locked = shell.lock().await;
+                    editor.search_step(&Action::Unbound { escape: true }, &locked.history());
+                }
+                editor.buffer.insert(&text);
+                self.kills.chained = false;
+                editor.completed_last = false;
+                self.highlight(shell, program, &mut editor).await;
+                editor.draw(out, columns)?;
+                continue;
+            }
+
             let Some(action) = self.resolve(key, terminal).await? else {
                 // A macro expanded; its keys come next.
                 continue;

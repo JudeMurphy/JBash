@@ -85,6 +85,34 @@ impl<T: Terminal> VtInputBackend<T> {
     }
 }
 
+/// JBash: has the terminal mark what somebody pastes, until this is dropped. The lines of a pasted
+/// text then wait for Return, and nothing in it is a key.
+struct MarkedPastes;
+
+impl MarkedPastes {
+    fn start() -> Self {
+        Self::ask(b"\x1b[?2004h");
+        Self
+    }
+
+    fn ask(request: &[u8]) {
+        use std::io::{IsTerminal as _, Write as _};
+
+        let mut out = std::io::stderr();
+        // As readline does, leave terminals alone that know no such requests.
+        let knows = std::env::var_os("TERM").is_some_and(|name| !name.is_empty() && name != "dumb");
+        if knows && out.is_terminal() {
+            let _ = out.write_all(request);
+        }
+    }
+}
+
+impl Drop for MarkedPastes {
+    fn drop(&mut self) {
+        Self::ask(b"\x1b[?2004l\r");
+    }
+}
+
 impl<T: Terminal> InputBackend for VtInputBackend<T> {
     async fn read_line(
         &mut self,
@@ -99,6 +127,7 @@ impl<T: Terminal> InputBackend for VtInputBackend<T> {
         }
 
         let mut terminal = RawMode::enable(&mut self.terminal)?;
+        let _pastes = (self.reader.style == Style::Vt).then(MarkedPastes::start);
         let result = self
             .reader
             .read_program(shell, &prompt, &mut *terminal, &mut std::io::stderr())

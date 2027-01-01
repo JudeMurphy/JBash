@@ -40,7 +40,7 @@ impl Renderer {
                     .get(span.range.start.max(start)..span.range.end)
                     .unwrap_or_default();
                 // Escape controls before adding our own terminal sequences.
-                let (shown, _) = shown_text(text, text.len());
+                let (shown, _) = shown_text(text, text.len(), true);
                 let _ = write!(
                     styled,
                     "{}",
@@ -48,7 +48,7 @@ impl Renderer {
                 );
             }
             let line = highlighted.line().get(start..).unwrap_or_default();
-            let (shown, _) = shown_text(line, line.len());
+            let (shown, _) = shown_text(line, line.len(), true);
             renderer.highlighted = Some((shown.into_owned(), styled));
         }
     }
@@ -72,7 +72,7 @@ impl Renderer {
         cursor: usize,
         columns: usize,
     ) -> std::io::Result<()> {
-        let (text, cursor) = shown_text(text, cursor);
+        let (text, cursor) = shown_text(text, cursor, matches!(self, Self::Vt(_)));
         match self {
             Self::Vt(r) => r.draw(out, prompt, &text, cursor, columns),
             Self::Backspace(r) => r.draw(out, prompt, &text, cursor),
@@ -88,7 +88,7 @@ impl Renderer {
         text: &str,
         columns: usize,
     ) -> std::io::Result<()> {
-        let (text, _) = shown_text(text, text.len());
+        let (text, _) = shown_text(text, text.len(), matches!(self, Self::Vt(_)));
         match self {
             Self::Vt(r) => r.finish(out, prompt, &text, columns),
             Self::Backspace(r) => r.finish(out, prompt, &text),
@@ -128,6 +128,9 @@ impl Renderer {
 pub(crate) struct VtRenderer {
     /// How many rows the cursor is below the row the prompt starts on.
     cursor_row: usize,
+    /// JBash: what the last draw wrote after going back to the start. Drawing that again would
+    /// repeat a pasted text that is higher than the terminal.
+    drawn: String,
     /// Plain display text paired with its styled form. Only reuse styling while
     /// the text matches, including during completion lists and final redraws.
     highlighted: Option<(String, String)>,
@@ -154,13 +157,7 @@ impl VtRenderer {
         columns: usize,
     ) -> std::io::Result<()> {
         let columns = columns.max(1);
-        let mut seq = String::new();
-
-        // Go back to where the prompt starts, and clear from there on.
-        move_up(&mut seq, self.cursor_row);
-        seq.push_str("\r\x1b[J");
-
-        seq.push_str(&printable(prompt));
+        let mut seq = printable(prompt);
         seq.push_str(
             self.highlighted
                 .as_ref()
@@ -171,7 +168,7 @@ impl VtRenderer {
         let shown_prompt = visible_text(prompt);
         let (end_row, end_column) =
             position_after(shown_prompt.chars().chain(text.chars()), columns);
-        if end_column == 0 && end_row > 0 {
+        if end_column == 0 && end_row > 0 && !text.ends_with('\n') {
             // The line ends at the right margin, where terminals leave the cursor until
             // something else is written; put it at the start of the next row, where
             // `position_after` has it.
@@ -195,8 +192,19 @@ impl VtRenderer {
             let _ = write!(seq, "\x1b[{target_column}C");
         }
 
+        if seq == self.drawn {
+            return Ok(());
+        }
+        // Go back to where the prompt starts, and clear from there on.
+        // shortcut: rows above the top of the terminal stay and show twice after the next key. Draw
+        // only the rows that fit once people edit such long texts.
+        let mut back = String::new();
+        move_up(&mut back, self.cursor_row);
+        back.push_str("\r\x1b[J");
         self.cursor_row = target_row;
+        out.write_all(back.as_bytes())?;
         out.write_all(seq.as_bytes())?;
+        self.drawn = seq;
         out.flush()
     }
 
@@ -219,7 +227,7 @@ impl VtRenderer {
             out.write_all(b"\n")?;
         }
 
-        self.cursor_row = 0;
+        self.reset();
         out.flush()
     }
 
@@ -230,7 +238,7 @@ impl VtRenderer {
         move_up(&mut seq, self.cursor_row);
         seq.push_str("\r\x1b[J");
 
-        self.cursor_row = 0;
+        self.reset();
         out.write_all(seq.as_bytes())?;
         out.flush()
     }
@@ -247,8 +255,9 @@ impl VtRenderer {
     }
 
     /// Forgets what was drawn; the next draw starts at the cursor's row.
-    pub const fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.cursor_row = 0;
+        self.drawn.clear();
     }
 }
 
@@ -406,14 +415,27 @@ fn push_backspaces(seq: &mut String, count: usize) {
 /// doesn't fit on what's left of a row (e.g., a wide char in the last column)
 /// starts the next row, and a row once full leaves the cursor at the start of the
 /// next.
+///
+/// JBash: a newline starts the next row, unless a full one has just done that.
 fn position_after(chars: impl Iterator<Item = char>, columns: usize) -> (usize, usize) {
     let (mut row, mut column) = (0, 0);
-    for width in chars.map(char_width).filter(|&width| width > 0) {
+    let mut full = false;
+    for c in chars {
+        if c == '\n' {
+            (row, column) = (row + usize::from(!full), 0);
+            full = false;
+            continue;
+        }
+        let width = char_width(c);
+        if width == 0 {
+            continue;
+        }
         if !fits(column, width, columns) {
             (row, column) = (row + 1, 0);
         }
         column += width;
-        if column >= columns {
+        full = column >= columns;
+        if full {
             (row, column) = (row + 1, 0);
         }
     }
@@ -441,8 +463,11 @@ fn move_up(seq: &mut String, rows: usize) {
 /// for a newline), as readline shows them, so that they take the cells they're
 /// measured to and don't act on the terminal. Also returns `cursor`, a byte
 /// offset in `text`, as one in what's returned.
-fn shown_text(text: &str, cursor: usize) -> (Cow<'_, str>, usize) {
-    if !text.chars().any(char::is_control) {
+///
+/// JBash: with `lines` a newline stays one, as in Bash 5.3.
+fn shown_text(text: &str, cursor: usize, lines: bool) -> (Cow<'_, str>, usize) {
+    let stays = |c: char| !c.is_control() || lines && c == '\n';
+    if text.chars().all(stays) {
         return (Cow::Borrowed(text), cursor);
     }
 
@@ -453,12 +478,12 @@ fn shown_text(text: &str, cursor: usize) -> (Cow<'_, str>, usize) {
             shown_cursor = Some(shown.len());
         }
         match u8::try_from(c) {
+            _ if stays(c) => shown.push(c),
             Ok(byte) if c.is_ascii_control() => {
                 shown.push('^');
                 shown.push(char::from(byte ^ 0x40));
             }
-            _ if c.is_control() => shown.push(char::REPLACEMENT_CHARACTER),
-            _ => shown.push(c),
+            _ => shown.push(char::REPLACEMENT_CHARACTER),
         }
     }
     let shown_cursor = shown_cursor.unwrap_or(shown.len());
@@ -848,9 +873,9 @@ mod tests {
 
     #[test]
     fn shows_control_characters_in_caret_notation() -> std::io::Result<()> {
-        assert_eq!(shown_text("plain", 2), (Cow::Borrowed("plain"), 2));
+        assert_eq!(shown_text("plain", 2, false), (Cow::Borrowed("plain"), 2));
         assert_eq!(
-            shown_text("a\nb\t\x1b[m\x7f\u{85}é", 2),
+            shown_text("a\nb\t\x1b[m\x7f\u{85}é", 2, false),
             (Cow::Owned("a^Jb^I^[[m^?\u{FFFD}é".to_owned()), 3)
         );
 

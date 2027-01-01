@@ -13,6 +13,10 @@ pub(crate) const KEYSEQ_TIMEOUT: Duration = Duration::from_millis(500);
 
 const ESC: u8 = 0x1b;
 
+/// JBash: what a terminal sends before and after a pasted text, once it is asked to.
+pub(crate) const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
 /// A key pressed at the terminal (or typed by a macro).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Keypress {
@@ -78,19 +82,45 @@ impl KeyReader {
                 return Ok(Some(key));
             }
 
-            let mut bytes = [0; 256];
-            let count = loop {
-                match terminal.read(&mut bytes) {
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                    result => break result?,
-                }
-            };
-            if count == 0 {
+            if !self.read_more(terminal)? {
                 return Ok(self.decode(false));
             }
-            self.pending
-                .extend_from_slice(bytes.get(..count).unwrap_or_default());
         }
+    }
+
+    /// Waits for more bytes. Returns whether there were any before the end of input.
+    fn read_more(&mut self, terminal: &mut impl Terminal) -> std::io::Result<bool> {
+        let mut bytes = [0; 4096];
+        let count = loop {
+            match terminal.read(&mut bytes) {
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                result => break result?,
+            }
+        };
+        self.pending
+            .extend_from_slice(bytes.get(..count).unwrap_or_default());
+        Ok(count > 0)
+    }
+
+    /// JBash: returns the text that follows [`PASTE_START`]. Nothing in it is a key.
+    pub fn pasted(&mut self, terminal: &mut impl Terminal) -> std::io::Result<String> {
+        let mut from = 0;
+        let (len, end) = loop {
+            let rest = self.pending.get(from..).unwrap_or_default();
+            if let Some(at) = rest.windows(PASTE_END.len()).position(|w| w == PASTE_END) {
+                break (from + at, from + at + PASTE_END.len());
+            }
+            // The end may be there only in part.
+            from = self.pending.len().saturating_sub(PASTE_END.len() - 1);
+            if !self.read_more(terminal)? {
+                break (self.pending.len(), self.pending.len());
+            }
+        };
+        let mut bytes: Vec<u8> = self.pending.drain(..end).collect();
+        bytes.truncate(len);
+        // Terminals send Return for the end of a line. A command can't hold a NUL.
+        let text = String::from_utf8_lossy(&bytes).replace('\0', "");
+        Ok(text.replace("\r\n", "\n").replace('\r', "\n"))
     }
 
     /// Returns the next key if it arrives within `timeout`.

@@ -102,6 +102,7 @@ impl Terminal {
     }
 
     fn until(&mut self, marker: &[u8]) -> io::Result<()> {
+        const OFF: &[u8] = b"\x1b[?2004l\r";
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut bytes = Vec::new();
         let mut buf = [0; 16384];
@@ -114,6 +115,10 @@ impl Terminal {
                 break;
             }
             bytes.extend_from_slice(&buf[..n]);
+            // What a command prints comes behind the end of the editor's request to mark pastes.
+            if let Some(at) = bytes.windows(OFF.len()).position(|s| s == OFF) {
+                bytes.drain(at..at + OFF.len());
+            }
             if bytes.windows(marker.len()).any(|s| s == marker) {
                 return Ok(());
             }
@@ -268,6 +273,20 @@ async fn after_ctrl_c(line: &str, expected: &str) -> io::Result<()> {
     t.job_runs().await?;
     t.master.write_all(b"\x03")?;
     t.until(format!("{expected}\r\n").as_bytes())
+}
+
+/// The lines of a pasted text ran at once, and control characters in it were keys.
+#[tokio::test]
+async fn pasted_lines_wait_for_return() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    fs::write(tmp.path().join(".bashrc"), "PS1='READY> '\n")?;
+    let mut t = Terminal::open(tmp.path())?;
+    t.until(b"READY> ")?;
+    t.master.write_all(
+        b"\x1b[200~echo 'o'ne\recho 'x\x03\x04\x15y' | /usr/bin/wc -c\recho\x1b[201~ 'la'st\r",
+    )?;
+    // Nothing is between the lines, as all of them ran together.
+    t.until(b"\r\none\r\n       6\r\nlast\r\n\x1b[?2004h")
 }
 
 /// Ctrl-C ended the shell with the line, or only one command of the line.

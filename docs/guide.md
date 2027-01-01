@@ -224,7 +224,7 @@ Skip the link if you already have a `jbash` skill there.
 
 | Use | Tested features |
 | --- | --- |
-| Interactive terminal | Line editing, history, Tab completion, aliases, Ctrl-C, Ctrl-Z for whole pipelines and `fg` |
+| Interactive terminal | Line editing, history, Tab completion, aliases, Ctrl-C, Ctrl-Z for whole pipelines and `fg`. Pasted lines wait for Return |
 | Bash scripts | Functions, indexed and associative arrays, loops, arithmetic, `[[ … ]]`, globbing and parameter expansion |
 | Automation | Pipelines, `pipefail`, redirection, heredocs, command and process substitution, traps and PID waits |
 
@@ -234,7 +234,7 @@ Both the universal build and the scalar scanner build matched GNU Bash 5.3.20 in
 
 For a plain noninteractive `-c`, JBash can run `echo ready`, `printf ready` and [simple quoted formats](../src/printf.rs) such as `printf "%s\n" "$@"` without constructing a shell session. Single and double quotes work when the format contains no active substitutions or shell escapes. Startup hooks, imported functions, redirects, shell options and complex commands still take the interpreter path. If the environment omits the shell or home directory, JBash can read the account record by UID without a second lookup by name.
 
-JBash parses and executes commands itself. GNU Bash serves as a test oracle. The interpreter embeds a patched [Brush core](../vendor/brush-core), the [Brush](https://github.com/reubeno/brush) [parser](../vendor/brush-parser) with one fix, its builtins, and a VT terminal editor.
+JBash parses and executes commands itself. GNU Bash serves as a test oracle. The interpreter embeds a patched [Brush core](../vendor/brush-core), the [Brush](https://github.com/reubeno/brush) [parser](../vendor/brush-parser) with one fix, its builtins, and its VT [terminal editor](../vendor/brush-interactive) with support for pasted text.
 
 - **Rust SIMD.** The [literal scanner](../vendor/brush-core/src/literal.rs) uses NEON on Apple Silicon and checks for SSSE3 on Intel. Short inputs and unsupported CPUs take a scalar path. Use `--features rust-scan` to force scalar scanning.
 - **Strings and paths.** [Simple printf formats](../src/printf.rs) stream repeated string fields and separators through a bounded buffer after builtin lookup and redirection. In a format `\c` is text, as in Bash. The interpreter appends expanded words directly to the argument list, preserving field boundaries and empty arguments in `"$@"`. The [expander](../vendor/brush-core/src/expansion.rs) joins ordinary variables inside double quotes, reads positional arguments and trims literal prefixes or suffixes without building a pattern. It can read a scalar’s length or copy only the requested part of an ASCII string. It also counts array elements and selects ranges of positional arguments and indexed arrays directly. It replaces plain text as in `${x//a/b}`, also in [loops it runs as a whole](../vendor/brush-core/src/hot.rs), and takes the words of `{1..9}` or `x.{h,c}` as they are. `mapfile` reads in blocks. Complex arithmetic, Unicode string slices, patterns in a replacement and command substitutions use the general expander.
