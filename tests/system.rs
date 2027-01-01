@@ -102,6 +102,11 @@ impl Terminal {
     }
 
     fn until(&mut self, marker: &[u8]) -> io::Result<()> {
+        self.seen(marker).map(drop)
+    }
+
+    /// Returns the end of what came until then.
+    fn seen(&mut self, marker: &[u8]) -> io::Result<Vec<u8>> {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut bytes = Vec::new();
         let mut buf = [0; 16384];
@@ -115,7 +120,7 @@ impl Terminal {
             }
             bytes.extend_from_slice(&buf[..n]);
             if bytes.windows(marker.len()).any(|s| s == marker) {
-                return Ok(());
+                return Ok(bytes);
             }
             if bytes.len() > 1024 {
                 bytes.drain(..bytes.len() - 1024);
@@ -231,16 +236,17 @@ async fn ctrl_c_ends_the_line_and_not_the_shell() -> io::Result<()> {
         "f() { local PS1=f; echo 'g'o; sleep 30; }; f; echo no",
         "(trap 'echo \"c\"lean' EXIT; echo 'g'o; sleep 30); echo no",
     ] {
+        println!("{line}");
         t.master.write_all(line.as_bytes())?;
         t.master.write_all(b"\r")?;
         t.until(b"\ngo\r\n")?;
         t.master.write_all(b"\x03")?;
-        if line.contains("trap") {
-            t.until(b"\nclean\r\n")?;
-        }
-        t.until(b"READY> ")?;
+        let seen = t.seen(b"READY> ")?;
+        let cleans = String::from_utf8_lossy(&seen).contains("\nclean\r\n");
+        assert_eq!(cleans, line.contains("trap"), "{line}");
         t.command(b"echo $? $PIPESTATUS s$SHLVL", "130 130 s1")?;
     }
+    t.command(b"kill $!; wait $!; echo ended $?", "ended 143")?;
     // A handler decides itself.
     t.command(b"trap 'echo \"h\"it' INT; echo set", "set")?;
     t.master

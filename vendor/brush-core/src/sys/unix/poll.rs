@@ -81,6 +81,8 @@ pub struct Input {
     /// How many bytes have come, so that the next reads don't wait. A shell reads single bytes from
     /// a pipe, and asking before each takes as long as reading it.
     arrived: usize,
+    /// The line of an interactive shell that the command is a part of.
+    line: Option<u32>,
     /// What a loop that reads all of a pipe has read ahead.
     ahead: Option<std::sync::Arc<crate::hot::Ahead>>,
 }
@@ -125,12 +127,15 @@ impl Input {
             deadline: None,
             traps: None,
             arrived: 0,
+            line: None,
             ahead: None,
         })
     }
 
-    /// Uses what the loop around the command has read ahead of this file.
+    /// Ends with the typed line around the command, and uses what the loop around it has read ahead
+    /// of this file.
     pub fn go_on(&mut self, params: &crate::ExecutionParameters) {
+        self.line = params.line;
         let ahead = params.ahead.as_ref();
         self.ahead = ahead.filter(|ahead| ahead.is_for(&self.file)).cloned();
     }
@@ -146,7 +151,7 @@ impl Input {
     /// Returns the error from borrowing or watching the descriptor.
     pub fn ready(&self) -> std::io::Result<bool> {
         let now = Some(Instant::now());
-        Ok(!self.waits() || matches!(wait_for_read(self.fd()?, now, None)?, Woken::Ready(_)))
+        Ok(!self.waits() || matches!(wait_for_read(self.fd()?, now, None, self.line)?, Woken::Ready(_)))
     }
 
     fn fd(&self) -> std::io::Result<BorrowedFd<'_>> {
@@ -164,7 +169,7 @@ impl std::io::Read for Input {
             return count;
         }
         let watched =
-            self.deadline.is_some() || super::pending::wake_fd() >= 0 || super::pending::in_line();
+            self.deadline.is_some() || super::pending::wake_fd() >= 0 || self.line.is_some();
         if self.arrived > 0 || !(watched && self.waits()) || buf.is_empty() {
             let count = self.file.read(buf)?;
             self.arrived = self.arrived.saturating_sub(count);
@@ -175,7 +180,7 @@ impl std::io::Read for Input {
         let soon = Instant::now() + Duration::from_millis(1);
         let asks = self.kind == Kind::Fifo && self.deadline.is_none_or(|end| soon < end);
         let deadline = if asks { Some(soon) } else { self.deadline };
-        let mut woken = wait_for_read(self.fd()?, deadline, self.traps.as_ref())?;
+        let mut woken = wait_for_read(self.fd()?, deadline, self.traps.as_ref(), self.line)?;
         if asks && woken == Woken::Over && !super::pending::ending() {
             let file = self.file.clone();
             let read = move || {
@@ -218,19 +223,20 @@ pub(crate) enum Woken {
     Trapped,
 }
 
-/// Waits for input or a signal, see [`Input`].
+/// Waits for input or a signal, see [`Input`]. A part of a typed `line` ends with it.
 #[cfg(target_os = "macos")]
 pub(super) fn wait_for_read(
     input: BorrowedFd<'_>,
     deadline: Option<Instant>,
     traps: Option<&crate::traps::Watch>,
+    line: Option<u32>,
 ) -> std::io::Result<Woken> {
     use super::pending;
     use std::os::fd::AsRawFd as _;
 
     let (input, wake) = (input.as_raw_fd(), pending::wake_fd());
     // Nothing wakes another thread. Without this it would take what somebody types after Ctrl-C.
-    let line = pending::line().filter(|_| wake < 0);
+    let line = line.filter(|_| wake < 0);
     loop {
         if line.is_some_and(pending::is_over) {
             return Ok(Woken::Over);

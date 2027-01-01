@@ -63,7 +63,7 @@ pub(crate) fn call<T: Send + 'static>(
             }
         }
     })?;
-    let woken = wait_for_read(ended.as_fd(), deadline, traps);
+    let woken = wait_for_read(ended.as_fd(), deadline, traps, super::pending::line());
     let mut before = None;
     if !matches!(woken, Ok(Woken::Ready(_))) {
         // Whoever opens the other side later would take a thread that still waits for a reader or
@@ -78,7 +78,7 @@ pub(crate) fn call<T: Send + 'static>(
         while !thread.is_finished() {
             // SAFETY: the number is valid until somebody joins the thread.
             unsafe { libc::pthread_kill(thread.as_pthread_t(), libc::SIGURG) };
-            let _ = wait_for_read(ended.as_fd(), Some(Instant::now() + PAUSE), None);
+            let _ = wait_for_read(ended.as_fd(), Some(Instant::now() + PAUSE), None, None);
         }
     }
     let done = thread.join();
