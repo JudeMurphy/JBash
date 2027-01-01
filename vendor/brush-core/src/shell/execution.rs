@@ -220,23 +220,30 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         let has_handler = matches!(call_type, callstack::ScriptCallType::Source)
             && !at_start
             && shell.traps.handles(crate::traps::TrapSignal::Return);
-        let mut args = has_handler
-            .then(|| shell.call_stack.iter_mut().next())
-            .flatten()
-            .map(|file| std::mem::take(&mut file.args))
-            .filter(|args| !args.is_empty());
+        let file = shell.call_stack.iter_mut().next();
+        let mut own = file.and_then(|file| match &file.frame_type {
+            callstack::FrameType::Script(call) => {
+                Some((std::mem::take(&mut file.args), call.sets_args?))
+            }
+            _ => None,
+        });
         drop(shell);
-        // JBash: as in Bash the file is off the call stack then, but its arguments still count.
-        if has_handler {
-            if let Some(args) = &mut args {
-                std::mem::swap(self.current_shell_args_mut(), args);
-            }
-            let handled = Box::pin(self.run_return_trap(Ok(result), params)).await;
-            if let Some(args) = &mut args {
-                std::mem::swap(self.current_shell_args_mut(), args);
-            }
-            result = handled?;
+        // JBash: as in Bash the file is off the call stack when the handler runs, but its arguments
+        // still count. Those that it got from `set` stay, unless a function reads it.
+        if let Some((args, _)) = &mut own {
+            std::mem::swap(self.current_shell_args_mut(), args);
         }
+        let handled = if has_handler {
+            Box::pin(self.run_return_trap(Ok(result), params)).await
+        } else {
+            Ok(result)
+        };
+        if let Some((args, sets)) = own
+            && (!sets || self.in_function())
+        {
+            *self.current_shell_args_mut() = args;
+        }
+        result = handled?;
 
         // A `return` that ended the script has been used up at the script's boundary. All
         // other control flow is preserved.

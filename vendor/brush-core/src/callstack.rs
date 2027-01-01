@@ -17,6 +17,8 @@ pub struct ScriptCall {
     pub call_type: ScriptCallType,
     /// The source info for the script called.
     pub source_info: crate::SourceInfo,
+    /// JBash: whether `set` has changed the arguments, if `.` gave the file its own.
+    pub(crate) sets_args: Option<bool>,
 }
 
 impl ScriptCall {
@@ -105,6 +107,12 @@ impl FrameType {
     /// Returns `true` if the frame is for a sourced script.
     pub const fn is_sourced_script(&self) -> bool {
         matches!(self, Self::Script(call) if matches!(call.call_type, ScriptCallType::Source))
+    }
+
+    /// JBash: returns `true` if the frame is for a sourced script with arguments of its own, also
+    /// when `shift` has taken the last one.
+    pub(crate) const fn has_own_args(&self) -> bool {
+        matches!(self, Self::Script(call) if call.sets_args.is_some())
     }
 
     /// Returns `true` if the frame is for a run script.
@@ -387,6 +395,24 @@ impl CallStack {
         Self::default()
     }
 
+    /// JBash: notes whether `set` has changed the arguments of a file that `.` reads. As in Bash 5.3
+    /// that only counts until the file calls a function or reads another one.
+    pub(crate) fn note_set_args(&mut self, changed: bool) {
+        for frame in &mut self.frames {
+            match &mut frame.frame_type {
+                FrameType::Function(..) => return,
+                FrameType::Script(ScriptCall {
+                    sets_args: Some(sets),
+                    ..
+                }) => {
+                    *sets = changed;
+                    return;
+                }
+                _ => (),
+            }
+        }
+    }
+
     /// Removes the top from from the stack. If the stack is empty, does nothing and
     /// returns `None`; otherwise, returns the removed call frame.
     pub fn pop(&mut self) -> Option<Frame> {
@@ -459,12 +485,16 @@ impl CallStack {
         source_info: &crate::SourceInfo,
         args: impl IntoIterator<Item = String>,
     ) {
+        let args: Vec<_> = args.into_iter().collect();
+        self.note_set_args(false);
+        let has_own = matches!(call_type, ScriptCallType::Source) && !args.is_empty();
         self.frames.push_front(Frame {
             frame_type: FrameType::Script(ScriptCall {
                 call_type,
                 source_info: source_info.to_owned(),
+                sets_args: has_own.then_some(false),
             }),
-            args: args.into_iter().collect(),
+            args,
             source_info: source_info.to_owned(),
             current_line_offset: 0,
             current: None, // TODO(source-info): fill this out
@@ -552,6 +582,7 @@ impl CallStack {
         function: &functions::Registration,
         args: impl IntoIterator<Item = String>,
     ) {
+        self.note_set_args(false);
         self.frames.push_front(Frame {
             frame_type: FrameType::Function(FunctionCall {
                 function_name: name.into(),
@@ -731,6 +762,7 @@ mod tests {
                     source: file_path,
                     ..
                 },
+                ..
             }) if &file_path == "script2.sh"
         );
         assert_eq!(stack.depth(), 1);
@@ -744,6 +776,7 @@ mod tests {
                     source: file_path,
                     ..
                 },
+                ..
             }) if &file_path == "script1.sh"
         );
         assert_eq!(stack.depth(), 0);

@@ -2744,3 +2744,36 @@ async fn shift_fails_with_1() -> io::Result<()> {
     ])
     .await
 }
+
+/// A file that `.` read kept what it had `set`, and a `shift` of its last argument showed those of the script.
+#[tokio::test]
+async fn set_in_a_file_with_arguments_reaches_the_script() -> io::Result<()> {
+    let codes = [
+        "shift; echo $#; shift; echo $? $#",
+        "set -- x y",
+        "set - x; shift",
+        "set a -- b",
+        "set -e a; set +e",
+        "set -o pipefail; set +o pipefail; set -u; set +u",
+        "eval \"set -- x y\"; return 3",
+        "set -- x; echo \"set -- y z\" >t; . ./t; echo $*",
+        "echo \"set -- y z\" >t; . ./t 2; echo $*; set -- w",
+        "set -- x; echo : >t; . ./t 2; echo $*",
+        "set -- x; echo : >t; . ./t; echo $*",
+        "set -- x; f() { set -- q; }; f",
+        "echo \"set -- y z\" >t; . ./t; f() { :; }; for i in 1 2; do f; done",
+    ]
+    .map(|file| format!("echo '{file}' >s; set -- a b; . ./s 1; echo $? $*; . ./s; echo $*"));
+    like_bash(&codes.each_ref().map(String::as_str)).await?;
+    like_bash(&[
+            "echo 'set -- x' >s; f() { . ./s 1; echo $*; }; set -- a; f q; echo $*; (. ./s 1; echo $*); echo $*",
+            "echo 'set -- x y; return 3' >s; set -- a; trap 'echo R $*' RETURN; . ./s 1; echo $? $*",
+    ])
+    .await?;
+    // Bash 3.2 gives the script the `1`.
+    gives(&[(
+        "echo 'echo \"set -- y z\" >t; . ./t 2; echo $*' >s; set -- a b; . ./s 1; echo $*",
+        "y z\na b\n",
+    )])
+    .await
+}

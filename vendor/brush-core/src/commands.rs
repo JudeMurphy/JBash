@@ -999,6 +999,9 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
         let name = context.command_name.as_str();
         Box::pin(eval_keys(context.shell, &context.params, name, &mut args)).await?;
     }
+    if context.command_name == "set" && context.shell.in_sourced_script() && sets_args(&args) {
+        context.shell.note_set_args();
+    }
     let result = if assigns_integer(context.shell, &context.command_name, &args) {
         Box::pin(declare_integers(builtin, context, args)).await
     } else {
@@ -1029,6 +1032,16 @@ pub(crate) async fn execute_builtin_command<SE: extensions::ShellExtensions>(
             Err(if mark_errors_fatal { e.into_fatal() } else { e })
         }
     }
+}
+
+/// JBash: returns whether `set` gets arguments for the script, not only options.
+fn sets_args(args: &[CommandArg]) -> bool {
+    let mut names = false;
+    args.iter().skip(1).filter_map(CommandArg::as_text).any(|arg| {
+        let is_option = arg.len() > 1 && arg != "--" && arg.starts_with(['-', '+']);
+        let is_name = std::mem::replace(&mut names, is_option && arg.ends_with('o'));
+        !is_option && !is_name
+    })
 }
 
 /// JBash: returns whether the caller of the shell ignores SIGPIPE. This process always does.

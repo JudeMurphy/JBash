@@ -161,7 +161,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 // Executed scripts always shadow positional parameters.
                 _ if frame.frame_type.is_run_script() => return &frame.args,
                 // Sourced scripts shadow positional parameters if they have arguments.
-                _ if frame.frame_type.is_sourced_script() && !frame.args.is_empty() => {
+                _ if frame.frame_type.has_own_args() => {
                     return &frame.args;
                 }
                 _ => (),
@@ -181,7 +181,7 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
                 // Executed scripts always shadow positional parameters.
                 _ if frame.frame_type.is_run_script() => return &mut frame.args,
                 // Sourced scripts shadow positional parameters if they have arguments.
-                _ if frame.frame_type.is_sourced_script() && !frame.args.is_empty() => {
+                _ if frame.frame_type.has_own_args() => {
                     return &mut frame.args;
                 }
                 _ => (),
@@ -189,6 +189,11 @@ impl<SE: crate::extensions::ShellExtensions> crate::Shell<SE> {
         }
 
         &mut self.args
+    }
+
+    /// JBash: notes that `set` changes the arguments of a file that `.` reads.
+    pub(crate) fn note_set_args(&mut self) {
+        self.call_stack.note_set_args(true);
     }
 }
 
