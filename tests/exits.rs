@@ -2805,3 +2805,24 @@ async fn brackets_are_a_pattern() -> io::Result<()> {
     ])
     .await
 }
+
+/// An ERR handler ran once for each pair of parentheses in `( ( false ) )`.
+#[tokio::test]
+async fn nested_subshells_fail_once() -> io::Result<()> {
+    gives(&[
+        (
+            "set -E; trap 'echo E' ERR; ( ( ( false ) ) ); echo $?",
+            "E\nE\n1\n",
+        ),
+        (
+            "set -E; trap 'echo E' ERR; ( ( false ) ) & wait $!; echo $?",
+            "E\nE\n1\n",
+        ),
+    ])
+    .await?;
+    like_bash(&[
+        "( ( echo $BASH_SUBSHELL ) ); ( ( ( echo $BASH_SUBSHELL ) ) ) & wait; ( ( : ); echo $BASH_SUBSHELL )",
+        "( ( trap 'echo X $BASH_SUBSHELL' EXIT; exit 3 ) ); echo $?; ( ( exit 4 ) >o ); echo $?; ( ! ( false ) ); echo $?",
+    ])
+    .await
+}
