@@ -1,5 +1,6 @@
 mod cd;
 mod cli;
+mod clock;
 mod condition;
 mod core;
 mod kill;

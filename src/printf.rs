@@ -21,6 +21,7 @@ pub struct Printf(Vec<String>);
 impl Printf {
     /// Puts the checks in front of the general printf.
     pub fn wrap(builtin: &mut Registration<DefaultShellExtensions>) {
+        crate::clock::start();
         let _ = FORMATTER.set(std::mem::replace(builtin, Registration::of::<Self>()));
     }
 
@@ -46,7 +47,10 @@ impl Builtin<DefaultShellExtensions> for Printf {
     type Error = Error;
 
     async fn execute(mut self, mut ctx: ExecutionContext<'_>) -> Result<ExecutionResult, Error> {
-        let valid = check(&mut self.0, ctx.stderr())?;
+        let shell = &*ctx.shell;
+        let valid = check(&mut self.0, ctx.stderr(), |format, second| {
+            crate::clock::format(shell, format, second)
+        })?;
         let joined = Joined(Arc::new(Mutex::new(io::BufWriter::new(ctx.stdout()))));
         ctx.params
             .set_fd(OpenFiles::STDOUT_FD, OpenFile::Stream(Box::new(joined)));
@@ -101,22 +105,51 @@ enum Spec {
     Escapes,
     Integer,
     Float,
+    /// A time in the format between `%(` and `)T`.
+    Time(String),
 }
 
 /// Reports each argument that is not the number its format asks for, and leaves the number it
-/// starts with, like Bash. Returns whether all are fine.
-fn check(args: &mut Vec<String>, mut stderr: impl Write) -> io::Result<bool> {
+/// starts with, like Bash. Times become text. Returns whether all are fine.
+fn check(
+    args: &mut Vec<String>,
+    mut stderr: impl Write,
+    time: impl Fn(&str, i64) -> String,
+) -> io::Result<bool> {
     let mut at = 0;
     while let Some(option) = args.get(at).filter(|arg| arg.starts_with("-v")) {
         at += if option == "-v" { 2 } else { 1 };
     }
     at += usize::from(args.get(at).is_some_and(|arg| arg == "--"));
-    if let Some(format) = args.get_mut(at).filter(|format| format.contains('\\')) {
-        *format = plain_backslashes(format);
-    }
-    let Some(specs) = args.get(at).and_then(|format| specs(format)) else {
+    let Some(format) = args.get_mut(at) else {
         return Ok(true);
     };
+    let found = specs(format, &mut stderr)?;
+    if format.contains('\\') {
+        *format = plain_backslashes(format);
+    }
+    let Some((specs, mut wrong)) = found else {
+        return Ok(true);
+    };
+    if wrong.is_some() || specs.iter().any(|spec| matches!(spec, Spec::Time(_))) {
+        // The general printf sees neither the wrong conversion nor an argument that is missing.
+        let first = at + 1;
+        let given = args.len() - first;
+        let rounds = match (&wrong, specs.len()) {
+            (None, each) => given.div_ceil(each).max(1),
+            _ => 1,
+        };
+        args.truncate(first + rounds * specs.len());
+        let missing = specs.iter().cycle().take(rounds * specs.len());
+        args.extend(missing.skip(given).map(|spec| {
+            let value = match spec {
+                Spec::Text | Spec::Escapes => "",
+                Spec::Integer | Spec::Float => "0",
+                Spec::Time(_) => "-1",
+            };
+            value.to_owned()
+        }));
+    }
     let mut valid = true;
     for spec in specs.iter().cycle() {
         at += 1;
@@ -133,7 +166,17 @@ fn check(args: &mut Vec<String>, mut stderr: impl Write) -> io::Result<bool> {
                 }
                 if last {
                     args.truncate(at + 1);
+                    wrong = None;
                 }
+                continue;
+            }
+            Spec::Time(format) => {
+                let (second, fine) = second(arg);
+                if !fine {
+                    writeln!(stderr, "printf: {arg}: invalid number")?;
+                    valid = false;
+                }
+                *arg = time(format, second);
                 continue;
             }
             Spec::Integer => integer,
@@ -149,7 +192,46 @@ fn check(args: &mut Vec<String>, mut stderr: impl Write) -> io::Result<bool> {
         *arg = if end == 0 { "0" } else { &number[..end] }.to_owned();
         valid = false;
     }
+    if let Some(wrong) = wrong {
+        writeln!(stderr, "printf: {wrong} format character")?;
+        valid = false;
+    }
     Ok(valid)
+}
+
+/// Returns the number in an argument for a time, and whether it is one.
+fn second(arg: &str) -> (i64, bool) {
+    let number = arg.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    if let Some(quoted) = number.strip_prefix(['\'', '"']) {
+        return (
+            quoted
+                .chars()
+                .next()
+                .map_or(0, |sign| i64::from(u32::from(sign))),
+            true,
+        );
+    }
+    let end = integer(number.as_bytes());
+    let start = sign(number.as_bytes());
+    let digits = number.get(start..end).unwrap_or_default();
+    let (digits, base) = if is_hex(digits.as_bytes()) {
+        (&digits[2..], 16)
+    } else if digits.starts_with('0') {
+        (digits, 8)
+    } else {
+        (digits, 10)
+    };
+    let value = match i64::from_str_radix(digits, base) {
+        Ok(value) => value,
+        Err(_) if digits.is_empty() => 0,
+        Err(_) => i64::MAX,
+    };
+    let value = if number.starts_with('-') {
+        -value
+    } else {
+        value
+    };
+    (value, end > 0 && end == number.len())
 }
 
 /// Doubles the backslashes that are text in Bash, those before `c` and `%`. The general printf ends
@@ -197,32 +279,89 @@ fn escapes(arg: &str) -> String {
     plain
 }
 
-/// Returns what each argument of a format is used for, or `None` for a format that only the
-/// general printf can judge.
-fn specs(format: &str) -> Option<Vec<Spec>> {
+/// Returns what each argument of a format is used for and what is wrong with its first wrong
+/// conversion, which goes with all that follows. `%(…)T` becomes `%s`. Returns `None` for a format
+/// that only the general printf can judge.
+fn specs(
+    format: &mut String,
+    mut stderr: impl Write,
+) -> io::Result<Option<(Vec<Spec>, Option<String>)>> {
     let mut specs = Vec::new();
-    let mut bytes = format.bytes().peekable();
-    while let Some(byte) = bytes.next() {
-        if byte != b'%' {
-            continue;
-        }
-        while bytes.next_if(|b| b"-+ #0'".contains(b)).is_some() {}
-        while let Some(b) = bytes.next_if(|b| b.is_ascii_digit() || b"*.".contains(b)) {
-            if b == b'*' {
-                specs.push(Spec::Integer);
+    let mut from = 0;
+    while let Some(found) = format[from..].find('%') {
+        let start = from + found;
+        let bytes = format.as_bytes();
+        let skip = |mut at: usize, set: &[u8]| {
+            while bytes.get(at).is_some_and(|byte| set.contains(byte)) {
+                at += 1;
             }
-        }
-        while bytes.next_if(|b| b"hlLjzt".contains(b)).is_some() {}
-        specs.push(match bytes.next()? {
-            b'%' => continue,
-            b's' | b'c' | b'q' | b'Q' => Spec::Text,
-            b'b' => Spec::Escapes,
-            b'd' | b'i' | b'o' | b'u' | b'x' | b'X' => Spec::Integer,
-            b'e' | b'E' | b'f' | b'F' | b'g' | b'G' | b'a' | b'A' => Spec::Float,
-            _ => return None,
+            at
+        };
+        let width = skip(start + 1, b"-+ #0'");
+        let length = skip(width, b"0123456789*.");
+        let end = skip(length, b"hlLjzt");
+        let stars = bytes[width..length].iter().filter(|byte| **byte == b'*');
+        specs.extend(stars.map(|_| Spec::Integer));
+        let Some(kind) = format[end..].chars().next() else {
+            let wrong = format!("`{}': missing", &format[start..]);
+            format.truncate(start);
+            return Ok(Some((specs, Some(wrong))));
+        };
+        from = end + kind.len_utf8();
+        specs.push(match kind {
+            '%' => continue,
+            's' | 'c' | 'q' | 'Q' => Spec::Text,
+            'b' => Spec::Escapes,
+            'd' | 'i' | 'o' | 'u' | 'x' | 'X' => Spec::Integer,
+            'e' | 'E' | 'f' | 'F' | 'g' | 'G' | 'a' | 'A' => Spec::Float,
+            '(' => {
+                let inner = time_format(&format[from..]);
+                let after = from + inner.map_or(format.len() - from, |inner| inner.len() + 1);
+                let Some(inner) = inner.filter(|_| format[after..].starts_with('T')) else {
+                    // As in Bash the sign is then text, and so is the parenthesis.
+                    let next = format.get(after..).and_then(|rest| rest.chars().next());
+                    let next = next.map(String::from).unwrap_or_default();
+                    writeln!(
+                        stderr,
+                        "printf: warning: `{next}': invalid time format specification"
+                    )?;
+                    format.insert(start, '%');
+                    from = start + 2;
+                    continue;
+                };
+                let inner = if inner.is_empty() { "%X" } else { inner }.to_owned();
+                let left = if bytes[start..width].contains(&b'-') {
+                    "-"
+                } else {
+                    ""
+                };
+                let text = format!("%{left}{}s", &format[width..length]);
+                format.replace_range(start..=after, &text);
+                from = start + text.len();
+                Spec::Time(inner)
+            }
+            'n' | 'C' | 'S' => return Ok(None),
+            _ => {
+                format.truncate(start);
+                return Ok(Some((specs, Some(format!("`{kind}': invalid")))));
+            }
         });
     }
-    Some(specs)
+    Ok(Some((specs, None)))
+}
+
+/// Returns the text up to the parenthesis that ends a time format.
+fn time_format(text: &str) -> Option<&str> {
+    let mut open = 1;
+    let end = text.find(|sign| {
+        match sign {
+            '(' => open += 1,
+            ')' => open -= 1,
+            _ => {}
+        }
+        open == 0
+    })?;
+    Some(&text[..end])
 }
 
 fn ends_output(arg: &str) -> bool {

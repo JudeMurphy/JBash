@@ -952,6 +952,7 @@ dependencies = [
  "brush-interactive",
  "brush-winnow-args-adapter",
  "futures",
+ "jiff",
  "nix 0.31.4",
  "rand_mt",
  "serde",

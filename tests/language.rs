@@ -56,3 +56,16 @@ async fn seconds_and_random_take_a_value() -> io::Result<()> {
     ])
     .await
 }
+
+/// `printf '%(%Y)T'` was an error.
+#[tokio::test]
+async fn printf_prints_times() -> io::Result<()> {
+    gives(&[
+        ("TZ=UTC printf '%(%Y-%m-%d %H:%M:%S)T|' 0 1 86400", "1970-01-01 00:00:00|1970-01-01 00:00:01|1970-01-02 00:00:00||0"),
+        ("TZ=UTC printf '[%12(%F)T] [%-12(%F)T] [%.4(%F)T]' 0 0 0", "[  1970-01-01] [1970-01-01  ] [1970]|0"),
+        ("export TZ=Asia/Tokyo; printf '%(%Z %z %H)T\n' 1700000000; TZ=America/New_York printf '%(%Z %z %H)T\n' 1700000000 1690000000", "JST +0900 07\nEST -0500 17\nEDT -0400 00\n|0"),
+        ("for t in -1 -2 ''; do [ $(printf '%(%s)T' $t) -gt 1700000000 ]; echo $?; done", "0\n0\n0\n|0"),
+        ("LC_ALL=C TZ=UTC printf '%(%A %B %p)T %s\n' 0 x; printf -v x '%(%s)T' 5; echo $x; printf '%(%Y)d' 0; echo \"|$?\"", "Thursday January AM x\n5\n%(|1\n|0"),
+    ])
+    .await
+}
