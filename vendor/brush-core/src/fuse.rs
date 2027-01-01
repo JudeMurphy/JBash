@@ -836,10 +836,10 @@ fn read_all<'a>(
                     let (status, data) = regular_stdin(stdin, first, c)?;
                     (status, data, false)
                 } else {
-                    read(shell.working_dir(), first, second, c, &mut left.original)?
+                    read(shell.working_dir(), stages, c, &mut left.original)?
                 }
             } else {
-                read(shell.working_dir(), first, second, c, &mut left.original)?
+                read(shell.working_dir(), stages, c, &mut left.original)?
             };
             statuses[0] = status;
             if single {
@@ -969,7 +969,7 @@ fn hands_on(stage: &[&str]) -> bool {
     match stage {
         ["cat" | "rev"] | ["cut" | "tr", ..] => true,
         ["grep" | "rg", args @ ..] => (args.iter().filter_map(|arg| arg.strip_prefix('-')))
-            .all(|letters| letters.bytes().all(|letter| b"EFeinvwx".contains(&letter))),
+            .all(|letters| letters.bytes().all(|letter| b"EFeinovwx".contains(&letter))),
         _ => false,
     }
 }
@@ -1452,20 +1452,31 @@ fn count(n: usize) -> Vec<u8> {
     format!("{n:8}\n").into_bytes()
 }
 
-/// The JUtils next to this shell searches folders with several readers. What it does not
-/// know, it hands to `/usr/bin/grep` in the same process.
+/// The JUtils next to this shell searches folders with several readers, and with `-o` it finds the
+/// text around a word in milliseconds where macOS grep takes minutes for a file with long lines.
+/// What it does not know, it hands to `/usr/bin/grep` in the same process.
 pub(crate) fn folder_search(
     shell: &Shell<impl ShellExtensions>,
     program: &Path,
     args: &[String],
 ) -> Option<std::path::PathBuf> {
-    let folders = args.iter().take_while(|arg| *arg != "--").any(|arg| {
+    if program != Path::new("/usr/bin/grep") {
+        return None;
+    }
+    // macOS grep prints the first parts of a large file at once, as that JUtils does with these.
+    let parts = || {
+        let name = args.last();
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        name.is_some_and(|name| shell.working_dir().join(name).is_file())
+            && jutils_reads::grep_parts(&args)
+    };
+    let known = args.iter().take_while(|arg| *arg != "--").any(|arg| {
+        let short = arg.starts_with('-') && !arg.starts_with("--");
         arg == "--recursive"
-            || arg.starts_with('-') && !arg.starts_with("--") && arg.contains(['r', 'R'])
+            || short && (arg.contains(['r', 'R']) || arg.contains('o') && parts())
     });
-    if !folders
+    if !known
         || !shell.options().fuse_pipelines
-        || program != Path::new("/usr/bin/grep")
         || !files_of_any_size(shell)
     {
         return None;
@@ -1572,11 +1583,13 @@ fn read_abi(header: &[u8]) -> bool {
 
 fn read(
     cwd: &Path,
-    first: &[&str],
-    second: &[&str],
+    stages: &[Vec<&str>],
     c: bool,
     original: &mut Option<fs::File>,
 ) -> Option<(u8, Vec<u8>, bool)> {
+    let (first, rest) = stages.split_first()?;
+    let first = first.as_slice();
+    let second = rest.first().map_or(&[][..], Vec::as_slice);
     if let ["cat", file] = first
         && head(second).is_some()
     {
@@ -1602,11 +1615,20 @@ fn read(
             return Some((status, count(n), true));
         }
     }
-    // Stop collecting once head would require a real pipe, even for dense grep output.
-    let limit = if head(second).is_some() {
-        SHORT - 1
-    } else {
-        usize::MAX
+    // Stop collecting once head would require a real pipe, even for dense grep output. A program
+    // has the first matches of `-o` so soon that a longer try costs more than it saves, also when
+    // a filter in front of head hands on all lines.
+    let given = |arg: &str, letter| {
+        arg.starts_with('-') && !arg.starts_with("--") && arg.contains(letter)
+    };
+    let only = first[0] == "grep" && first.iter().any(|arg| given(arg, 'o'));
+    let hands_all = |stage: &&Vec<&str>| {
+        matches!(stage[0], "cat" | "cut" | "rev" | "tr")
+            || stage[0] == "sort" && !stage.iter().any(|arg| given(arg, 'u'))
+    };
+    let limit = match rest.iter().find(|stage| !(only && hands_all(stage))) {
+        Some(stage) if head(stage).is_some() => if only { BLOCK } else { SHORT - 1 },
+        _ => usize::MAX,
     };
     jutils_reads::read_limited(cwd, first, c, original, limit)
         .map(|(status, bytes)| (status, bytes, false))

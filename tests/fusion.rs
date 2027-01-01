@@ -1954,6 +1954,33 @@ async fn folder_searches_use_the_jutils_next_to_the_shell() -> io::Result<()> {
             );
         }
     }
+    // macOS grep can take minutes for this, so it does not even start.
+    let code = "grep -no 'f.\\{3\\}' src/long | wc -lc";
+    let profile = "(version 1)(allow default)(deny process-exec (literal \"/usr/bin/grep\"))";
+    let mut cmd = shell(Path::new("/usr/bin/sandbox-exec"), home);
+    cmd.args(["-p", profile]).arg(&program).args(["-c", code]);
+    assert_eq!(
+        run(&mut cmd, "").await?,
+        ask(Path::new("/bin/bash"), None, code, "C").await?
+    );
+    // In a large file it finds the text around a word. Every other pattern goes straight to macOS
+    // grep, which is as fast there and has the first lines at once.
+    fs::write(home.join("huge"), "fn line 123\n".repeat(200_000))?;
+    for (code, here) in [
+        ("grep -no 'f.\\{3\\}' huge | tail -n 2", true),
+        ("grep -no 'f.\\{3\\}' huge | head -n 2", true),
+        ("grep -no '[0-9][0-9]*' huge | tail -n 2", false),
+        ("grep -no '[0-9][0-9]*' huge | head -n 2", false),
+    ] {
+        let mut cmd = shell(Path::new("/usr/bin/sandbox-exec"), home);
+        cmd.args(["-p", profile]);
+        let actual = run(cmd.arg(&program).args(["-c", code]), "").await?;
+        assert_eq!(actual.stderr.is_empty(), here, "{code} {actual:?}");
+        if !here {
+            continue;
+        }
+        assert_eq!(actual, ask(Path::new("/bin/bash"), None, code, "C").await?);
+    }
     // A partial package must fall back. A partial thin executable still has its ABI header.
     let paired = bin.join("jutils");
     let mut image = fs::read(&jutils)?;
@@ -2011,6 +2038,10 @@ async fn folder_searches_with_grep_skip_children() -> io::Result<()> {
             ),
             ("cd src && grep -rn fn . | grep -v abc | tail -n 2", false),
             ("grep -rnC1 'fn b' src | wc -l", false),
+            (
+                "grep -rnoE '.{0,3}n [a-z]+.{0,9}' src | grep -o 'fn.*' | sort",
+                false,
+            ),
             ("grep -r absent src || grep -rh 'fn a' src", false),
             ("grep -rn fn src missing 2>/dev/null; echo $?", false),
             ("grep -rn fn missing src 2>&1 | cut -c1-9 | sort", false),
