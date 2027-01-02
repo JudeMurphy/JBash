@@ -8,13 +8,31 @@ pub fn evaluate(context: &brush_core::ExecutionContext<'_>, args: &[CommandArg])
         [Word(name), rest @ .., Word(end)] if name == "[" && end == "]" => rest,
         _ => return None,
     };
+    // A three-argument binary test takes precedence over leading '!'.
+    // Only unwrap negation of known unary tests.
+    let fuse = context.shell.options().fuse_pipelines;
+    let (operands, negate) = match operands {
+        [Word(bang), Word(op), _]
+            if fuse
+                && bang == "!"
+                && matches!(op.as_str(), "-f" | "-d" | "-e" | "-L" | "-h" | "-s") =>
+        {
+            (&operands[1..], true)
+        }
+        _ => (operands, false),
+    };
     let success = match operands {
         [Word(op), Word(s)]
-            if matches!(op.as_str(), "-f" | "-d" | "-e" | "-L" | "-h")
+            if (matches!(op.as_str(), "-f" | "-d" | "-e" | "-L" | "-h")
+                || (fuse && op == "-s"))
                 && !s.starts_with("/dev/") =>
         {
             let path = context.shell.absolute_path(s);
+            if (negate || op == "-s") && path.starts_with("/dev") {
+                return None;
+            }
             match op.as_str() {
+                "-s" => path.metadata().is_ok_and(|m| m.len() > 0),
                 "-f" => path.is_file(),
                 "-d" => path.is_dir(),
                 "-e" => path.exists(),
@@ -42,5 +60,5 @@ pub fn evaluate(context: &brush_core::ExecutionContext<'_>, args: &[CommandArg])
         },
         _ => return None,
     };
-    Some(u8::from(!success))
+    Some(u8::from(success == negate))
 }

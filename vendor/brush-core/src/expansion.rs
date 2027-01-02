@@ -750,7 +750,7 @@ pub(crate) fn simple_pattern(
     )
 }
 
-fn split_name(after_dollar: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_name(after_dollar: &str) -> Option<(&str, &str)> {
     if let Some(braced) = after_dollar.strip_prefix('{') {
         braced.split_once('}')
     } else {
@@ -794,9 +794,18 @@ pub(crate) fn literal_swap(cut: &str) -> Option<(bool, &str, &str)> {
     let (all, cut) = cut
         .strip_prefix('/')
         .map_or((false, cut), |cut| (true, cut));
-    let (old, new) = cut.split_once('/').unwrap_or((cut, ""));
-    let plain = |text: &str| crate::literal::literal(text.as_bytes());
-    (plain(old) && (new.is_empty() || plain(new))).then_some((all, old, new))
+    // An escaped slash can be the entire pattern. Leave other escapes to the parser.
+    let (old, new) = match cut.strip_prefix(r"\/") {
+        Some("") => ("/", ""),
+        Some(rest) => ("/", rest.strip_prefix('/')?),
+        None => cut.split_once('/').unwrap_or((cut, "")),
+    };
+    // Literal spaces inside the braces belong to the pattern or the replacement.
+    let plain = |text: &str| {
+        text.split(' ')
+            .all(|part| part.is_empty() || crate::literal::literal(part.as_bytes()))
+    };
+    (!old.is_empty() && plain(old) && plain(new)).then_some((all, old, new))
 }
 
 pub(crate) fn swap(text: &str, (all, old, new): (bool, &str, &str), out: &mut String) {
@@ -857,6 +866,51 @@ pub(crate) fn append_suffix(
     join_fields(shell, rest)
 }
 
+pub(crate) enum Cut {
+    Prefix,
+    Suffix,
+    BeforeFirst,
+    BeforeLast,
+    AfterFirst,
+    AfterLast,
+}
+
+impl Cut {
+    /// Recognize a literal edge, or a single star next to the edge being removed.
+    pub(crate) fn parse(pattern: &str) -> Option<(Self, &str)> {
+        let front = pattern.starts_with('#');
+        let sign = if front { '#' } else { '%' };
+        let pattern = pattern.strip_prefix(sign)?;
+        let longest = pattern.starts_with(sign);
+        let pattern = pattern.strip_prefix(sign).unwrap_or(pattern);
+        Some(if front {
+            match pattern.strip_prefix('*') {
+                Some(mark) if longest => (Self::AfterLast, mark),
+                Some(mark) => (Self::AfterFirst, mark),
+                None => (Self::Prefix, pattern),
+            }
+        } else {
+            match pattern.strip_suffix('*') {
+                Some(mark) if longest => (Self::BeforeFirst, mark),
+                Some(mark) => (Self::BeforeLast, mark),
+                None => (Self::Suffix, pattern),
+            }
+        })
+    }
+
+    pub(crate) fn apply<'a>(&self, text: &'a str, mark: &str) -> &'a str {
+        match self {
+            Self::Prefix => text.strip_prefix(mark),
+            Self::Suffix => text.strip_suffix(mark),
+            Self::BeforeFirst => text.split_once(mark).map(|p| p.0),
+            Self::BeforeLast => text.rsplit_once(mark).map(|p| p.0),
+            Self::AfterFirst => text.split_once(mark).map(|p| p.1),
+            Self::AfterLast => text.rsplit_once(mark).map(|p| p.1),
+        }
+        .unwrap_or(text)
+    }
+}
+
 fn simple_word(
     shell: &Shell<impl extensions::ShellExtensions>,
     word: &str,
@@ -911,16 +965,7 @@ pub(crate) fn borrow_word<'a>(
     };
     let (name, pattern) = expr.split_at(op);
     let value = get(name)?;
-    let prefix = pattern.starts_with('#');
-    let mark = if prefix { '#' } else { '%' };
-    let pattern = pattern.strip_prefix(mark)?;
-    let longest = pattern.starts_with(mark);
-    let pattern = pattern.strip_prefix(mark).unwrap_or(pattern);
-    let sep = if prefix {
-        pattern.strip_prefix('*')?
-    } else {
-        pattern.strip_suffix('*')?
-    };
+    let (cut, sep) = Cut::parse(pattern)?;
     let sep = if let Some(key) = sep.strip_prefix("\"$").and_then(|s| s.strip_suffix('"')) {
         get(key)?
     } else if crate::literal::literal(sep.as_bytes()) {
@@ -931,14 +976,7 @@ pub(crate) fn borrow_word<'a>(
     if sep.is_empty() {
         return None;
     }
-    let parts = if prefix == longest {
-        value.rsplit_once(sep)
-    } else {
-        value.split_once(sep)
-    };
-    Some(Cow::Borrowed(parts.map_or(value, |(left, right)| {
-        if prefix { right } else { left }
-    })))
+    Some(Cow::Borrowed(cut.apply(value, sep)))
 }
 
 /// Applies all basic expansion to the given word (represented as a string).
@@ -3252,6 +3290,23 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn literal_path_replacements() {
+        assert_eq!(literal_swap("// /_"), Some((true, " ", "_")));
+        assert_eq!(literal_swap(r"/\// "), Some((false, "/", " ")));
+        assert_eq!(literal_swap(r"//\/"), Some((true, "/", "")));
+        for cut in [
+            "///new",
+            r"//\/a/_",
+            r"//a\/b/_",
+            "// /&",
+            "// /$v",
+            "//?/ ",
+        ] {
+            assert!(literal_swap(cut).is_none(), "{cut}");
+        }
     }
 
     #[test]

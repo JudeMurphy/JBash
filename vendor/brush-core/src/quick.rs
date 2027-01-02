@@ -528,6 +528,23 @@ fn assign(shell: &mut Shell<impl ShellExtensions>, assignment: &ast::Assignment)
         write!(text, "{}", decimal(shell, expr)?).ok()?;
         number = text;
         Cow::Borrowed(number.as_str())
+    } else if let Some(command) = word
+        .strip_prefix("$(")
+        .and_then(|s| s.strip_suffix(')'))
+        .or_else(|| word.strip_prefix("\"$(")?.strip_suffix(")\""))
+    {
+        // A single substitution is neither split nor globbed in an assignment.
+        // Keep the interpreter responsible for NUL warnings and pipe errors.
+        if crate::hot::special(name) || var.is_trace_enabled() {
+            return None;
+        }
+        let mut output = commands::quoted_output(shell, command)?;
+        if output.contains('\0') {
+            return None;
+        }
+        check_pipe().ok()?;
+        output.truncate(output.trim_end_matches('\n').len());
+        Cow::Owned(output)
     } else if !append && let Some(suffix) = expansion::append_suffix(shell, name, word) {
         append = true;
         Cow::Owned(suffix)

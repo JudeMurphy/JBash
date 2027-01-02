@@ -2603,8 +2603,9 @@ async fn files_of_the_caller_are_like_others() -> io::Result<()> {
     codes.extend([
         "{ \"$BASH\" -c 'sleep 30 3>&- >/dev/null 2>&1 & echo $! >p; echo a >&3' 3>&1 >/dev/null; } | cat
          kill $(cat p); echo $?",
-        "{ \"$BASH\" -c '{ until [ -e o ]; do sleep .01; done; } 3>&- >/dev/null 2>&1 & echo a >&3' 3>&1 >/dev/null
-         } | cat; >o; echo end",
+        // The worker has closed all captured files. Wait for it to see o before removing the folder.
+        "{ \"$BASH\" -c '{ until [ -e o ]; do sleep .01; done; >seen; } 3>&- >/dev/null 2>&1 & echo a >&3' 3>&1 >/dev/null
+         } | cat; >o; until [ -e seen ]; do sleep .01; done; echo end",
         "{ \"$BASH\" -c 'echo a >&3; exec 3>&-; until [ -e seen ]; do sleep .01; done' 3>&1 >/dev/null & } |
          { cat; >seen; echo end; }",
         "{ \"$BASH\" -c 'f() { exec 3>&-; }; f >o; until [ -e seen ]; do sleep .01; done' 3>&1 >/dev/null & } |

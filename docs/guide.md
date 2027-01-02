@@ -2,6 +2,10 @@
 
 Run commands from the repository root unless a section says otherwise.
 
+## JBash 1.0.1
+
+Use a literal format and pass paths as arguments. For example, `for file in "$@"; do printf 'git add -- %q\n' "$file"; done` prints one command per path without executing it. For a NUL-delimited stream use `printf '%s\0' "$file"`. A bare NUL separator takes the compiled path only for direct output. Octal escapes and NUL assignments through `printf -v` use the general builtin. Check against `--no-fuse` when comparing behavior.
+
 ## Quick start
 
 On a new Mac, follow the [agent setup guide](https://github.com/JudeMurphy/JUtils/blob/main/docs/agent-setup.md) to install the matching tools and verify JCore, skills and MCP.

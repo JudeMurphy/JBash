@@ -1641,11 +1641,18 @@ pub(crate) fn literal_writer<SE: ShellExtensions>(
     name: &str,
     word: &str,
 ) -> Option<builtins::Registration<SE>> {
+    if word.starts_with('-') || word.len() > 4095 || !crate::literal::literal(word.as_bytes()) {
+        return None;
+    }
+    writer(shell, name)
+}
+
+fn writer<SE: ShellExtensions>(
+    shell: &Shell<SE>,
+    name: &str,
+) -> Option<builtins::Registration<SE>> {
     let o = shell.options();
     if !matches!(name, "echo" | "printf")
-        || word.starts_with('-')
-        || word.len() > 4095
-        || !crate::literal::literal(word.as_bytes())
         || o.interactive
         || o.posix_mode
         || o.expand_aliases
@@ -1663,6 +1670,104 @@ pub(crate) fn literal_writer<SE: ShellExtensions>(
     builtin.has_fast_handler().then(|| builtin.clone())
 }
 
+// Exactly one double-quoted word. Only ordinary scalar reads are independent
+// of the subshell. Leave escapes, nested syntax and special parameters to it.
+fn quoted_field(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    word: &str,
+    out: &mut String,
+) -> Option<()> {
+    let mut rest = word.strip_prefix('"')?.strip_suffix('"')?;
+    if rest.contains(['"', '\\', '`', '\r', '\0']) {
+        return None;
+    }
+    while let Some((prefix, after)) = rest.split_once('$') {
+        let (key, tail) = crate::expansion::split_name(after)?;
+        if !env::valid_variable_name(key) || crate::hot::special(key) {
+            return None;
+        }
+        let value = crate::expansion::string_parameter(shell, key)?;
+        if out.len() + prefix.len() + value.len() > 4095 {
+            return None;
+        }
+        out.push_str(prefix);
+        out.push_str(value);
+        rest = tail;
+    }
+    if out.len() + rest.len() > 4095 {
+        return None;
+    }
+    out.push_str(rest);
+    Some(())
+}
+
+pub(crate) fn quoted_output(
+    shell: &Shell<impl extensions::ShellExtensions>,
+    command: &str,
+) -> Option<String> {
+    if !shell.options().fuse_pipelines {
+        return None;
+    }
+    let (name, args) = command.split_once(' ')?;
+    let (words, separator, newline) = match name {
+        "echo" => (args, None, true),
+        "printf" => {
+            let (fmt, words) = args.split_once(' ')?;
+            let fmt = match fmt.as_bytes().first()? {
+                b'\'' => fmt.strip_prefix('\'')?.strip_suffix('\'')?,
+                b'"' => fmt.strip_prefix('"')?.strip_suffix('"')?,
+                _ if fmt == "%s" => fmt,
+                _ => return None,
+            };
+            let newline = fmt.ends_with("\\n");
+            let fmt = fmt.strip_suffix("\\n").unwrap_or(fmt);
+            let Some(tail) = fmt.strip_prefix("%s") else {
+                if !fmt.contains('d') {
+                    return None;
+                }
+                let mut value = String::new();
+                quoted_field(shell, words, &mut value)?;
+                let mut output = crate::hot::decimal_output(fmt, &value)?;
+                writer(shell, name)?;
+                if newline {
+                    output.push('\n');
+                }
+                return Some(output);
+            };
+            let separator = if tail.is_empty() {
+                None
+            } else {
+                let sep = tail.strip_suffix("%s")?;
+                if sep.len() > 4095 || !crate::literal::literal(sep.as_bytes()) {
+                    return None;
+                }
+                Some(sep)
+            };
+            (words, separator, newline)
+        }
+        _ => return None,
+    };
+    let mut out = String::new();
+    if let Some(sep) = separator {
+        // Exactly two arguments. Missing or extra arguments change printf's
+        // format reuse and padding behavior.
+        let (left, right) = words.split_at(words.find("\" \"")? + 1);
+        quoted_field(shell, left, &mut out)?;
+        out.push_str(sep);
+        quoted_field(shell, right.strip_prefix(' ')?, &mut out)?;
+    } else {
+        quoted_field(shell, words, &mut out)?;
+    }
+    if name == "echo" && (out.starts_with('-') || out.contains('\\')) {
+        return None;
+    }
+    writer(shell, name)?;
+    if newline {
+        out.push('\n');
+    }
+    Some(out)
+}
+
 pub(crate) async fn invoke_command_in_subshell_and_get_output(
     shell: &mut Shell<impl extensions::ShellExtensions>,
     parent_params: &ExecutionParameters,
@@ -1677,16 +1782,19 @@ pub(crate) async fn invoke_command_in_subshell_and_get_output(
         let value = crate::expansion::string_parameter(shell, name)?;
         (shell.ifs() == " \t\n").then_some(("echo", value))
     });
-    if let Some((name, word)) = simple.or_else(|| s.split_once(' '))
-        && literal_writer(shell, name, word).is_some()
-    {
+    let literal = simple
+        .or_else(|| s.split_once(' '))
+        .and_then(|(name, word)| {
+            literal_writer(shell, name, word)?;
+            Some(if name == "echo" {
+                format!("{word}\n")
+            } else {
+                word.to_owned()
+            })
+        });
+    if let Some(output) = literal.or_else(|| quoted_output(shell, &s)) {
         // Keep descriptor exhaustion observable, even when no reader task is needed.
         crate::quick::check_pipe()?;
-        let output = if name == "echo" {
-            format!("{word}\n")
-        } else {
-            word.to_owned()
-        };
         shell.set_last_exit_status(0);
         return Ok(output);
     }

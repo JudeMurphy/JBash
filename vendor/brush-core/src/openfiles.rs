@@ -17,6 +17,18 @@ pub trait Stream: std::io::Read + std::io::Write + Send + Sync {
     /// Clones the stream into a boxed trait object.
     fn clone_box(&self) -> Box<dyn Stream>;
 
+    /// Whether this private output stream accepts a loop's writes as one batch.
+    /// No other writer or reader may observe intermediate writes or flushes.
+    fn can_batch_output(&self) -> bool {
+        false
+    }
+
+    /// Whether this capture stores output entirely in memory, independent of any
+    /// file the loop may be reading. Batching still requires can_batch_output.
+    fn is_memory_capture(&self) -> bool {
+        false
+    }
+
     /// Converts the stream into an `OwnedFd`. Returns an error if the operation
     /// is not supported or if it fails.
     #[cfg(unix)] // ast-grep-ignore: platform-cfg-outside-sys

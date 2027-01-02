@@ -206,8 +206,8 @@ enum Step {
     /// `a=(...)` or `a+=(...)`.
     Fill(usize, bool, Vec<Values>),
     Echo(Vec<Values>),
-    /// Texts, each with what comes after it and whether that is a number.
-    Printf(Vec<(String, Option<(Word, Field)>)>),
+    /// Optional destination for '-v', then literal text interleaved with fields.
+    Printf(Option<usize>, Vec<(String, Option<(Word, Field)>)>),
     Read {
         names: Vec<usize>,
         /// Without names all of the line goes to `REPLY`.
@@ -311,6 +311,15 @@ struct Field {
 impl Field {
     /// Returns `None` when only the general `printf` can tell.
     fn write(&self, text: &str, output: &mut Vec<u8>) -> Option<()> {
+        // Match the builtin's bare %q, including commas inside brace expansions.
+        if self.kind == 'q' {
+            let options = crate::escape::QuoteOptions::builder()
+                .preferred_mode(crate::escape::QuoteMode::BackslashEscape)
+                .quote_commas(true)
+                .build();
+            output.extend_from_slice(crate::escape::quote(text, &options).as_bytes());
+            return Some(());
+        }
         // How wide a character is depends on the locale.
         if self.width > 0 && !text.is_ascii() {
             return None;
@@ -351,6 +360,40 @@ impl Field {
     }
 }
 
+// One signed decimal field between literal filename fragments. Reuse the loop
+// formatter's number checks and padding, including the position of a minus sign.
+pub(crate) fn decimal_output(format: &str, value: &str) -> Option<String> {
+    if format.len() > 4095 || format.starts_with('-') {
+        return None;
+    }
+    let (prefix, field) = format.split_once('%')?;
+    let (width, suffix) = field.split_once('d')?;
+    if width.len() > 3
+        || !width.bytes().all(|b| b.is_ascii_digit())
+        || [prefix, suffix]
+            .iter()
+            .any(|s| !s.is_empty() && !literal(s.as_bytes()))
+    {
+        return None;
+    }
+    let field = Field {
+        kind: 'd',
+        left: false,
+        zero: width.starts_with('0'),
+        width: match width {
+            "" => 0,
+            width => width.parse().ok()?,
+        },
+    };
+    let mut out = prefix.as_bytes().to_vec();
+    field.write(value, &mut out)?;
+    if out.len() + suffix.len() > 4095 {
+        return None;
+    }
+    out.extend_from_slice(suffix.as_bytes());
+    String::from_utf8(out).ok()
+}
+
 enum Word {
     Fixed(Value),
     Parts(Vec<Part>),
@@ -360,6 +403,8 @@ enum Part {
     Text(String),
     /// A variable. Outside of quotes it has to be exactly one plain word.
     Variable(usize, bool),
+    /// `${name:-word}` where word is a literal.
+    Default(usize, String, bool),
     Length(usize),
     Number(Expr),
     /// `${a[i]}`, and whether it stands outside of quotes.
@@ -372,8 +417,7 @@ enum Part {
     Cut {
         from: usize,
         bare: bool,
-        front: bool,
-        longest: bool,
+        cut: expansion::Cut,
         mark: String,
     },
     /// `${x/a/b}`, or `${x//a/b}` for all places.
@@ -435,6 +479,7 @@ impl Word {
         if let Self::Parts(parts) = self {
             for part in parts {
                 if let Part::Variable(_, bare)
+                | Part::Default(_, _, bare)
                 | Part::Element(_, _, bare)
                 | Part::Slice(_, _, _, bare)
                 | Part::Cut { bare, .. }
@@ -596,6 +641,8 @@ fn end_of(text: &str, close: &str) -> Option<usize> {
         match byte {
             b'(' | b'{' => depth += 1,
             b')' | b'}' => depth = depth.checked_sub(1)?,
+            // An escaped slash cannot affect nesting. Only literal_swap accepts it.
+            b'\\' if close == "}" && text[at + 1..].starts_with('/') => {}
             0x80.. | b'\'' | b'"' | b'\\' | b'`' => return None,
             _ => {}
         }
@@ -691,7 +738,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             // One that wasn't given is never set.
             return Some(slot.unwrap_or_else(|| self.place("")));
         }
-        if !env::valid_variable_name(name) || name == "_" {
+        if !env::valid_variable_name(name) || matches!(name, "_" | "BASH_COMMAND") {
             return None;
         }
         if let Some(slot) = self.local(name) {
@@ -901,9 +948,12 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                 self.known.prints = true;
                 Step::Echo(self.arguments(args)?)
             }
+            ("printf", ["-v", name, format, args @ ..]) => {
+                Step::Printf(Some(self.set(name)?), self.format(format, args, false)?)
+            }
             ("printf", [format, args @ ..]) => {
                 self.known.prints = true;
-                Step::Printf(self.format(format, args)?)
+                Step::Printf(None, self.format(format, args, true)?)
             }
             ("return", [status]) if !self.frames.is_empty() => {
                 Step::Return(Some(self.word(status)?))
@@ -1031,6 +1081,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         &mut self,
         format: &str,
         args: &[&str],
+        direct: bool,
     ) -> Option<Vec<(String, Option<(Word, Field)>)>> {
         let Word::Fixed(Value::Text(format)) = self.word(format)? else {
             return None;
@@ -1045,6 +1096,14 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         while let Some(c) = chars.next() {
             match c {
                 '\\' => text.push(match chars.next()? {
+                    // A bare NUL separator is safe in output. Keep -v and octal
+                    // escapes on the builtin's path.
+                    '0' if direct
+                        && self.shell.options().fuse_pipelines
+                        && !chars.as_str().starts_with(|c: char| c.is_ascii_digit()) =>
+                    {
+                        '\0'
+                    }
                     'n' => '\n',
                     't' => '\t',
                     '\\' => '\\',
@@ -1066,17 +1125,19 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                         },
                     };
                     match field.kind {
-                        '%' if flag.is_empty() && width.is_empty() => text.push('%'),
-                        'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {
-                            let word = self.word(args.next()?)?;
-                            parts.push((std::mem::take(&mut text), Some((word, field))));
+                        '%' if flag.is_empty() && width.is_empty() => {
+                            text.push('%');
+                            continue;
                         }
-                        's' if !field.zero => {
-                            let word = self.word(args.next()?)?;
-                            parts.push((std::mem::take(&mut text), Some((word, field))));
-                        }
+                        'd' | 'i' | 'u' | 'x' | 'X' | 'o' => {}
+                        's' if !field.zero => {}
+                        'q' if flag.is_empty()
+                            && width.is_empty()
+                            && self.shell.options().fuse_pipelines => {}
                         _ => return None,
                     }
+                    let word = self.word(args.next()?)?;
+                    parts.push((std::mem::take(&mut text), Some((word, field))));
                 }
                 c => text.push(c),
             }
@@ -1180,6 +1241,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             && !parts[1..].iter().any(|part| match part {
                 Part::Text(_) => false,
                 Part::Variable(other, _)
+                | Part::Default(other, ..)
                 | Part::Length(other)
                 | Part::Cut { from: other, .. }
                 | Part::Swap { from: other, .. } => *other == slot,
@@ -1293,6 +1355,12 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             [word] => Condition::Not(Box::new(Condition::Empty(self.word(word)?))),
             ["-n", word] => Condition::Not(Box::new(Condition::Empty(self.word(word)?))),
             ["-z", word] => Condition::Empty(self.word(word)?),
+            ["!", "-n", word] if self.shell.options().fuse_pipelines => {
+                Condition::Empty(self.word(word)?)
+            }
+            ["!", "-z", word] if self.shell.options().fuse_pipelines => {
+                Condition::Not(Box::new(Condition::Empty(self.word(word)?)))
+            }
             [left, op, right] => {
                 let left = self.word(left)?;
                 let right = self.word(right)?;
@@ -1379,6 +1447,21 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
 
     /// Takes in one word of a command, or the value of an assignment.
     fn word(&mut self, text: &str) -> Option<Word> {
+        // A single ANSI-C quoted word is constant, including IFS=$'\t' before read.
+        // Leave escaped quotes, continuations and adjacent pieces to the full parser.
+        if let Some(body) = text.strip_prefix("$'").and_then(|s| s.strip_suffix('\''))
+            && self.shell.options().fuse_pipelines
+        {
+            if body.contains(['\'', '\n']) {
+                return None;
+            }
+            let (bytes, _) = crate::escape::expand_backslash_escapes(
+                body,
+                crate::escape::EscapeExpansionMode::AnsiCQuotes,
+            )
+            .ok()?;
+            return Some(Word::Fixed(value(std::str::from_utf8(&bytes).ok()?)));
+        }
         let mut parts = Vec::new();
         let mut fixed = String::new();
         let mut rest = text;
@@ -1476,6 +1559,13 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                 parts.push(Part::Variable(from, !quoted));
                 return Some(after);
             }
+            if let Some(default) = cut.strip_prefix(":-") {
+                if !literal(default.as_bytes()) {
+                    return None;
+                }
+                parts.push(Part::Default(from, default.to_owned(), !quoted));
+                return Some(after);
+            }
             if let Some(cut) = cut.strip_prefix(':') {
                 if cut.starts_with(['-', '=', '?', '+']) || cut.contains('?') {
                     return None;
@@ -1502,24 +1592,14 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                 });
                 return Some(after);
             }
-            let front = cut.starts_with('#');
-            let sign = if front { '#' } else { '%' };
-            let cut = cut.strip_prefix(sign)?;
-            let longest = cut.starts_with(sign);
-            let cut = cut.strip_prefix(sign).unwrap_or(cut);
-            let mark = if front {
-                cut.strip_prefix('*')?
-            } else {
-                cut.strip_suffix('*')?
-            };
+            let (cut, mark) = expansion::Cut::parse(cut)?;
             if !literal(mark.as_bytes()) {
                 return None;
             }
             parts.push(Part::Cut {
                 from,
                 bare: !quoted,
-                front,
-                longest,
+                cut,
                 mark: mark.to_owned(),
             });
             return Some(after);
@@ -2221,10 +2301,14 @@ impl State {
         if program.prints {
             let file = params.try_stdout(shell)?;
             // What ends the interpreter at a limit has to end it at the same place.
-            if matches!(file, OpenFile::Stream(_))
-                || !unlimited()
-                || !shell.limits().same_file_size()
+            if let OpenFile::Stream(stream) = &file
+                && (shell.is_subshell()
+                    || shell.jobs().current_job().is_some()
+                    || !stream.can_batch_output())
             {
+                return None;
+            }
+            if !unlimited() || !shell.limits().same_file_size() {
                 return None;
             }
             #[cfg(target_os = "macos")]
@@ -2236,7 +2320,22 @@ impl State {
             output = Some(file);
         }
         let input = if program.reads {
-            Some(Input::open(params.try_stdin(shell)?, output.as_ref(), params)?)
+            let input = params.try_stdin(shell)?;
+            // Borrowing a descriptor from a session capture creates a pipe. An
+            // in-memory capture cannot alias the input, so no comparison is needed.
+            let compare = match output.as_ref() {
+                Some(OpenFile::Stream(stream)) => {
+                    if !shell.options().fuse_pipelines
+                        || !matches!(input, OpenFile::File(_))
+                        || !stream.is_memory_capture()
+                    {
+                        return None;
+                    }
+                    None
+                }
+                other => other,
+            };
+            Some(Input::open(input, compare, params)?)
         } else {
             None
         };
@@ -2656,7 +2755,8 @@ impl State {
                 self.output.push(b'\n');
                 self.printed()
             }
-            Step::Printf(parts) => {
+            Step::Printf(target, parts) => {
+                let start = self.output.len();
                 for (text, arg) in parts {
                     self.output.extend_from_slice(text.as_bytes());
                     if let Some((word, field)) = arg {
@@ -2667,7 +2767,17 @@ impl State {
                         self.spare[0] = text;
                     }
                 }
-                self.printed()
+                self.printed()?;
+                if let Some(slot) = target {
+                    // Reuse the output buffer. Arguments can read or update the target,
+                    // so assign only after every field succeeds.
+                    let text =
+                        std::str::from_utf8(&self.output[start..]).map_err(|_| Leave::Undo)?;
+                    let result = value(text);
+                    self.output.truncate(start);
+                    self.set(*slot, result);
+                }
+                Ok(0)
             }
             Step::Read {
                 names,
@@ -2893,6 +3003,15 @@ impl State {
                 let _ = write!(out, "{number}");
                 return Ok(());
             }
+            Part::Default(slot, default, bare) => {
+                let mut digits = String::new();
+                let text = match &self.values[*slot] {
+                    Value::Unset => "",
+                    _ => self.letters(*slot, &mut digits)?,
+                };
+                out.push_str(if text.is_empty() { default } else { text });
+                *bare
+            }
             Part::Variable(slot, bare) => {
                 match &self.values[*slot] {
                     Value::Unset if self.nounset => return Err(Leave::Undo),
@@ -2962,20 +3081,12 @@ impl State {
             Part::Cut {
                 from,
                 bare,
-                front,
-                longest,
+                cut,
                 mark,
             } => {
                 let mut digits = String::new();
                 let text = self.letters(*from, &mut digits)?;
-                let halves = if front == longest {
-                    text.rsplit_once(mark.as_str())
-                } else {
-                    text.split_once(mark.as_str())
-                };
-                out.push_str(
-                    halves.map_or(text, |(left, right)| if *front { right } else { left }),
-                );
+                out.push_str(cut.apply(text, mark));
                 *bare
             }
             Part::Swap {

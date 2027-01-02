@@ -327,6 +327,49 @@ async fn drains_large_output_and_preserves_binary_diagnostics() {
 }
 
 #[tokio::test]
+async fn loop_output_keeps_order_and_counts_through_a_capture() {
+    let home = TempDir::new().unwrap();
+    let input = r#"{"id":1,"script":"for i in {1..512}; do printf '%04d:' $i; done; /bin/echo X; for i in {1..32}; do echo $i; done"}
+{"id":2,"script":"for i in {1..5000}; do printf '%032d' $i; done"}
+{"id":3,"script":"echo $i; for n in {1..40}; do echo $n; done >&2"}
+"#;
+    let data = rows(run(&mut session(home.path()), input).await.unwrap(), 0);
+    assert_eq!(data.len(), 3);
+    let prefix: String = (1..=512).map(|i| format!("{i:04}:")).collect();
+    let lines = |n| (1..=n).map(|i| format!("{i}\n")).collect::<String>();
+    assert_eq!(data[0]["stdout"], format!("{prefix}X\n{}", lines(32)));
+    let text: String = (1..=5000).map(|i| format!("{i:032}")).collect();
+    assert_eq!(data[1]["stdout"], &text[..128 << 10]);
+    assert_eq!(data[1]["stdout_bytes"], text.len());
+    assert_eq!(data[1]["stdout_truncated"], true);
+    assert_eq!(data[2]["stdout"], "5000\n");
+    assert_eq!(data[2]["stderr"], lines(40));
+}
+
+#[tokio::test]
+async fn read_loop_keeps_file_position_and_capture_limits() {
+    let home = TempDir::new().unwrap();
+    let text: String = (1..=5000).map(|i| format!("{i:032}\n")).collect();
+    fs::write(home.path().join("index"), format!("{text}tail")).unwrap();
+    let input = r#"{"id":1,"script":"while IFS= read -r line; do printf '%s\\n' \"$line\"; done <index"}
+{"id":2,"script":"echo \"$line\"; { n=0; while IFS= read -r line; do n=$((n+1)); echo \"$n\"; [ \"$n\" = 50 ] && break; done; IFS= read -r next; /bin/echo \"$next\"; } <index"}
+"#;
+    let data = rows(run(&mut session(home.path()), input).await.unwrap(), 0);
+    let ordinary = rows(
+        run(session(home.path()).arg("--no-fuse"), input)
+            .await
+            .unwrap(),
+        0,
+    );
+    assert_eq!(data, ordinary);
+    assert_eq!(data[0]["stdout"], &text[..128 << 10]);
+    assert_eq!(data[0]["stdout_bytes"], text.len());
+    assert_eq!(data[0]["stdout_truncated"], true);
+    let numbers: String = (1..=50).map(|i| format!("{i}\n")).collect();
+    assert_eq!(data[1]["stdout"], format!("tail\n{numbers}{:032}\n", 51));
+}
+
+#[tokio::test]
 async fn buffered_builtin_output_stays_ordered_across_external_commands() {
     let home = TempDir::new().unwrap();
     fs::write(home.path().join("fixture"), "one\ntwo\n").unwrap();

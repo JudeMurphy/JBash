@@ -8,6 +8,12 @@ A shell is the program that reads your commands and runs them. Bash is one of th
 
 [Try it](#try-it) · [Install](#install) · [What's different from Bash](docs/compatibility.md) · [All benchmarks](bench/results.md)
 
+## What’s new in 1.0.1
+
+A loop can now quote paths with `printf '%q\n'` or emit NUL-separated records with `printf '%s\0'` without leaving the compiled loop. On an Apple M4, formatting 577 Git paths as quoted commands in a warm session fell from 2.23 to 0.22 ms across 100 alternating pairs. Three-path inputs can take slightly longer.
+
+Check with `jbash --version`. Use the [shared JUtils MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) for read-only project queries. Shell execution requires its own approval.
+
 ## Why use it?
 
 - **Quick loops.** JBash beat 11 other shells in 93 of 93 test runs of the last three scripts below.

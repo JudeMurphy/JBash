@@ -47,6 +47,132 @@ fn tree(home: &Path) -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn quoted_paths_and_nul_records_preserve_loop_output() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        for file in src/a.rs 'two words' '*.rs' '' '$HOME' -x 'a;b' 'a\b' 'src/end'; do
+            printf 'git add -- %q\n' "$file"
+            printf -v cmd '%s: %q' 'path' "$file"
+            printf '%s\n' "$cmd"
+        done
+        echo "$? ${PIPESTATUS[*]} <$cmd>"
+        for file in src/a.rs 'two words' '' '東京' $'line\nbreak' 'x\y' '*.rs' end; do
+            printf '%s\0' "$file"
+            printf '%s\0%%:%s\0' "$file" "${file##*/}"
+        done
+        echo "$? ${PIPESTATUS[*]} <$file>"
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn quoted_format_modifiers_and_octal_escapes_fall_back() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        for file in a b 'two words' '' '$HOME' '*.rs' 'a,b' end; do
+            printf '%7q|%-q\n' "$file" "$file"
+        done
+        for file in a b c d e f g h; do
+            printf '%s\011%s\000' "$file" "$file"
+            printf -v saved '%s\0' "$file"
+            printf '<%s>\n' "$saved"
+        done
+        "#,
+        false,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn ansi_quoted_loop_words_and_tab_separated_reads() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let rows = "A\tlib.rs\nD\told.rs\nM\t\tname with spaces\nR\t東京\tnew\nM\t*a\\b\n";
+    fs::write(home.join("index"), rows.repeat(20) + "A\tpartial")?;
+    compare(
+        home,
+        r#"
+        while IFS=$'\t' read -r kind file; do
+            [ "$kind" = D ] && continue
+            printf '%s%s%s\n' "$kind" $'\x09' "$file"
+        done <index
+        echo "$? ${PIPESTATUS[*]} <$kind> <$file> <$IFS>"
+        { n=0
+          while IFS=$'\011' read -r kind file; do
+              n=$((n+1))
+              [ "$n" = 22 ] && break
+          done
+          IFS= read -r next
+          echo "$n <$file> <$next>"
+        } <index
+        for i in a b c d e f g h; do
+            printf '%s|%s|%s\n' $'a\nb' $'literal $i' $'\\'
+        done
+        for i in a b c d e f g h; do
+            printf '%s|%s\n' $'it\'s' $'a'"$i"$'b'
+        done
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn file_predicates_observe_links_permissions_and_negation() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    tree(home)?;
+    fs::write(home.join("empty"), b"")?;
+    fs::set_permissions(home.join("src/a.rs"), fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(home.join("empty"), fs::Permissions::from_mode(0o400))?;
+    compare(
+        home,
+        r#"
+        for f in src src/a.rs src/alias.rs src/broken.rs 'src/space name.rs' empty absent '' '!' '-r' /dev/null; do
+            for op in -s -r -w -x -f -d -L -h -e; do
+                [ "$op" "$f" ]; printf '%s:%s ' "$?" "${PIPESTATUS[*]}"
+                test ! "$op" "$f"; printf '%s:%s\n' "$?" "${PIPESTATUS[*]}"
+            done
+        done
+        : >moving; [ -s moving ]; echo "$?"
+        echo data >moving; [ ! -s moving ]; echo "$?"
+        [ ! = ! ]; echo "$?"
+        test(){ echo override; return 7; }
+        test ! -x src/a.rs; echo "$?"
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn negated_string_tests_preserve_empty_arguments_and_status() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        for f in a b '' 'two words' '' '*' -n '!' -z 東京 '' tail; do
+            [ ! -z "$f" ] && printf '<%s>\n' "$f"
+            test ! -n "$f" || printf '%s\n' "$f"
+        done
+        echo "$? ${PIPESTATUS[*]} <$_>"
+        set -e
+        for f in a '' b '' c '' d '' e ''; do
+            if [ ! -n "$f" ]; then echo empty; else echo full; fi
+        done
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
 async fn statuses_and_quoting() -> io::Result<()> {
     let tmp = TempDir::new()?;
     let home = tmp.path();
@@ -1504,19 +1630,178 @@ async fn literal_here_document_preserves_expansion_boundaries() -> io::Result<()
 }
 
 #[tokio::test]
+async fn literal_path_parts_and_defaults_in_loops() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        set -u
+        for i in {1..32}; do
+            for f in "src/file $i.rs" src/ .rs src/.rs "" abc "src/東京.rs" src/src/test.rs.rs; do
+                rel=${f#src/}; stem=${rel%.rs}
+                printf '<%s>\n' "${stem:-main}" "${missing:-none}" "${f##src/}" "${f%%.rs}" "${f%.*}"
+            done
+        done
+        f=abc.rs; p=.rs; echo "${f%"$p"}" "${f%?rs}" "${f:-$(echo wrong)}"
+        for i in {1..8}; do echo "$BASH_COMMAND"; z=done; done
+        for i in {1..8}; do echo "${BASH_COMMAND:-absent}"; z=done; done
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn literal_path_replacements_in_loops() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        set -u
+        for i in {1..32}; do
+            for f in "src/a $i/b c.rs" "x  y" / // "" '東京/* [a]' 'a\/b'; do
+                key=${f// /_}; key=${key//\//-}
+                printf '<%s>\n' "$key" "${f/ /_}" "${f// /}" "${f//  / }"
+                printf '<%s>\n' "${f//\/}" "${f/\//:}" "${f//\// }" "${f//./ x }"
+            done
+        done
+        f=a/b; repl='x y'; printf '<%s>\n' "${f//\//$repl}" "${f//\/b/_}" "${f//?/_}"
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn printf_to_a_loop_variable_preserves_output_and_scope() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        set -u
+        tag=outer
+        label() {
+            local tag
+            printf -v tag '%04d:%s' "$1" "$2"
+            printf '%s\n' "$tag"
+        }
+        for i in {1..64}; do
+            printf 'prefix:'
+            label "$i" "src/a b/東京.rs"
+            printf -v key 'job-%03d' "$i"
+            printf -v key '%s:%%\n' "$key"
+            printf '<%s>%s\n' "$key" "$tag"
+        done
+        for i in {1..32}; do printf -v key '%05d' "$i"; done >&-
+        echo "$key"
+        for n in 1 2 3 4 5 6 7 010 11 12 13 14 15 16; do
+            printf -v key '%03d' "$n"; echo "$key"
+        done
+        printf() { echo override; return 9; }
+        for i in {1..8}; do printf -v key '%s' "$i"; echo "$? $key"; done
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
 async fn literal_writers_preserve_subshell_state_and_overrides() -> io::Result<()> {
     let tmp = TempDir::new()?;
     compare(
         tmp.path(),
         r#"
         false; s=$(printf ready); echo "$s $?"
+        for p in 'two words' '' -n '*' 'a\nb' $'end\n\n'; do
+            a=$(printf '%s' "$p"); b=$(echo "$p"); c=$(printf '%s\n' "${p}")
+            printf '<%s>\n' "$a" "$b" "$c"
+        done
+        p=abc; x=$(printf '%s' "$p" tail); echo "$x"
+        x=$(printf '%s' "$p" >file); echo "[$x]"; cat file
         (echo ok); (printf done); echo " $?"
         echo "$(echo word) $(printf '%s' 'two words')"
         echo "$(echo -n)"; (echo -n x); echo y
         printf(){ echo override; return 3; }
         x=$(printf ignored); echo "$x $?"
+        x=$(printf '%s' "$p"); echo "$x $?"
         (printf ignored); echo "$?"
         (echo redirected) >file; cat file
+    "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn quoted_capture_preserves_fields_format_reuse_and_overrides() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        root='src pkg'; kind=test; IFS=/
+        for p in 'a b/東京.rs' '' '*' -n 'a\nb' '`echo no`' '$kind' $'end\n\n'; do
+            a=$(printf '%s' "$root/$p"); b=$(echo "${kind}-${p}.result")
+            c=$(printf '%s/%s' "$root" "$p"); d=$(printf "%s:%s\n" "$kind" "${p}")
+            printf '<%s>\n' "$a" "$b" "$c" "$d"
+        done
+        p=abc
+        a=$(printf '%s/%s' "$root" "$p" "tail"); b=$(printf '%s/%s' "$root")
+        c=$(printf '%s/%s' "$root" "${missing:-$p}"); d=$(echo "-n")
+        printf '<%s>\n' "$a" "$b" "$c" "$d"
+        a=$(echo "$p" && echo "tail"); b=$(echo "$root/`printf nested`")
+        c=$(printf '%s' "$root/\$p"); d=$(printf '%s' "$root/$p" >file)
+        printf '<%s>\n' "$a" "$b" "$c" "$d"; cat file
+        printf(){ echo override; return 3; }
+        x=$(printf '%s/%s' "$root" "$p"); echo "$x $?"
+        echo(){ builtin echo "over $1"; return 4; }
+        x=$(echo "$root/$p"); builtin echo "$x $?"
+    "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn existing_scalar_capture_keeps_assignment_status_and_contents() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        out=seed; root='src pkg'; IFS=/
+        for p in 'a b' '' '*' -n 'a\nb' '$p' $'tail\n\n'; do
+            false; out=$(printf '%s' "$p")
+            printf '%s:%s:<%s>\n' "$?" "${PIPESTATUS[*]}" "$out"
+            out="$(printf '%s/%s\n' "$root" "$out")"
+            out+=$(echo "$p")
+            printf '<%s>\n' "$out"
+        done
+        out=$(echo "one")$(echo "two"); echo "$out"
+        out=$(printf '%s' "$root" >file); echo "<$out>"; cat file
+        set -e; out=$(echo "$root"); echo "$out"
+        printf(){ echo override; return 3; }
+        out=$(printf '%s' "$root") || echo "$? <$out>"
+    "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn decimal_capture_preserves_signs_bases_and_format_reuse() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        out=seed
+        for i in 0 1 -9 17 123456 -1024 012 0x12 +7; do
+            out=$(printf 'job-%04d.json' "$i"); echo "$? <$out>"
+            out="$(printf "%6d\n" "$i")"; echo "$? <$out>"
+            echo "$(printf '%d' "$i")"
+        done
+        n=7; out=$(printf '%03d' "$n" "$n"); echo "$out"
+        out=$(printf '%03d' "$n" >file); echo "<$out>"; cat file
+        printf(){ echo override; return 3; }
+        out=$(printf 'job-%02d' "$n"); echo "$? <$out>"
     "#,
         true,
     )

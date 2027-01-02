@@ -128,6 +128,16 @@ impl Stream for Capture {
     fn clone_box(&self) -> Box<dyn Stream> {
         Box::new(self.clone())
     }
+    fn can_batch_output(&self) -> bool {
+        // The foreground request owns the capture, the shell descriptor and the
+        // copy under inspection. Another handle or an external pipe can interleave.
+        Arc::strong_count(&self.0) == 3
+            && self.is_memory_capture()
+            && !self.0.done.load(Ordering::Acquire)
+    }
+    fn is_memory_capture(&self) -> bool {
+        self.0.writer.get().is_none()
+    }
     fn try_clone_to_owned(&self) -> Result<OwnedFd, brush_core::Error> {
         Ok(self.pipe()?.as_fd().try_clone_to_owned()?)
     }
@@ -516,6 +526,29 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
             return Ok(shell.last_exit_status());
         }
     }
+}
+
+#[tokio::test]
+async fn only_a_private_memory_capture_can_batch_output() {
+    let frame = Capture::default();
+    let descriptor = frame.open_file();
+    let OpenFile::Stream(inspected) = descriptor.clone() else {
+        panic!("expected a session capture");
+    };
+    assert!(inspected.can_batch_output());
+    let alias = descriptor.clone();
+    assert!(!inspected.can_batch_output());
+    drop(alias);
+    assert!(inspected.can_batch_output());
+    assert!(inspected.is_memory_capture());
+    frame.pipe().unwrap();
+    assert!(!inspected.is_memory_capture());
+    assert!(!inspected.can_batch_output());
+    drop(inspected);
+    drop(descriptor);
+    let mut row = json!({});
+    frame.finish(&mut row, "stdout").await.unwrap();
+    assert_eq!(row["stdout"], "");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-# Compatibility at 0.1.0
+# Compatibility at 1.0.1
 
 The opt-in [session protocol](session.md) runs trusted foreground commands with empty stdin, bounded output and no `exec` that would end the session itself. Its explicit plans use external argv jobs. JCore reads are scoped to the launch directory.
 
