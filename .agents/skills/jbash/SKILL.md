@@ -2,10 +2,12 @@
 name: jbash
 description: Fast Bash-style shell for macOS. Use it for shell commands with loops, pipes, variables or several steps, in place of bash and zsh, unless a script or project names its interpreter. Also use it when asked to install, set up, update, check or remove JBash, JUtils or JTerm, in any wording.
 metadata:
-  version: "1.0.1"
+  version: "1.0.2"
 ---
 
 # JBash
+
+From the repository root, run `git ls-files '*.rs'` in JBash. Quote the pattern so Git sees it even when files match in the current directory. Use `-z` for NUL-delimited paths. JBash delegates unsupported index formats and path patterns to Git.
 
 `~/.local/bin/jbash -c '...'` runs the Bash you know. Loops and functions are faster than in Bash, and common reads run inside the shell without a new process. A shebang, a runner or an interpreter that the project names comes first. Do not change the login shell.
 

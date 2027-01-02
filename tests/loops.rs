@@ -236,6 +236,8 @@ seq 1 40 | sed 's/^/z/' >>f; printf 'no end' >>f; "#;
         r#"{ while IFS= read -r l; do n=$((n+1)); [ $n = 30 ] && break; done; echo "$n $l"; cat; } <f"#,
         "{ for i in {1..40}; do read -r l; s=$s${#l}; done; cat; echo $s; } <f",
         r#"while IFS=, read -r a b c; do echo "[$a][$b][$c]"; done <f"#,
+        r#"{ while IFS= read -r l; do [ "$l" = z8 ] && break; printf '[%s]\n' "$l"; done; printf 'last=[%s]\n' "$l"; cat; } <f"#,
+        r#"while IFS= read -r l; do l+=x; printf '%s\n' "$l"; done <f; printf 'partial=%s\n' "$l""#,
         r#"while IFS=" ," read -r a b c; do echo "[$a][$b][$c]"; done <f"#,
         r#"while read; do echo "[$REPLY]"; done <f"#,
         "while read -r l; do echo $l; done <f",
@@ -545,4 +547,21 @@ async fn a_loop_that_reads_a_pipe_ahead_loses_nothing() -> io::Result<()> {
         "{ seq 1 100; until grep -qx 100 f; do sleep .01; done; echo b; until grep -qx b f; do sleep .01; done; } 2>/dev/null | while read x; do echo $x; done >f; tail -2 f",
     ])
     .await
+}
+
+#[tokio::test]
+async fn long_case_keeps_first_match_and_fallback() -> io::Result<()> {
+    let mut scripts = Vec::new();
+    for pattern in ["lib#/*", "*.lib#", "lib#", "lib#/*.[ch]"] {
+        let mut arms = String::new();
+        for i in 0..48 {
+            let rule = pattern.replace('#', &i.to_string());
+            arms.push_str(&format!("{rule}|{rule}) echo {i};; "));
+        }
+        let duplicate = pattern.replace('#', "19");
+        scripts.push(format!(
+            r#"for n in {{1..12}}; do for file in "" lib lib19 lib19/x.c a.lib19 lib4/b.h éééé other; do case "$file" in {arms} {duplicate}) echo duplicate;; ?) echo short;; *) echo fallback;; esac; done; done"#
+        ));
+    }
+    like_bash(&scripts.iter().map(String::as_str).collect::<Vec<_>>()).await
 }

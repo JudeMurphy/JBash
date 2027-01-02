@@ -2,7 +2,9 @@
 
 Run commands from the repository root unless a section says otherwise.
 
-## JBash 1.0.1
+## JBash 1.0.2
+
+From the repository root, run `git ls-files '*.rs'` in JBash. Quote the pattern so Git sees it even when files match in the current directory. Use `-z` for NUL-delimited paths. JBash delegates unsupported index formats and path patterns to Git.
 
 Use a literal format and pass paths as arguments. For example, `for file in "$@"; do printf 'git add -- %q\n' "$file"; done` prints one command per path without executing it. For a NUL-delimited stream use `printf '%s\0' "$file"`. A bare NUL separator takes the compiled path only for direct output. Octal escapes and NUL assignments through `printf -v` use the general builtin. Check against `--no-fuse` when comparing behavior.
 

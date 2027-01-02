@@ -225,7 +225,11 @@ impl Core {
         }
     }
 
-    pub fn read(&mut self, request: &Value) -> io::Result<Value> {
+    pub fn decode<T>(
+        &mut self,
+        request: &Value,
+        parse: impl FnOnce(&[u8]) -> io::Result<T>,
+    ) -> io::Result<T> {
         let input = CString::new(serde_json::to_vec(request)?)?;
         // SAFETY: Exclusive access to the live session, one free for each response.
         unsafe {
@@ -233,9 +237,9 @@ impl Core {
             if out.is_null() {
                 return Err(io::Error::other("JCore read failed"));
             }
-            let answer = serde_json::from_slice(CStr::from_ptr(out).to_bytes());
+            let answer = parse(CStr::from_ptr(out).to_bytes());
             (self.free)(out);
-            Ok(answer?)
+            answer
         }
     }
 }
@@ -329,7 +333,11 @@ mod tests {
         fs::remove_file(&file).unwrap();
         build(&[]);
         let mut core = Core::installed(&home, uid).unwrap();
-        assert_eq!(core.read(&Value::Null).unwrap(), Value::Bool(true));
+        assert_eq!(
+            core.decode(&Value::Null, |b| Ok(serde_json::from_slice::<Value>(b)?))
+                .unwrap(),
+            Value::Bool(true)
+        );
         drop(core);
         let bad = home.join("bad");
         fs::write(&bad, b"invalid").unwrap();

@@ -2,7 +2,10 @@
 
 use std::io::Read;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::{Shell, extensions, trace_categories};
 
@@ -112,8 +115,17 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
         &self,
         s: S,
     ) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
-        let s: String = s.into();
-        parse_string_impl(&s, &self.parser_options())
+        self.parse_shared_string(&s.into())
+            .map(Arc::unwrap_or_clone)
+    }
+
+    /// Shares the immutable parsed program for repeated execution with the
+    /// same parser options. Each execution still uses the current shell state.
+    pub fn parse_shared_string(
+        &self,
+        s: &str,
+    ) -> Result<Arc<brush_parser::ast::Program>, brush_parser::ParseError> {
+        parse_string_impl(s, &self.parser_options())
     }
 
     /// Returns the options that should be used for parsing shell programs; reflects
@@ -138,12 +150,12 @@ impl<SE: extensions::ShellExtensions> Shell<SE> {
 fn parse_string_impl(
     s: &str,
     parser_options: &brush_parser::ParserOptions,
-) -> Result<brush_parser::ast::Program, brush_parser::ParseError> {
+) -> Result<Arc<brush_parser::ast::Program>, brush_parser::ParseError> {
     note_names(s.as_bytes());
     let mut parser = create_parser(s.as_bytes(), parser_options);
 
     tracing::debug!(target: trace_categories::PARSE, "Parsing string as program...");
-    parser.parse_program()
+    parser.parse_program().map(Arc::new)
 }
 
 pub(super) fn create_parser<R: Read>(

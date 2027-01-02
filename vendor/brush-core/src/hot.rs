@@ -195,7 +195,7 @@ enum Step {
     If(Vec<(List, List)>, List),
     While(bool, List, List),
     For(usize, Vec<Values>, List),
-    Case(Word, Vec<(Vec<Pattern>, List)>),
+    Case(Word, Vec<Arm>, std::sync::OnceLock<Option<Box<CaseIndex>>>),
     Group(List),
     /// A function's arguments, and what it does.
     Call(Vec<(usize, Word)>, List),
@@ -213,6 +213,7 @@ enum Step {
         /// Without names all of the line goes to `REPLY`.
         whole: bool,
         raw: bool,
+        nul: bool,
         ifs: String,
     },
 }
@@ -284,6 +285,69 @@ enum Condition {
 
 /// A pattern of plain text, `*`, `?` and simple sets such as `[a-z_]`.
 type Pattern = Vec<Piece>;
+
+type Arm = (Vec<Pattern>, List);
+
+/// Skip impossible arms in long case lists with literal prefixes or suffixes.
+/// The ordinary matcher still checks the first candidate and everything after it.
+struct CaseIndex {
+    suffix: bool,
+    ascii_only: bool,
+    width: usize,
+    fallback: usize,
+    first: std::collections::HashMap<Vec<u8>, usize>,
+}
+
+impl CaseIndex {
+    fn new(items: &[Arm]) -> Option<Box<Self>> {
+        if items.len() < 16 {
+            return None;
+        }
+        // Leave the last arm (often a catch-all) to the ordinary matcher.
+        let (_, arms) = items.split_last()?;
+        let suffix = matches!(arms.first()?.0.first()?.first()?, Piece::Any);
+        let mut width = usize::MAX;
+        let mut ascii_only = false;
+        let mut literals = Vec::new();
+        for (i, (patterns, _)) in arms.iter().enumerate() {
+            for pattern in patterns {
+                let edge = if suffix { pattern.last() } else { pattern.first() };
+                let Piece::Text(text) = edge? else {
+                    return None;
+                };
+                ascii_only |= pattern.iter().any(Piece::character);
+                width = width.min(text.len());
+                literals.push((text.as_bytes(), i));
+            }
+        }
+        let mut index = Box::new(Self {
+            suffix,
+            ascii_only,
+            width,
+            fallback: arms.len(),
+            first: std::collections::HashMap::new(),
+        });
+        for (text, i) in literals {
+            let key = index.key(text)?.to_vec();
+            index.first.entry(key).or_insert(i);
+        }
+        (index.first.len() >= 8).then_some(index)
+    }
+
+    fn key<'a>(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
+        if self.suffix {
+            bytes.get(bytes.len().checked_sub(self.width)?..)
+        } else {
+            bytes.get(..self.width)
+        }
+    }
+
+    fn start(&self, text: &str) -> usize {
+        self.key(text.as_bytes())
+            .and_then(|key| self.first.get(key).copied())
+            .unwrap_or(self.fallback)
+    }
+}
 
 enum Piece {
     Text(String),
@@ -527,6 +591,14 @@ fn plain(text: &str) -> bool {
 
 fn value(text: &str) -> Value {
     canonical(text).map_or_else(|| Value::Text(text.to_owned()), Value::Number)
+}
+
+fn line_value(line: &str, spare: &mut String) -> Value {
+    if let Some(n) = canonical(line) {
+        return Value::Number(n);
+    }
+    line.clone_into(spare);
+    Value::Text(std::mem::take(spare))
 }
 
 /// Whether a value is all there is to a variable.
@@ -1076,7 +1148,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         Some(all)
     }
 
-    /// A format with exactly one `%s`, `%5d` or the like for each argument.
+    /// A format used one or more times, with one argument for each field.
     fn format(
         &mut self,
         format: &str,
@@ -1093,7 +1165,23 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         let mut parts = Vec::new();
         let mut text = String::new();
         let mut chars = format.chars();
-        while let Some(c) = chars.next() {
+        loop {
+            let Some(c) = chars.next() else {
+                if args.len() == 0 {
+                    break;
+                }
+                // Repeat only a format that consumed arguments. Bound the extra
+                // literal text and leave incomplete final groups to the builtin.
+                if parts.is_empty()
+                    || !self.shell.options().fuse_pipelines
+                    || args.len() > SIZE
+                    || format.len().saturating_mul(args.len()) > OUTPUT
+                {
+                    return None;
+                }
+                chars = format.chars();
+                continue;
+            };
             match c {
                 '\\' => text.push(match chars.next()? {
                     // A bare NUL separator is safe in output. Keep -v and octal
@@ -1143,7 +1231,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             }
         }
         parts.push((text, None));
-        args.next().is_none().then_some(parts)
+        Some(parts)
     }
 
     fn read(&mut self, prefix: Option<&ast::CommandPrefix>, args: &[&str]) -> Option<Step> {
@@ -1171,9 +1259,18 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
             }
             Some(_) => return None,
         };
-        let (raw, names) = match args {
-            ["-r", names @ ..] => (true, names),
-            names => (false, names),
+        let (raw, nul, names) = match args {
+            // A separate, quoted empty argument makes NUL the delimiter. With
+            // -d'' the next word would instead supply the delimiter.
+            ["-r", "-d", "''" | "\"\"", names @ ..]
+            | ["-rd", "''" | "\"\"", names @ ..]
+            | ["-d", "''" | "\"\"", "-r", names @ ..]
+                if self.shell.options().fuse_pipelines && self.shell.env_var("TMOUT").is_none() =>
+            {
+                (true, true, names)
+            }
+            ["-r", names @ ..] => (true, false, names),
+            names => (false, false, names),
         };
         let slots = names.iter().map(|name| self.set(name));
         let mut slots = slots.collect::<Option<Vec<_>>>()?;
@@ -1182,8 +1279,10 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
         }
         Some(Step::Read {
             names: slots,
-            whole: names.is_empty(),
+            // With one target and no separators the split result is the line itself.
+            whole: names.is_empty() || (names.len() == 1 && ifs.is_empty()),
             raw,
+            nul,
             ifs,
         })
     }
@@ -1316,7 +1415,7 @@ impl<SE: ShellExtensions> Compiler<'_, SE> {
                     };
                     items.push((patterns, body));
                 }
-                Step::Case(word, items)
+                Step::Case(word, items, std::sync::OnceLock::new())
             }
             _ => return None,
         })
@@ -1899,6 +1998,9 @@ fn matches(mut pattern: &[Piece], mut text: &str) -> bool {
         let next = match pattern {
             [Piece::Any] => return true,
             [Piece::Any, Piece::Text(plain)] => return text.ends_with(plain.as_str()),
+            [Piece::Any, Piece::Text(plain), Piece::Any] => {
+                return text.contains(plain.as_str());
+            }
             [Piece::Any, rest @ ..] => {
                 last = Some((rest, text));
                 Some((rest, text))
@@ -1938,6 +2040,36 @@ fn matches(mut pattern: &[Piece], mut text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_reads_keep_the_buffer_across_numbers() {
+        let mut spare = String::with_capacity(64);
+        let allocation = spare.as_ptr();
+        assert!(matches!(line_value("-7", &mut spare), Value::Number(-7)));
+        let Value::Text(text) = line_value("007", &mut spare) else {
+            panic!("leading zeros must be preserved");
+        };
+        assert_eq!(text, "007");
+        assert_eq!(text.as_ptr(), allocation);
+    }
+
+    #[test]
+    fn case_index_skips_only_impossible_arms() {
+        for rule in ["pkg#/*", "*.pkg#"] {
+            let mut items = (0..32)
+                .map(|n| {
+                    let pattern = rule.replace('#', &format!("{n:02}"));
+                    (vec![pattern_of(&pattern).unwrap()], Vec::new())
+                })
+                .collect::<Vec<_>>();
+            items.push((vec![pattern_of("*").unwrap()], Vec::new()));
+            let index = CaseIndex::new(&items).unwrap();
+            assert_eq!(index.start("pkg17/file.pkg17"), 17);
+            assert_eq!(index.start("short"), 32);
+            items[1].0.push(pattern_of("*").unwrap());
+            assert!(CaseIndex::new(&items).is_none());
+        }
+    }
 
     /// The plain way: every `*` tries every place.
     fn slowly(pattern: &[Piece], text: &str) -> bool {
@@ -2138,6 +2270,7 @@ struct Input {
     ahead: Option<std::sync::Arc<Ahead>>,
     file: OpenFile,
     base: i64,
+    size: i64,
     data: Vec<u8>,
     at: usize,
 }
@@ -2158,6 +2291,7 @@ impl Input {
             return Some(Self {
                 file,
                 base: 0,
+                size: 0,
                 data: data[*at..].to_vec(),
                 at: 0,
                 ahead: Some(ahead.clone()),
@@ -2178,6 +2312,7 @@ impl Input {
         Some(Self {
             base,
             file,
+            size: info.st_size,
             data: Vec::new(),
             at: 0,
             #[cfg(target_os = "macos")]
@@ -2205,10 +2340,16 @@ impl Input {
         let fd = self.file.try_borrow_as_fd().ok()?.as_raw_fd();
         let length = self.data.len();
         let place = self.base.checked_add(i64::try_from(length).ok()?)?;
-        self.data.resize(length + BLOCK, 0);
+        // Bound only read-ahead by the size we already observed. The interpreter
+        // retries the final record and can still see bytes appended in the meantime.
+        if place >= self.size {
+            return None;
+        }
+        let block = BLOCK.min(usize::try_from(self.size - place).ok()?);
+        self.data.resize(length + block, 0);
         // SAFETY: the file is open as long as `self.file`, and the block is writable.
         let count =
-            unsafe { libc::pread(fd, self.data[length..].as_mut_ptr().cast(), BLOCK, place) };
+            unsafe { libc::pread(fd, self.data[length..].as_mut_ptr().cast(), block, place) };
         let count = usize::try_from(count).unwrap_or(0);
         self.data.truncate(length + count);
         (count > 0).then_some(())
@@ -2219,12 +2360,19 @@ impl Input {
         None
     }
 
-    /// The next line, but only a complete one.
-    fn line(&mut self) -> Option<&str> {
+    /// The next complete record. With a newline delimiter, let the interpreter
+    /// discard embedded NULs. With a NUL delimiter, newlines are ordinary data.
+    fn line(&mut self, nul: bool) -> Option<&str> {
         let mut from = self.at;
         let end = loop {
-            match memchr::memchr2(b'\n', 0, &self.data[from..]) {
-                Some(at) if self.data[from + at] == 0 => return None,
+            let bytes = &self.data[from..];
+            let found = if nul {
+                memchr::memchr(0, bytes)
+            } else {
+                memchr::memchr2(b'\n', 0, bytes)
+            };
+            match found {
+                Some(at) if !nul && bytes[at] == 0 => return None,
                 Some(at) => break from + at,
                 None => {
                     from = self.data.len();
@@ -2284,7 +2432,10 @@ struct State {
     kept: Vec<u8>,
     /// Commands run in this round.
     steps: usize,
+    /// Failed case arms in this turn. Early matches and short loops need no index.
+    misses: usize,
     spare: [String; 2],
+    line: String,
 }
 
 impl State {
@@ -2399,7 +2550,9 @@ impl State {
             output: Vec::new(),
             input,
             steps: 0,
+            misses: 0,
             spare: Default::default(),
+            line: String::new(),
         })
     }
 
@@ -2462,6 +2615,16 @@ impl State {
                 break;
             }
             // This one now stands, and the one before it can't be undone any more.
+            // A leading read usually owns the first undo entry. Reuse its storage
+            // only once that round can no longer be rolled back.
+            if self.input.is_some()
+                && self.start.undo > 0
+                && let Undo::Whole(_, Value::Text(old)) = &mut self.undo[0]
+                && old.capacity() > self.line.capacity()
+                && old.capacity() <= OUTPUT
+            {
+                self.line = std::mem::take(old);
+            }
             self.undo.drain(..self.start.undo);
             for entry in &self.undo {
                 if let Undo::Whole(slot, _) | Undo::End(slot, _) = entry {
@@ -2760,6 +2923,37 @@ impl State {
                 for (text, arg) in parts {
                     self.output.extend_from_slice(text.as_bytes());
                     if let Some((word, field)) = arg {
+                        // A single quoted variable or substring in an unpadded
+                        // %s needs neither splitting nor an intermediate String.
+                        if field.kind == 's'
+                            && field.width == 0
+                            && let Word::Parts(parts) = word
+                        {
+                            if let [Part::Variable(slot, false)] = parts.as_slice() {
+                                match &self.values[*slot] {
+                                    Value::Text(s) => self.output.extend_from_slice(s.as_bytes()),
+                                    Value::Number(n) => {
+                                        let _ = write!(self.output, "{n}");
+                                    }
+                                    Value::Unset if self.nounset => return Err(Leave::Undo),
+                                    Value::Unset => {}
+                                }
+                                continue;
+                            }
+                            if let [
+                                Part::Cut {
+                                    from,
+                                    bare: false,
+                                    cut,
+                                    mark,
+                                },
+                            ] = parts.as_slice()
+                                && let Value::Text(s) = &self.values[*from]
+                            {
+                                self.output.extend_from_slice(cut.apply(s, mark).as_bytes());
+                                continue;
+                            }
+                        }
                         let text = self.text(word, 0)?;
                         if field.write(&text, &mut self.output).is_none() {
                             return Err(Leave::Undo);
@@ -2783,16 +2977,18 @@ impl State {
                 names,
                 whole,
                 raw,
+                nul,
                 ifs,
             } => {
                 let Some(mut input) = self.input.take() else {
                     return Err(Leave::Undo);
                 };
-                let line = input.line().filter(|line| *raw || !line.contains('\\'));
+                let line = input.line(*nul).filter(|line| *raw || !line.contains('\\'));
                 let done = line.is_some();
                 if let Some(line) = line {
                     if *whole {
-                        self.set(names[0], value(line));
+                        let value = line_value(line, &mut self.line);
+                        self.set(names[0], value);
                     } else {
                         let mut words = Words::new(line, &[], ifs);
                         for (at, slot) in names.iter().enumerate() {
@@ -2842,12 +3038,20 @@ impl State {
                 }
                 Ok(status)
             }
-            Step::Case(word, items) => {
+            Step::Case(word, items, index) => {
                 let text = self.text(word, 0)?;
                 let mut body = None;
                 // Without its quotes, `?` stands for a character and not for a byte.
                 let ascii = text.is_ascii();
-                for (patterns, list) in items {
+                let start = if items.len() >= 16 && self.misses >= items.len() * 8
+                    && let Some(table) = index.get_or_init(|| CaseIndex::new(items))
+                    && (ascii || !table.ascii_only)
+                {
+                    table.start(&text)
+                } else {
+                    0
+                };
+                for (patterns, list) in &items[start..] {
                     for pattern in patterns {
                         if !ascii && pattern.iter().any(Piece::character) {
                             return Err(Leave::Undo);
@@ -2860,6 +3064,7 @@ impl State {
                     if body.is_some() {
                         break;
                     }
+                    self.misses += 1;
                 }
                 self.spare[0] = text;
                 body.map_or(Ok(0), |body| self.list(body))

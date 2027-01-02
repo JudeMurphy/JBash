@@ -264,6 +264,10 @@ enum NestedExpansion {
     ParameterExpansion,
 }
 
+const fn is_plain_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '/' | '-' | '.' | ':' | ',' | '=')
+}
+
 impl NestedExpansion {
     /// Returns the character that closes the expansion.
     const fn closing_char(self) -> char {
@@ -1332,13 +1336,13 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                 // must be a separate token (because it wouldn't make a prefix of an operator).
                 //
 
-                let mut hypothetical_token = state.current_token().to_owned();
-                hypothetical_token.push(c);
-
-                if state.unquoted() && self.is_operator(hypothetical_token.as_ref()) {
+                // Try the extension in the existing token buffer. On a miss the
+                // next character still belongs to the reader, not this operator.
+                state.append_char(c);
+                if state.unquoted() && self.is_operator(state.current_token()) {
                     self.consume_char()?;
-                    state.append_char(c);
                 } else {
+                    state.token_so_far.pop();
                     assert!(state.started_token());
 
                     //
@@ -1378,6 +1382,18 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
                     };
 
                     result = state.delimit_current_token(reason, &mut self.cross_state)?;
+                }
+            } else if !state.in_escape && is_plain_word_char(c) {
+                // These runs cannot change quoting or expansion depth. Keep the
+                // normal reader for source locations and unread characters.
+                let mut ch = c;
+                loop {
+                    self.consume_char()?;
+                    state.append_char(ch);
+                    let Some(next) = self.peek_char()?.filter(|&x| is_plain_word_char(x)) else {
+                        break;
+                    };
+                    ch = next;
                 }
             //
             // See if this is a character that changes the current escaping/quoting state.

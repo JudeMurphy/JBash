@@ -42,23 +42,37 @@ impl<'a> Words<'a> {
             return None;
         }
         let start = self.at;
-        let mut end = text.len();
-        for (at, c) in text[start..].char_indices() {
-            if self.ifs.contains(c)
-                && let Some((c, blank)) = self.separator(start + at)
-            {
-                end = start + at;
-                self.at = end + c.len_utf8();
-                self.skip_blanks();
-                // Blanks around another separator belong to it.
-                if blank && let Some((c, false)) = self.separator(self.at) {
-                    self.at += c.len_utf8();
-                    self.skip_blanks();
-                }
-                return Some(start..end);
-            }
+        // With IFS= no character can separate words, even after a backslash.
+        if self.ifs.is_empty() {
+            self.at = text.len();
+            return Some(start..self.at);
         }
-        self.at = end;
+        let rest = &text[start..];
+        // ASCII separators cannot occur inside a multibyte character. With
+        // protected bytes, the first match may be part of the word instead.
+        let raw = self.protected.is_empty() && self.ifs.is_ascii();
+        let offset = match self.ifs.as_bytes() {
+            [a] if raw => memchr::memchr(*a, rest.as_bytes()),
+            [a, b] if raw => memchr::memchr2(*a, *b, rest.as_bytes()),
+            [a, b, c] if raw => memchr::memchr3(*a, *b, *c, rest.as_bytes()),
+            _ => rest.char_indices().find_map(|(i, c)| {
+                (self.ifs.contains(c) && self.protected.binary_search(&(start + i)).is_err())
+                    .then_some(i)
+            }),
+        };
+        let Some(offset) = offset else {
+            self.at = text.len();
+            return Some(start..self.at);
+        };
+        let end = start + offset;
+        let (c, blank) = self.separator(end)?;
+        self.at = end + c.len_utf8();
+        self.skip_blanks();
+        // Blanks around another separator belong to it.
+        if blank && let Some((c, false)) = self.separator(self.at) {
+            self.at += c.len_utf8();
+            self.skip_blanks();
+        }
         Some(start..end)
     }
 

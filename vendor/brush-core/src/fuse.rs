@@ -722,6 +722,12 @@ fn read_all<'a>(
                     .then_some((file.st_dev as u64, file.st_ino))
             };
             let (status, bytes, paired) = if let ["git", args @ ..] = first {
+                // A redirect can truncate the index and a pipeline can close early.
+                if matches!(args, ["ls-files", ..] | ["-C", _, "ls-files", ..])
+                    && (params.piped || !single || stdout.is_none())
+                {
+                    return None;
+                }
                 let long = by_file(args);
                 if input.is_some() || long && params.piped && !shell.statuses_unread() {
                     return None;

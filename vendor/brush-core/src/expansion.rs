@@ -809,6 +809,32 @@ pub(crate) fn literal_swap(cut: &str) -> Option<(bool, &str, &str)> {
 }
 
 pub(crate) fn swap(text: &str, (all, old, new): (bool, &str, &str), out: &mut String) {
+    // Map one-byte substitutions in a single pass, reusing the word buffer.
+    // With a prefix, converting back to String would recheck earlier output.
+    if all
+        && out.is_empty()
+        && let ([from], [to]) = (old.as_bytes(), new.as_bytes())
+    {
+        // Long lines often have no match or a single separator. In that
+        // case copy once and avoid scanning the whole result for UTF-8.
+        if text.len() >= 64 {
+            let mut hits = memchr::memchr_iter(*from, text.as_bytes());
+            let first = hits.next();
+            if hits.next().is_none() {
+                out.push_str(text);
+                if let Some(at) = first {
+                    out.replace_range(at..at + 1, new);
+                }
+                return;
+            }
+        }
+        let mut bytes = std::mem::take(out).into_bytes();
+        // Copy both bytes out of the slices so the mapping can vectorize.
+        let (from, to) = (*from, *to);
+        bytes.extend(text.bytes().map(|b| if b == from { to } else { b }));
+        *out = String::from_utf8(bytes).expect("ASCII substitution preserves UTF-8");
+        return;
+    }
     let mut end = 0;
     for (at, _) in text
         .match_indices(old)
@@ -902,6 +928,23 @@ impl Cut {
         match self {
             Self::Prefix => text.strip_prefix(mark),
             Self::Suffix => text.strip_suffix(mark),
+            // One byte of valid UTF-8 is ASCII. Both ends of any such
+            // match are character boundaries, even within a Unicode path.
+            _ if mark.len() == 1 => {
+                let byte = mark.as_bytes()[0];
+                let at = if matches!(self, Self::BeforeFirst | Self::AfterFirst) {
+                    memchr::memchr(byte, text.as_bytes())
+                } else {
+                    memchr::memrchr(byte, text.as_bytes())
+                };
+                at.map(|i| {
+                    if matches!(self, Self::BeforeFirst | Self::BeforeLast) {
+                        &text[..i]
+                    } else {
+                        &text[i + 1..]
+                    }
+                })
+            }
             Self::BeforeFirst => text.split_once(mark).map(|p| p.0),
             Self::BeforeLast => text.rsplit_once(mark).map(|p| p.0),
             Self::AfterFirst => text.split_once(mark).map(|p| p.1),

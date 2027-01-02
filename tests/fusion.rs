@@ -47,6 +47,176 @@ fn tree(home: &Path) -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn path_words_next_to_operators_and_expansions() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"p=src/lib-123;test -n "$p"&&printf '%s\n' "$p"/a_b.ts "x:$((10+20))" \
+            $(printf '%s' path.123) a\=b 'dir/тест' x\
+yz;:||echo skipped
+cat <<-TAG
+$p/long-name.txt
+TAG
+echo "$?:$PIPESTATUS""#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn glob_contains_quoted_text_and_preserves_boundaries() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        for i in {1..20}; do
+            for x in '' 'a' 'aaa' 'fn' 'fn a' 'a fn' 'a fn b' 'a*b' '*' 'src/東京/🙂'; do
+                case "$x" in
+                    *fn*) echo function;;
+                    *'東京'*) echo path;;
+                    *'*'*) echo literal;;
+                    *aa*) echo repeated;;
+                    *) echo other;;
+                esac
+                if [[ "$x" == *'🙂'* ]]; then echo emoji; fi
+            done
+        done
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn parameter_cuts_keep_first_last_and_utf8_boundaries() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        for i in {1..20}; do
+            for x in '' / // 'src/東京/a b.rs' 'a///b' 'x/' '/x' 'aλ/ß/🙂' \
+                'src/a/src/b' 007 -1 'a::b:c:' ':end:' 'none'; do
+                printf '<%s>|%s|%s|%s\n' "${x#*/}" "${x##*/}" "${x%/*}" "${x%%/*}"
+                printf '<%s>|%s|%s|%s\n' "${x#*:}" "${x##*:}" "${x%:*}" "${x%%:*}"
+                printf '<%s>|%s|%s\n' "${x##*src/}" "${x%::*}" "${x%.rs}"
+            done
+        done
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn literal_substitution_preserves_utf8_and_word_boundaries() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        for i in {1..24}; do
+            for path in 'src/東京/a b.rs' 'a///b' 'a  b' '////' '' 'çà/βπ' 0 007 -21; do
+                printf '[%s]<%s>\n' "${path//\//_}" "${path// /-}"
+                printf '%s\n' "${path//\//_}:${path// /-}" "x${path//\//_}"
+                printf '%s\n' "${path/ /-}" "${path// }" "${path//\//::}"
+                x=${path//\//_}; printf '%s\n' "$x"
+            done
+        done
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn read_keeps_ascii_field_boundaries_and_protected_delimiters() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        printf '%s\n' 'a.rs:3:one' ':b::' 'x::y' 'a:2:b:c:' 'a\:b:5:c' \
+            '東京:4:two words' $'a\t:  b\tc' 'a b : c' ':end:' '' >rows
+        while IFS=: read -r a b c; do
+            printf '<%s><%s><%s>\n' "$a" "$b" "$c"
+        done <rows
+        echo "$? ${PIPESTATUS[*]} <$a> <$b> <$c>"
+        while IFS=' :' read a b; do
+            printf '<%s>[%s]\n' "$a" "$b"
+        done <rows
+        while IFS=$' :\t' read -r a b; do
+            printf '<%s>[%s]\n' "$a" "$b"
+        done <rows
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn empty_ifs_keeps_whole_fields_and_empty_targets() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        printf '%s\n' first ' a:b ' '' 'x\ y' 'a:b:c' '*' '東京' $'\tend  ' >fields
+        while IFS= read -r a b; do
+            printf '<%s>[%s]\n' "$a" "$b"
+        done <fields
+        echo "$? ${PIPESTATUS[*]} <$a> <$b>"
+        while IFS= read -r; do
+            printf '[%s]\n' "$REPLY"
+        done <fields
+        while IFS=: read -r a b; do
+            printf '<%s>[%s]\n' "$a" "$b"
+        done <fields
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn repeated_formats_preserve_arguments_and_assignment_order() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        n=0
+        for file in src/a.rs 'two words' '*.rs' '' 'x\y' -v 'a;b' dir/end; do
+            printf '%s\0' "$file" "${file##*/}"
+            printf '%%[%s=%s]\n' path "$file" leaf "${file##*/}"
+            printf -v cmd '%q ' git add -- "$file"
+            printf '<%s>\n' "$cmd"
+            printf -v file '<%s>' "$file" "$file"
+            printf '%03d:' "$((n++))" "$((n++))"
+            printf '%s\n' "$file"
+        done
+        echo "$? ${PIPESTATUS[*]} <$n> <$file>"
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn incomplete_and_non_consuming_formats_use_the_builtin() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        for name in a b c d e f g h; do
+            printf '[%s:%s]\n' "$name" two three
+            printf '%%\n' "$name" other
+            printf 'literal' "$name"
+            printf -v saved '%s\0' "$name" other
+            printf '<%s>\n' "$saved"
+        done
+        "#,
+        false,
+    )
+    .await
+}
+
+#[tokio::test]
 async fn quoted_paths_and_nul_records_preserve_loop_output() -> io::Result<()> {
     let tmp = TempDir::new()?;
     compare(
@@ -85,6 +255,59 @@ async fn quoted_format_modifiers_and_octal_escapes_fall_back() -> io::Result<()>
         done
         "#,
         false,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn nul_delimited_paths_keep_newlines_and_input_position() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    let home = tmp.path();
+    let rows = "a.rs\0 dir/space \0a\nb\0\0*\0東京\0a\\b\0";
+    fs::write(home.join("index"), rows.repeat(20) + "partial\nrecord")?;
+    compare(
+        home,
+        r#"
+        while IFS= read -r -d '' file; do
+            printf '%s\0' "$file"
+        done <index
+        echo "$? ${PIPESTATUS[*]} <$file> <$IFS>"
+        { n=0
+          while IFS= read -d "" -r file; do
+              n=$((n+1))
+              [ "$n" = 23 ] && break
+          done
+          IFS= read -r -d '' next
+          echo "$n <$file> <$next>"
+        } <index
+        /bin/cat index | while IFS= read -rd '' file; do
+            printf '<%s>\n' "$file"
+        done
+        echo "$? ${PIPESTATUS[*]}"
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn short_reads_resume_after_eof_and_append() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        printf '%s\n' a b c d e f g h >rows
+        { read -r first
+          while IFS= read -r file; do printf '(%s)' "$file"; done
+          echo "$? <$first> <$file>"
+          printf '%s\n' i j k l m n >>rows
+          while IFS= read -r file; do printf '[%s]' "$file"; done
+          printf '%s' tail >>rows
+          IFS= read -r last
+          echo "$? <$last>"
+        } <rows
+        "#,
+        true,
     )
     .await
 }
@@ -196,6 +419,11 @@ async fn statuses_and_quoting() -> io::Result<()> {
         r#"paths=$(find src -name '*.rs' | sort | head -n 2); printf '%s\n' "$paths""#,
         r#"cat src/binary | wc -l"#,
         r#"cat src/alias.rs | wc -l"#,
+        r#"export JBASH_TEST_SCOPE=global
+        show() { head -n 1 src/a.rs; /usr/bin/printenv JBASH_TEST_SCOPE; }
+        shadow() { local JBASH_TEST_SCOPE=local; export JBASH_TEST_SCOPE; show; }
+        show; shadow; JBASH_TEST_SCOPE=temporary show; show
+        unset JBASH_TEST_SCOPE; show; echo "$? ${PIPESTATUS[*]}""#,
         r#"grep -F fn src/binary | wc -l"#,
         r#"find src -name "*.rs" | sort > saved; cat saved"#,
         r#"grep -n "$(printf 'fn ')" src/a.rs | head -n 2"#,
@@ -1673,6 +1901,26 @@ async fn literal_path_replacements_in_loops() -> io::Result<()> {
 }
 
 #[tokio::test]
+async fn quoted_string_fields_preserve_unset_and_assignment() -> io::Result<()> {
+    let tmp = TempDir::new()?;
+    compare(
+        tmp.path(),
+        r#"
+        unset missing
+        for i in {1..32}; do
+            for x in 'a b' '東京' '' $'a\nb' '*' 0 007 -13; do
+                printf '<%s>%s:%s\n' "$x" "$missing" "$i"
+                printf -v x '%s/%s' "$x" "$i"
+                printf '[%s]\n' "$x"
+            done
+        done
+        "#,
+        true,
+    )
+    .await
+}
+
+#[tokio::test]
 async fn printf_to_a_loop_variable_preserves_output_and_scope() -> io::Result<()> {
     let tmp = TempDir::new()?;
     compare(
@@ -2581,6 +2829,7 @@ async fn git_reads_skip_children() -> io::Result<()> {
         return Ok(());
     }
     let code = r#"git -C repo log --oneline -3; git -C repo -C below rev-parse HEAD
+        git -C repo ls-files; git -C repo ls-files -- '*.rs'
         cd repo; rev=HEAD~1; n=2
         git log --oneline -$n | cut -c1-60 | head -2; echo "$? ${PIPESTATUS[*]}"
         git log -3 --format='%h %s' $rev 2>/dev/null | grep -n change
@@ -2597,6 +2846,9 @@ async fn git_reads_skip_children() -> io::Result<()> {
     compare(home, code, true).await?;
     assert!(forked(home, code, false).await?);
     assert!(!forked(home, code, true).await?);
+    let redirected = "git -C repo ls-files > tracked; cat tracked";
+    compare(home, redirected, true).await?;
+    assert!(forked(home, redirected, true).await?);
     // Git writes each commit on its own. A filter that ends before the last one ends Git too.
     for filter in [
         "head -1",

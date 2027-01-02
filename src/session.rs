@@ -213,7 +213,9 @@ impl Capture {
             row[format!("{key}_truncated")] = json!(true);
             row[format!("{key}_bytes")] = total.into();
         }
-        if key == "stderr" && !data.is_empty() {
+        // Every supported location contains a colon. Most progress logs
+        // need neither a lossy UTF-8 conversion nor a per-line scan.
+        if key == "stderr" && data.contains(&b':') {
             let hints = diagnostics(&String::from_utf8_lossy(&data));
             if !hints.is_empty() {
                 row["diagnostics"] = hints.into();
@@ -229,22 +231,41 @@ impl Capture {
 
 // Compiler-style file:line:column locations are hints. Keep the raw stderr too.
 fn diagnostics(input: &str) -> Vec<Value> {
-    input.lines().filter_map(|s| {
-        if let Some(location) = s.strip_prefix("error: session: syntax error at line ") {
-            let (line, column) = location.split_once(" col ")?;
-            return Some(json!({"file":"session","line":line.parse::<u32>().ok()?,
+    input
+        .lines()
+        .filter_map(|s| {
+            if let Some(location) = s.strip_prefix("error: session: syntax error at line ") {
+                let (line, column) = location.split_once(" col ")?;
+                return Some(json!({"file":"session","line":line.parse::<u32>().ok()?,
                 "column":column.parse::<u32>().ok()?,"message":"syntax error"}));
-        }
-        let s = s.trim().strip_prefix("--> ").unwrap_or(s.trim());
-        let mut fields = s.splitn(4, ':');
-        let file = fields.next()?;
-        let line = fields.next()?.parse::<u32>().ok()?;
-        let column = fields.next()?.parse::<u32>().ok()?;
-        if file.is_empty() || line == 0 || column == 0 {
-            return None;
-        }
-        Some(json!({"file":file,"line":line,"column":column,"message":fields.next().unwrap_or("").trim()}))
-    }).take(16).collect()
+            }
+            let (file, loc) = s.split_once(':')?;
+            let (line, loc) = loc.split_once(':')?;
+            let line = line.parse::<u32>().ok()?;
+            let (column, message) = loc.split_once(':').unwrap_or_else(|| (loc.trim_end(), ""));
+            let column = column.parse::<u32>().ok()?;
+            let file = file.trim_start();
+            let file = file.strip_prefix("--> ").unwrap_or(file);
+            if file.is_empty() || line == 0 || column == 0 {
+                return None;
+            }
+            Some(json!({"file":file,"line":line,"column":column,"message":message.trim()}))
+        })
+        .take(16)
+        .collect()
+}
+
+#[test]
+fn location_hints_preserve_whitespace_and_limit() {
+    let log = "noise\nfile:0:1\nx:2:3 :invalid\n  --> lib.rs:2:3   \r\n\t東京 :+4:5: msg: more \n";
+    assert_eq!(
+        diagnostics(log),
+        vec![
+            json!({"file":"lib.rs","line":2,"column":3,"message":""}),
+            json!({"file":"東京 ","line":4,"column":5,"message":"msg: more"}),
+        ]
+    );
+    assert_eq!(diagnostics(&log.repeat(32)).len(), 16);
 }
 
 async fn script(shell: &mut Shell, code: Option<String>) -> crate::Result<(Value, bool)> {
@@ -254,7 +275,7 @@ async fn script(shell: &mut Shell, code: Option<String>) -> crate::Result<(Value
     shell.open_files_mut().set_fd(2, stderr.open_file());
     let exiting = if let Some(code) = code {
         let params = shell.default_exec_params();
-        let parsed = shell.parse_string(code);
+        let parsed = shell.parse_shared_string(&code);
         let result = shell
             .run_parsed_result(parsed, &SourceInfo::from("session"), &params)
             .await?;
@@ -363,6 +384,146 @@ async fn plan(shell: &Shell, steps: &[Object<Step>], width: usize) -> Value {
         .find(|&s| s != 0)
         .unwrap_or(0);
     json!({"status":status,"results":rows})
+}
+
+// Only split the exact success shape emitted by JCore. Check the entire
+// batch before writing anything. Extensions and diagnostics go through serde.
+fn split_success<'a>(
+    mut bytes: &'a [u8],
+    count: usize,
+    encoded_id: &[u8],
+) -> Option<Vec<&'a [u8]>> {
+    if bytes.len() < 1024 {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?;
+    bytes = bytes
+        .strip_prefix(br#"{"id":"#)?
+        .strip_prefix(encoded_id)?
+        .strip_prefix(br#","results":["#)?;
+    let mut rows = Vec::with_capacity(count);
+    for i in 0..count {
+        if i != 0 {
+            bytes = bytes.strip_prefix(b",")?;
+        }
+        let start = bytes;
+        bytes = bytes.strip_prefix(br#"{"out":""#)?;
+        loop {
+            match bytes {
+                [b'"', ..] => break,
+                [
+                    b'\\',
+                    b'"' | b'\\' | b'n' | b't' | b'r' | b'b' | b'f',
+                    rest @ ..,
+                ] => bytes = rest,
+                [b'\\', b'u', b'0', b'0', hi @ b'0'..=b'1', lo, rest @ ..]
+                    if (lo.is_ascii_digit() || matches!(lo, b'a'..=b'f'))
+                        && (*hi != b'0' || !matches!(lo, b'8' | b'9' | b'a' | b'c' | b'd')) =>
+                {
+                    bytes = rest;
+                }
+                [0..=31 | b'\\', ..] | [] => return None,
+                _ => {
+                    while bytes.len() >= 16 {
+                        let mut special = 0u8;
+                        for &c in &bytes[..16] {
+                            special |= u8::from((c < 32) | (c == b'"') | (c == b'\\'));
+                        }
+                        if special != 0 {
+                            break;
+                        }
+                        bytes = &bytes[16..];
+                    }
+                    let skip = bytes
+                        .iter()
+                        .position(|&c| c < 32 || c == b'"' || c == b'\\')?;
+                    bytes = &bytes[skip..];
+                }
+            }
+        }
+        bytes = bytes.strip_prefix(br#"","status":0}"#)?;
+        rows.push(&start[..start.len() - bytes.len()]);
+    }
+    (bytes == b"]}").then_some(rows)
+}
+
+fn queued_output(bytes: &[u8], ids: &[Value], mut out: impl Write) -> io::Result<bool> {
+    if let Some(rows) = split_success(bytes, ids.len(), b"0") {
+        for (id, row) in ids.iter().zip(rows) {
+            out.write_all(br#"{"id":"#)?;
+            serde_json::to_writer(&mut out, id)?;
+            out.write_all(br#","results":["#)?;
+            out.write_all(row)?;
+            out.write_all(b"]}\n")?;
+        }
+    } else {
+        let Ok(reply) = serde_json::from_slice::<Value>(bytes) else {
+            return Ok(false);
+        };
+        let Some(rows) = reply["results"].as_array().filter(|r| r.len() == ids.len()) else {
+            return Ok(false);
+        };
+        for (id, row) in ids.iter().zip(rows) {
+            #[derive(serde::Serialize)]
+            struct Reply<'a> {
+                id: &'a Value,
+                results: [&'a Value; 1],
+            }
+            serde_json::to_writer(&mut out, &Reply { id, results: [row] })?;
+            out.write_all(b"\n")?;
+        }
+    }
+    Ok(true)
+}
+
+#[test]
+fn queued_write_errors_never_request_a_retry() {
+    let mut buf = [0; 8];
+    for size in [8, 4096] {
+        let reply =
+            serde_json::to_vec(&json!({"id":0,"results":[{"out":"x".repeat(size),"status":0}]}))
+                .unwrap();
+        assert!(queued_output(&reply, &[json!(1)], &mut buf[..]).is_err());
+    }
+    assert!(!queued_output(b"null", &[json!(1)], &mut buf[..]).unwrap());
+}
+
+#[test]
+fn forwarded_batches_require_an_exact_serialized_id() {
+    let id = json!("東京\n\"\\");
+    let row = json!({"out":"a".repeat(2048),"status":0});
+    let bytes = serde_json::to_vec(&json!({"id":id,"results":[row,row]})).unwrap();
+    let encoded = serde_json::to_vec(&id).unwrap();
+    assert!(split_success(&bytes, 2, &encoded).is_some());
+    assert!(split_success(&bytes, 2, b"0").is_none());
+    assert!(split_success(&bytes, 2, &encoded[..encoded.len() - 1]).is_none());
+    assert!(split_success(&bytes, 1, &encoded).is_none());
+}
+
+#[test]
+fn split_only_complete_canonical_successes() {
+    let text = (0u8..=127).map(char::from).collect::<String>().repeat(16) + "東京";
+    let row = json!({"out":text,"status":0});
+    let reply = serde_json::to_vec(&json!({"id":0,"results":[row,row]})).unwrap();
+    let rows = split_success(&reply, 2, b"0").unwrap();
+    assert_eq!(rows, [serde_json::to_vec(&row).unwrap().as_slice(); 2]);
+    assert!(split_success(&reply, 1, b"0").is_none());
+    for n in reply.len() - 32..reply.len() {
+        assert!(split_success(&reply[..n], 2, b"0").is_none());
+    }
+    for bad in [
+        b"\n".as_slice(),
+        b"\"",
+        b"\\x",
+        b"\\u000a",
+        b"\\uD800",
+        b"\xff",
+    ] {
+        let mut invalid = reply.clone();
+        let i = invalid.len() - 24;
+        invalid.splice(i..i, bad.iter().copied());
+        assert!(split_success(&invalid, 2, b"0").is_none());
+    }
 }
 
 // Look only at complete reads already waiting on this private pipe. A script,
@@ -489,23 +650,42 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
                     Some(c) => {
                         if let Some((ids, request, consumed)) =
                             queued_reads(&id, &reads, input.buffer())
-                            && let Ok(reply) = c.read(&request)
-                            && let Some(rows) = reply["results"].as_array()
-                            && rows.len() == ids.len()
+                            // Retry malformed batches only. A write error may have
+                            // already delivered a prefix and must propagate.
+                            && let Ok(sent) = c.decode(&request, |bytes| {
+                                Ok(queued_output(bytes, &ids, &mut output))
+                            })
+                            && sent?
                         {
                             input.consume(consumed);
-                            for (id, row) in ids.into_iter().zip(rows) {
-                                serde_json::to_writer(
-                                    &mut output,
-                                    &json!({"id":id,"results":[row]}),
-                                )?;
-                                output.write_all(b"\n")?;
-                            }
                             output.flush()?;
                             continue;
                         }
-                        c.read(&json!({"id":id,"reads":reads}))
-                            .unwrap_or_else(failed)
+                        // Only forward a complete success carrying the exact requested ID.
+                        // A failed output write must never trigger a second response.
+                        enum Reply {
+                            Sent(io::Result<()>),
+                            Parsed(Value),
+                        }
+                        let request = json!({"id":id,"reads":reads});
+                        match c.decode(&request, |bytes| {
+                            if bytes.len() >= 1024
+                                && split_success(bytes, reads.len(), &serde_json::to_vec(&id)?)
+                                    .is_some()
+                            {
+                                return Ok(Reply::Sent(output.write_all(bytes)));
+                            }
+                            Ok(Reply::Parsed(serde_json::from_slice(bytes)?))
+                        }) {
+                            Ok(Reply::Sent(sent)) => {
+                                sent?;
+                                output.write_all(b"\n")?;
+                                output.flush()?;
+                                continue;
+                            }
+                            Ok(Reply::Parsed(value)) => value,
+                            Err(error) => failed(error),
+                        }
                     }
                     None => failed("JCore requires a trusted --jcore library at startup"),
                 },
@@ -526,6 +706,18 @@ pub async fn serve(mut shell: Shell, args: crate::cli::Args) -> crate::Result<u8
             return Ok(shell.last_exit_status());
         }
     }
+}
+
+#[test]
+fn cached_programs_share_the_tree_only_for_matching_parser_options() {
+    let mut shell: Shell = Shell::default();
+    let code = "printf '%s' \"$name\"";
+    let first = shell.parse_shared_string(code).unwrap();
+    let again = shell.parse_shared_string(code).unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    shell.options_mut().posix_mode = !shell.options().posix_mode;
+    let changed = shell.parse_shared_string(code).unwrap();
+    assert!(!Arc::ptr_eq(&first, &changed));
 }
 
 #[tokio::test]

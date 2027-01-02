@@ -8,11 +8,11 @@ A shell is the program that reads your commands and runs them. Bash is one of th
 
 [Try it](#try-it) · [Install](#install) · [What's different from Bash](docs/compatibility.md) · [All benchmarks](bench/results.md)
 
-## What’s new in 1.0.1
+## What’s new in 1.0.2
 
-A loop can now quote paths with `printf '%q\n'` or emit NUL-separated records with `printf '%s\0'` without leaving the compiled loop. On an Apple M4, formatting 577 Git paths as quoted commands in a warm session fell from 2.23 to 0.22 ms across 100 alternating pairs. Three-path inputs can take slightly longer.
+JBash can now list tracked files directly from Git’s index. On an Apple M4, a warm session listing about 500 Rust files took 0.223 ms, down from 3.869 ms before this change. It won all 100 pairs and another 100 with the order reversed. Timing includes receiving the list and excludes staging changes between queries.
 
-Check with `jbash --version`. Use the [shared JUtils MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) for read-only project queries. Shell execution requires its own approval.
+Check with `jbash --version`. Use the [shared JUtils 1.0.2 MCP server](https://github.com/JudeMurphy/JUtils/blob/main/docs/worker.md#codex-and-claude-code) for read-only project queries. Shell execution requires its own approval.
 
 ## Why use it?
 

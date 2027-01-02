@@ -58,6 +58,38 @@ async fn shell_state_status_pipes_traps_and_stdin() {
 }
 
 #[tokio::test]
+async fn repeated_scripts_use_current_values_functions_and_exit_status() {
+    let home = TempDir::new().unwrap();
+    let script = r#"printf '%s/%s ' "$?" "$name"; task"#;
+    let frames = [
+        "name=first; task() { echo one; }; false",
+        script,
+        "name=second; task() { echo two; return 3; }",
+        script,
+        script,
+        "unset name; task() { echo done; }",
+        script,
+    ];
+    let mut input = String::new();
+    for (id, code) in frames.iter().enumerate() {
+        input.push_str(&format!("{}\n", json!({"id":id,"script":code})));
+    }
+    let values = rows(run(&mut session(home.path()), &input).await.unwrap(), 0);
+    assert_eq!(values.len(), frames.len());
+    for (i, text, status) in [
+        (1, "1/first one\n", 0),
+        (3, "0/second two\n", 3),
+        (4, "3/second two\n", 3),
+        (6, "0/ done\n", 0),
+    ] {
+        assert_eq!(values[i]["stdout"], text);
+        assert_eq!(values[i]["stderr"], "");
+        assert_eq!(values[i]["status"], status);
+        assert_eq!(values[i]["pipeline"], json!([status]));
+    }
+}
+
+#[tokio::test]
 async fn empty_and_comment_frames_preserve_previous_shell_status() {
     let home = TempDir::new().unwrap();
     let input = r##"{"id":1,"script":"false"}

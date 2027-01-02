@@ -134,6 +134,15 @@ impl ShellEnvironment {
 
     /// Returns an iterator over all exported variables defined in the variable.
     pub fn iter_exported(&self) -> impl Iterator<Item = (&String, &ShellVariable)> {
+        // With no overlays, each export is already unique. Avoid rebuilding a
+        // hash table for every child process and every fused command's size check.
+        if let [(_, global), rest @ ..] = self.scopes.as_slice()
+            && rest.iter().all(|(_, scope)| scope.variables.is_empty())
+        {
+            return itertools::Either::Left(
+                global.variables.iter().filter(|(_, var)| var.is_exported()),
+            );
+        }
         // We won't actually need to store all entries, but we expect it should be
         // within the same order.
         let mut visible_vars: HashMap<&String, &ShellVariable> =
@@ -149,7 +158,7 @@ impl ShellEnvironment {
             }
         }
 
-        visible_vars.into_iter()
+        itertools::Either::Right(visible_vars.into_iter())
     }
 
     /// Returns an iterator over all the variables defined in the environment.
